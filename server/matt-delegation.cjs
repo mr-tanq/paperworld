@@ -3,6 +3,7 @@
  * All calls charge included GitHub AI Credits; no unattended background actions.
  */
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
@@ -171,6 +172,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    priced.sort((a,b)=>(
     (a.billing.tokenPrices.inputPrice+a.billing.tokenPrices.outputPrice)/a.billing.tokenPrices.batchSize-
     (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize));
+   preferSmart(priced);
    const model=priced[0].id;
    async function turn(role,prompt){
     // Tested baseline SDK config: no tools, permissions always rejected,

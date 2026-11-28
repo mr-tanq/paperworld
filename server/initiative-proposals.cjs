@@ -1,4 +1,5 @@
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 /* Director initiatives, phase B — ideas the owner answers with Yes/No.
  * Every day (Supabase cron, 10:23 Amsterdam) each Director (Luna, Joey, Crow) thinks of ONE
  * concrete, small idea from their owner-approved, non-private memory. Nothing
@@ -107,6 +108,7 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
     .sort((a,b)=>(a.billing.tokenPrices.inputPrice+a.billing.tokenPrices.outputPrice)/a.billing.tokenPrices.batchSize-
      (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize);
    if(!models.length)throw Error('no_verified_price_model');
+   preferSmart(models);
    session=await client.createSession(createSafeSessionConfig({model:models[0].id,gitHubToken:githubToken,probeMinimal:true}));
    return (await session.sendAndWait({prompt}))?.data?.content||'';
   }finally{try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}

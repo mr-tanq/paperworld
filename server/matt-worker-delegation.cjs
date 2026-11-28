@@ -4,6 +4,7 @@
  * no side-effecting GitHub API actions.
  */
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {makeWorkerRunJournal}=require('./worker-run-journal-v5.cjs');
@@ -108,6 +109,7 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
    priced.sort((a,b)=>(
     (a.billing.tokenPrices.inputPrice+a.billing.tokenPrices.outputPrice)/a.billing.tokenPrices.batchSize-
     (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize));
+   preferSmart(priced);
    const model=priced[0].id;
    async function turn(text,{maxChars=6000}={}){
     if(!Number.isInteger(maxChars)||maxChars<1||maxChars>16000)

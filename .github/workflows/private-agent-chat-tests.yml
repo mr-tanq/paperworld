@@ -81,6 +81,8 @@ on:
       - 'tests/james-research.test.cjs'
       - 'tests/james-page.test.cjs'
       - 'tests/mike.test.cjs'
+      - 'tests/model-choice.test.cjs'
+      - 'server/model-choice.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
       - 'server/mike-markets-guide.cjs'
@@ -242,6 +244,7 @@ jobs:
             tests/james-research.test.cjs \
             tests/james-page.test.cjs \
             tests/mike.test.cjs \
+            tests/model-choice.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \

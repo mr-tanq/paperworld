@@ -2,6 +2,7 @@
  * No model tools, file access, autonomous work, or cross-project memory.
  */
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
@@ -129,6 +130,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      a.billing.tokenPrices.batchSize-
      (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/
      b.billing.tokenPrices.batchSize);
+   preferSmart(priced);
    const previous=storedHistory.text;
    const profile=DIRECTORS[agentId];
    let canDelegate=false;
