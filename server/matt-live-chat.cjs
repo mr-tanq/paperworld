@@ -3,6 +3,7 @@
  * Strictly scoped to a single authenticated user's Copilot entitlement.
  */
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const os=require('node:os');
 const path=require('node:path');
@@ -43,7 +44,7 @@ function makeMattChat({oauth,fetcher=globalThis.fetch,clientFactory,guard,
   if(!priced.length)return null;
   const cost=m=>(m.billing.tokenPrices.inputPrice+
     m.billing.tokenPrices.outputPrice)/m.billing.tokenPrices.batchSize;
-  const desired=priced.sort((x,y)=>cost(x)-cost(y))[0];
+  const desired=preferSmart(priced.sort((x,y)=>cost(x)-cost(y)))[0];
   // Account-level hard stop is the billing authority. GitHub SDK quota
   // snapshots are advisory and can use legacy or provider-dependent keys;
   // never invent available credits from them.

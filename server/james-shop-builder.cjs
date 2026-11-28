@@ -1,4 +1,5 @@
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 /* James turns an approved idea into a product spec (one AI turn, owner's own
  * Copilot allowance). Called by the app right after the owner's "Ναι" on one
  * of James's shop ideas. The spec is validated by the SAME template code that
@@ -54,6 +55,7 @@ function makeJamesShopBuilder({fetcher=globalThis.fetch,clientFactory,tokenFor,s
     .sort((a,b)=>(a.billing.tokenPrices.inputPrice+a.billing.tokenPrices.outputPrice)/a.billing.tokenPrices.batchSize-
      (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize);
    if(!models.length)throw Error('no_verified_price_model');
+   preferSmart(models);
    session=await client.createSession(createSafeSessionConfig({model:models[0].id,gitHubToken:githubToken,probeMinimal:true}));
    return (await session.sendAndWait({prompt}))?.data?.content||'';
   }finally{try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}

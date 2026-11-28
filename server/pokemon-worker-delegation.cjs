@@ -4,6 +4,7 @@
  * No job persistence: returns persisted=false rather than pretending otherwise.
  */
 'use strict';
+const {preferSmart}=require('./model-choice.cjs');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {makeWorkerRunJournal}=require('./worker-run-journal-v5.cjs');
@@ -116,6 +117,7 @@ function makePokemonWorkerDelegation({oauth,clientFactory,guard,reader=createPok
    models.sort((a,b)=>(a.billing.tokenPrices.inputPrice+
     a.billing.tokenPrices.outputPrice)/a.billing.tokenPrices.batchSize-
     (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize);
+   preferSmart(models);
    const model=models[0].id;
    async function turn(prompt){
     stage='session_create';
