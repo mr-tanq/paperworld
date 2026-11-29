@@ -83,6 +83,12 @@ on:
       - 'tests/mike.test.cjs'
       - 'tests/model-choice.test.cjs'
       - 'server/model-choice.cjs'
+      # Skills Engine V1: any server change may change a prompt; the baseline checks them all.
+      - 'server/**'
+      - 'tests/skills-golden-prompts.test.cjs'
+      - 'tests/golden/**'
+      - 'tests/fixtures/skills-golden-prompts.json'
+      - 'scripts/skills-golden.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
       - 'server/mike-markets-guide.cjs'
@@ -245,6 +251,7 @@ jobs:
             tests/james-page.test.cjs \
             tests/mike.test.cjs \
             tests/model-choice.test.cjs \
+            tests/skills-golden-prompts.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \
