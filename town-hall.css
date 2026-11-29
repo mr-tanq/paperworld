@@ -51,3 +51,6 @@
 /* Touch: no sticky hover ring on painted people; keyboard focus still visible. */
 .th-scene .th-seat:hover .th-face{border-color:transparent}
 .th-scene .th-seat:focus-visible .th-face{border-color:rgba(243,210,140,.8)}
+/* Skills Engine V1.1: the week's skills line, under the room in both layouts. */
+.th-skills{margin:0;padding:8px 14px;font-size:.82rem;line-height:1.4;color:#f3e3c4;background:#160f09;border-top:1px solid rgba(255,255,255,.08)}
+.th-skills[hidden]{display:none}

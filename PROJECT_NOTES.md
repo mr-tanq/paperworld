@@ -993,3 +993,22 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - **It catches both bugs:** without the `ui` fix it times out on «Σύνολο του Director»; with the old `skill-feedback.js` it fails on "exactly one control".
   - **CI:** a new job, `skills-v11-browser`, installs Playwright 1.49.1 + Chromium only for this test (no app dependencies, no secrets, no AI) and runs it.
 - `npm test` passes 1084/1084, and the 24 golden prompts are unchanged. No prompt, SQL or permission change.
+
+## 2026-11-29 — Skills Engine V1.1, PR 5: Sunday Town Hall
+- **One deterministic "skills of the week" line, no AI turn.** One formatter, `skillsWeekText()`, is **byte-identical** in `js/skill-week.js` (the app) and `supabase/functions/paperworld-watch/skill-week.mjs` (the Sunday summary); a test compares the source and the outputs. Example: «Skills της εβδομάδας · Crow: 2 εκτελέσεις (2 πέτυχαν τεχνικά), 1 από 1 επαληθευμένα, αξιολογήσεις σου: 1 χρήσιμη, 0 θέλουν δουλειά, νέα έκδοση: songwriting 1.1.» A Director with skills but no runs gets «καμία εκτέλεση».
+  - Real counts only: runs, technical success and failure, checked results, your latest verdicts, legacy fallbacks, and versions **first used this week**.
+  - Each run is counted once, even when it used two skills.
+  - No percentages, scores or XP.
+- **Sunday summary (Edge Function `paperworld-watch`):**
+  - `weeklyMeeting()` reads `paperworld_skill_run_facts_v1` with the service role, filtered to the owner and to the Directors that have skills. The query selects named columns only; the view has no note column, so **private feedback text can never appear**.
+  - `weekly()` adds the line to Matt's Sunday message (limit 1100 characters).
+  - If the ledger is unavailable, the meeting is posted without the line.
+  - `SKILL_DIRECTORS` (Crow) equals the registry; a test checks this. Private Directors (Dave, Mike) are never included.
+- **Town Hall table (`js/town-hall-interior.js`):**
+  - It takes an optional `skills` provider and shows the line under the room, in both portrait and landscape.
+  - `js/app.js` passes `PaperworldSkillWeek.load(cloud)`. That uses the read-only Passport API with the owner's session, asking for 7 days and then all time, and only for Directors with skills. Dave and Mike are never asked.
+- **Unchanged:** Director Memory, prompts (24 golden), SQL and permissions.
+- **Tests:**
+  - `tests/skill-week.test.cjs` (5) covers: identical formatter; text rules; Sunday aggregation (week only, new versions by first use, no double counting, private excluded, registry match); the full Sunday meeting with a fake DB (the line appears, the select has no note, the meeting still posts without the ledger); and the Town Hall loader.
+  - The real browser test now also opens the Town Hall room with the line on a phone, in **portrait and landscape** (no overflow).
+- **Deploy:** the app goes out through GitHub Pages. The **Edge Function `paperworld-watch` must be redeployed** (ChatGPT) so that Sunday's message includes the line. No SQL change is needed.

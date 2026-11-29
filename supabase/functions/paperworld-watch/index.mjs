@@ -10,6 +10,7 @@
  *  - a pause switch: controller.initiatives_paused (or env) stops everything.
  */
 import {REGISTRY} from './projects.mjs';
+import {skillsWeek,SKILL_DIRECTORS} from './skill-week.mjs';
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PREFIX='@paperworld-matt:v1:';
 const PER_DIRECTOR=1,PER_DAY=2,COOLDOWN_DAYS=7;
@@ -41,7 +42,7 @@ function jamesWeek(notes=[],products=[]){
  return 'James: '+days+(days===1?' μέρα':' μέρες')+' έρευνας'+(niche?', καλύτερο εύρημα «'+niche+'» ('+best.confidence+'/5)':'')+
   (listed?', '+listed+(listed===1?' νέο προϊόν':' νέα προϊόντα')+' στη βιτρίνα':'')+'.';
 }
-function weekly(missions,proposals=0,james=''){
+function weekly(missions,proposals=0,james='',skills=''){
  const rows=(Array.isArray(missions)?missions:[]).filter(m=>NAME[m?.project_id]);
  const redone=new Set(rows.map(m=>m.policy?.retryOf).filter(Boolean));
  const per={},count=k=>Object.values(per).reduce((a,p)=>a+p[k],0);
@@ -68,9 +69,10 @@ function weekly(missions,proposals=0,james=''){
  const body=lines.length?'Οι τελευταίες 7 μέρες · '+lines.join(' · ')+'.':'Ήσυχη εβδομάδα: καμία εργασία τις τελευταίες 7 μέρες.';
  const extra=[initiatives?'Πρωτοβουλίες της ομάδας: '+initiatives+'.':'',
   james,
+  skills,
   proposals?part(proposals,'1 πρόταση περιμένει την απόφασή σου (Εργασίες).',
    'προτάσεις περιμένουν την απόφασή σου (Εργασίες).'):''].filter(Boolean).join(' ');
- return {text:(head+body+(extra?' '+extra:'')).slice(0,900),alone:count('alone'),you:count('you'),
+ return {text:(head+body+(extra?' '+extra:'')).slice(0,1100),alone:count('alone'),you:count('you'),
   running:count('running'),ready:count('ready'),initiatives,proposals};
 }
 // The workflows whose newest completed run on main failed.
@@ -167,7 +169,14 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
     db('paperworld_shop_research_v1?select=note,confidence&owner_id=eq.'+ctx.owner_id+'&created_at=gte.'+since+'&limit=7'),
     db('paperworld_shop_products_v1?select=status&owner_id=eq.'+ctx.owner_id+'&updated_at=gte.'+since+'&limit=50')]);
    james=jamesWeek(notes,products)}catch(_){}
-  const sum=weekly(missions,proposals,james);
+  // Skills Engine V1.1: the week's skills line from the Outcome Ledger facts
+  // (no note text exists there), deterministic, no AI turn. Optional: if the
+  // ledger is unavailable the meeting is posted without it.
+  let skills='';
+  try{const rows=await db('paperworld_skill_run_facts_v1?select=director_id,started_at,effective_status,verified_result,latest_verdict,fallbacks,skills'+
+    '&owner_id=eq.'+ctx.owner_id+'&director_id=in.('+Object.keys(SKILL_DIRECTORS).join(',')+')&order=started_at.desc&limit=2000');
+   skills=skillsWeek(rows,since)}catch(_){}
+  const sum=weekly(missions,proposals,james,skills);
   await db('paperworld_agent_messages','POST',{id:await uuidFrom('paperworld-weekly:'+amsterdamDay(clock())),thread_id:ctx.thread_id,
    owner_id:ctx.owner_id,role:'agent',content:PREFIX+JSON.stringify({director:'matt',kind:'notification',text:sum.text})},
    'resolution=ignore-duplicates,return=minimal');
@@ -260,6 +269,7 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
  return Object.freeze({handle,runOnce});
 }
 export {createWatcher,failingWorkflows,brief,amsterdamDay,weekly,jamesWeek,isSunday,weekday};
+export {skillsWeek} from './skill-week.mjs';
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function'){
  Deno.serve(createWatcher({environment:k=>Deno.env.get(k)}).handle);
 }

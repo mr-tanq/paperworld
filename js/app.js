@@ -1212,6 +1212,8 @@ function openMeetingRoom(){
   onTalk:id=>window.PaperworldWorldDialogue?.show(id),
   // The agenda is the same tidy Work list everywhere (no second, older list).
   onAgenda:()=>window.PaperworldWorkspace?.open?.('work'),
+  // The week's skills (read-only Passport API, owner session, no AI).
+  skills:()=>window.PaperworldSkillWeek?.load?.(window.PaperworldCloudUI)||'',
   onEnd:leaveTownHall});
  meetingRoom.open();
 }

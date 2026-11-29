@@ -82,6 +82,23 @@ const PASSPORT={directorId:'studio-director',window:'7d',enabled:true,truncated:
  assert.deepEqual(sent,[{runId:'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',verdict:'needs_work',reasons:['weak_lyrics'],note:'Πιο σκοτεινό ρεφρέν'}]);
  await page.evaluate(async()=>{window.__paint();await window.PaperworldSkillFeedback.hydrate(document.getElementById('fbmsgs'),window.PaperworldCloudUI,{retryMs:0})});
  assert.equal(await page.locator('#fbmsgs .pw-fb-note').count(),0,'after saving, the draft is cleared');
+ // ---- 3. Town Hall table: the week's skills line (portrait phone, then landscape) ----
+ await page.evaluate(()=>{document.getElementById('fbhost')?.remove();
+  const P=window.PaperworldCloudUI;window.PaperworldCloudUI={...P,skillPassport:async(id,w)=>id!=='studio-director'?{enabled:false}:
+   w==='7d'?{enabled:true,director:{runs:2,technical:{succeeded:2,failed:0},verified:{verified:1,notVerified:0},feedback:{useful:1,needsWork:0},fallbacks:0}}:
+   {enabled:true,skills:[{name:'songwriting',versions:[{version:'1.1',firstUsed:new Date().toISOString()}]}]}};
+  window.__room=window.PaperworldTownHallInterior.create(document.querySelector('#view'),{statuses:()=>({}),profiles:window.PaperworldProfiles,
+   skills:()=>window.PaperworldSkillWeek.load(window.PaperworldCloudUI)});
+  window.__room.open();});
+ const line=page.locator('.th-room .th-skills');
+ await line.waitFor({state:'visible',timeout:10000});
+ assert.match(await line.textContent(),/^Skills της εβδομάδας · Crow: 2 εκτελέσεις \(2 πέτυχαν τεχνικά\), 1 από 1 επαληθευμένα, αξιολογήσεις σου: 1 χρήσιμη, 0 θέλουν δουλειά, νέα έκδοση: songwriting 1\.1\.$/);
+ if(SHOTS)await page.screenshot({path:path.join(SHOTS,'townhall-portrait.png')});
+ await page.setViewportSize({width:915,height:412});// the same phone, landscape
+ await page.evaluate(()=>{window.__room.close();window.__room.open()});
+ await line.waitFor({state:'visible'});
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false);
+ if(SHOTS)await page.screenshot({path:path.join(SHOTS,'townhall-landscape.png')});
  const ours=errors.filter(e=>/skill|passport|feedback|workspace|\bui\b/i.test(e));
  assert.deepEqual(ours,[],'no page errors from the V1.1 code');
  await browser.close();

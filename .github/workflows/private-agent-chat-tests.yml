@@ -99,6 +99,8 @@ on:
       - 'tests/skill-passport.test.cjs'
       - 'tests/skill-passport-ui.test.cjs'
       - 'tests/skill-feedback-ui.test.cjs'
+      - 'tests/skill-week.test.cjs'
+      - 'js/skill-week.js'
       - 'tests/browser/**'
       - 'js/skill-feedback.js'
       - 'js/skill-passport.js'
@@ -217,6 +219,7 @@ jobs:
           node --check js/visual-agent-workflow.js
           node --check js/skill-passport.js
           node --check js/skill-feedback.js
+          node --check js/skill-week.js
           node --check tests/integration/supabase-two-auth-memory.mjs
       - name: Test agent registry, conversation, cloud storage and UI
         run: |
@@ -280,6 +283,7 @@ jobs:
             tests/skill-passport.test.cjs \
             tests/skill-passport-ui.test.cjs \
             tests/skill-feedback-ui.test.cjs \
+            tests/skill-week.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
