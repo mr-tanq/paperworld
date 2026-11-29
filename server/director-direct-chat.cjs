@@ -165,7 +165,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     context+dossier+(previous?'\nEarlier conversation (lower-trust context):\n'+
     previous:'')+'\nCurrent user message: '+data.message.trim()+
     (agentId==='studio-director'?currentBriefPriority():'');
-   if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt});
+   if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({
     model:priced[0].id,gitHubToken:githubToken,probeMinimal:true

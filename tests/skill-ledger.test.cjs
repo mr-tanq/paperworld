@@ -168,13 +168,13 @@ test('direct chat: a Crow reply writes one ledger run with the real usage; other
 test('wiring: Crow delegation and the Thursday song start a run; the prompt text itself is unchanged (golden)',()=>{
  const src=f=>fs.readFileSync(f,'utf8');
  const md=src('server/matt-delegation.cjs');
- assert.match(md,/const crowRun=crow\?runs\.start\(\{ownerId,directorId:route,surface:'delegation',requestKey:data\.requestId,crow,model,prompt:directorPrompt\}\):null;/);
+ assert.match(md,/const crowRun=crow\?runs\.start\(\{ownerId,directorId:route,surface:'delegation',requestKey:data\.requestId,crow,model,prompt:directorPrompt,brief:data\.message\}\):null;/);
  assert.match(md,/run\?\.watch\(session\);/);
  const ip=src('server/initiative-proposals.cjs');
- assert.match(ip,/runs\.start\(\{ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt\}\)/);
+ assert.match(ip,/runs\.start\(\{ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt,brief:'thursday-song:'\+id\}\)/);
  assert.match(ip,/verified:\{ok:!!song&&!blocked/);
  const dc=src('server/director-direct-chat.cjs');
- assert.match(dc,/if\(crow\)run=runs\.start\(\{ownerId,directorId:agentId,surface:'chat',requestKey:data\.requestId,crow,model:priced\[0\]\.id,prompt\}\);/);
+ assert.match(dc,/if\(crow\)run=runs\.start\(\{ownerId,directorId:agentId,surface:'chat',requestKey:data\.requestId,crow,model:priced\[0\]\.id,prompt,brief:data\.message\}\);/);
 });
 test('SQL: separate outcomes, NULL-not-zero totals, owner-only reads, no text columns',()=>{
  const sql=fs.readFileSync('sql/paperworld_skill_ledger_v1.sql','utf8');

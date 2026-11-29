@@ -322,7 +322,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     'Prior conversation (untrusted; same project only): '+dialogue+'\\n'+
     'User request (untrusted): '+data.message.trim()+
     (route==='studio-director'?currentBriefPriority():''));
-   const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt}):null;
+   const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
    let report;
    try{report=await turn(route,directorPrompt,crowRun);crowRun?.finish('succeeded')}
