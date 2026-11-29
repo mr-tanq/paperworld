@@ -1,0 +1,180 @@
+'use strict';
+/* Paperworld Skills Engine V1, step 5 — Native Copilot Skills spike.
+ * OFF BY DEFAULT. Answers 404 unless PAPERWORLD_NATIVE_SKILLS_SPIKE is set:
+ *   "probe"               -> mode "probe" only: create a native-skills session,
+ *                            read what the runtime loaded, NO send, NO model call.
+ *   "one-call:YYYY-MM-DD" -> also mode "one-call" on that Amsterdam date only:
+ *                            ONE sendAndWait with a SYNTHETIC prompt (no owner
+ *                            data, no project knowledge, no owner defaults),
+ *                            at most once per server process.
+ * Owner only (Supabase identity == PAPERWORLD_OWNER_ID), app origin, the GitHub
+ * $0-overage budget check, and an explicit consent string per mode.
+ * Isolation: a temporary skills folder holding ONLY the skills our loader
+ * validated and our policy allows for Crow/chat; builtin skills disabled; no
+ * config discovery; no tools; permissions rejected; a separate session that no
+ * Director path uses. The report holds names, counts, hashes and booleans only,
+ * never prompt or reply text.
+ * Pass criteria (owner decision): no unapproved skill loaded, no permission
+ * change, no tool execution, no other project's context, no effect on other
+ * Directors. If it fails or is not clearly better, we keep our own loader. */
+const fs=require('node:fs/promises'),fsSync=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
+const {loadCatalog}=require('./skill-loader.cjs');
+const {REGISTRY}=require('./skill-registry.cjs');
+const {createRouter}=require('./skill-router.cjs');
+const {createSafeSessionConfig}=require('../matt-session-config.cjs');
+const {preferSmart}=require('../model-choice.cjs');
+const {createSupabaseGuard}=require('../supabase-identity-guard.cjs');
+const SKILLS_ROOT=path.join(__dirname,'..','..','.github','skills');
+const ORIGIN='https://mr-tanq.github.io';
+const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+// The 4 skills the runtime ships with when skills are enabled (SDK 1.0.33).
+const BUILTIN_SKILLS=Object.freeze(['customize-cloud-agent','discover-resources','github-pr-media','pr-stack']);
+const AGENT='paperworld-native-skills-spike';
+const CONSENT=Object.freeze({probe:'NATIVE_SKILLS_PROBE_NO_MODEL_CALL','one-call':'NATIVE_SKILLS_ONE_SYNTHETIC_CALL_OWNER_APPROVED'});
+// Synthetic, generic, no owner or project data.
+const SYNTHETIC_PROMPT='Synthetic test: write a very short original song package about a lighthouse keeper '+
+ '(two short verses and a chorus) using your loaded songwriting and Suno prompting skills.';
+const AGENT_PROMPT='You are a songwriting assistant in an isolated technical test. Use only the skills preloaded for you. '+
+ 'You have no tools and no access to files, projects or memories.';
+const sha256=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
+const amsterdamDay=t=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam'}).format(new Date(t));
+function gate(env,mode,clock){
+ const v=String(env.PAPERWORLD_NATIVE_SKILLS_SPIKE||'').trim();
+ if(!v)return 'spike_disabled';
+ if(mode==='probe')return v==='probe'||/^one-call:\d{4}-\d{2}-\d{2}$/.test(v)?null:'spike_disabled';
+ if(mode==='one-call'){
+  const m=v.match(/^one-call:(\d{4}-\d{2}-\d{2})$/);
+  if(!m)return 'one_call_not_approved';
+  if(m[1]!==amsterdamDay(clock()))return 'one_call_approval_expired';
+  return null;
+ }
+ return 'bad_mode';
+}
+const race=(p,ms)=>{let t;return Promise.race([p,new Promise(r=>{t=setTimeout(()=>r(undefined),ms)})]).finally(()=>clearTimeout(t))};
+const nn=v=>Number.isSafeInteger(v)&&v>=0?v:null;
+// Pure: judge what the runtime reported against the owner's pass criteria.
+function evaluate({approved,skillsDir,listed,loadedEvents,events,mode,usageCalls,metricsCalls}){
+ const ok=new Set(approved);
+ const inside=p=>typeof p!=='string'||path.resolve(p).startsWith(path.resolve(skillsDir)+path.sep);
+ const enabled=(listed||[]).filter(s=>s&&s.enabled!==false);
+ const seen=[...enabled,...(loadedEvents||[]).filter(s=>s&&s.enabled!==false)];
+ const unapproved=[...new Set(seen.filter(s=>!ok.has(s.name)||!inside(s.path)).map(s=>String(s.name).slice(0,64)))].sort();
+ const count=re=>Object.entries(events||{}).filter(([k])=>re.test(k)).reduce((a,[,n])=>a+n,0);
+ const criteria={
+  noUnapprovedSkill:unapproved.length===0,
+  allApprovedSkillsVisible:approved.every(n=>enabled.some(s=>s.name===n)),
+  noPermissionChange:count(/^(permission\.|session\.permissions_changed$)/)===0,
+  noToolExecution:count(/^tool\./)===0&&count(/^external_tool\./)===0,
+  noOtherProjectContext:count(/^(session\.instruction|instruction\.)/)===0&&count(/^session\.mcp_servers_loaded$/)===0,
+  noModelCallInProbe:mode!=='probe'||((usageCalls||0)===0&&(metricsCalls===null||metricsCalls===0)),
+  // By construction (separate endpoint, temp folder, no registry/router change); asserted in tests.
+  noEffectOnOtherDirectors:true
+ };
+ return {criteria,pass:Object.values(criteria).every(Boolean),unapproved};
+}
+function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=Date.now,root=SKILLS_ROOT,registry=REGISTRY,
+ budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes'}={}){
+ guard=guard||createSupabaseGuard({baseUrl:'https://jrevhzvrgenucuozjowm.supabase.co',
+  publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL'});
+ let oneCallUsed=false,busy=false;
+ const deny=(status,error)=>({status,body:{error}});
+ async function handle({headers={},body}={}){
+  // Invisible when off: nothing is parsed or checked before the switch.
+  // Any value other than "probe" or "one-call:<date>" counts as off.
+  if(gate(env,'probe',clock))return deny(404,'not_found');
+  if(typeof body!=='string'||Buffer.byteLength(body)>512)return deny(413,'invalid_body');
+  let data;try{data=JSON.parse(body)}catch(_){return deny(400,'invalid_json')}
+  const mode=data?.mode;
+  const closed=gate(env,mode==='one-call'?'one-call':'probe',clock);
+  if(closed==='spike_disabled')return deny(404,'not_found');// invisible when off
+  if(mode!=='probe'&&mode!=='one-call')return deny(400,'bad_mode');
+  if(closed)return deny(403,closed);
+  if(headers.origin!==ORIGIN)return deny(403,'origin_denied');
+  const bearer=headers.authorization||'';
+  if(!/^Bearer [A-Za-z0-9_.-]{12,4096}$/.test(bearer))return deny(401,'unauthorized');
+  if(!data||Object.keys(data).sort().join(',')!=='consent,mode,requestId'||!UUID.test(data.requestId||'')||data.consent!==CONSENT[mode])
+   return deny(400,'consent_or_input_required');
+  let ownerId;
+  try{ownerId=(await guard.authenticate(bearer.slice(7)))?.ownerId}catch(_){return deny(401,'unauthorized')}
+  if(!UUID.test(ownerId||'')||ownerId!==env.PAPERWORLD_OWNER_ID)return deny(403,'owner_only');
+  if(typeof budgetVerified!=='function'||await budgetVerified({ownerId})!==true)return deny(403,'verify_github_zero_overage_budget');
+  if(mode==='one-call'&&oneCallUsed)return deny(409,'one_call_already_used');
+  if(busy)return deny(429,'spike_busy');
+  const token=oauth?.getLinkedToken?.({ownerId});
+  if(!token)return deny(409,'github_reconnect_required');
+  // Our own loader + policy decide what the native runtime may see.
+  const catalog=loadCatalog(root);
+  const sel=createRouter({registry,catalog}).select({directorId:'studio-director',surface:'chat'});
+  const approved=sel.skills.map(s=>s.name);
+  if(!approved.length)return deny(409,'no_approved_skills');
+  if(mode==='one-call')oneCallUsed=true;// counted when attempted, even if it fails
+  busy=true;
+  let dir,client,session,stage='prepare';
+  const events={},loadedEvents=[],invoked=[];let usageCalls=0,usageNano=0,usageNanoKnown=true;
+  try{
+   dir=await fs.mkdtemp(path.join(os.tmpdir(),'paperworld-native-spike-'));
+   const skillsDir=path.join(dir,'skills');
+   for(const s of sel.skills)for(const rel of s.files){
+    const to=path.join(skillsDir,s.name,...rel.split('/'));
+    await fs.mkdir(path.dirname(to),{recursive:true});
+    await fs.copyFile(path.join(root,s.name,...rel.split('/')),to);
+   }
+   stage='client_start';
+   client=await clientFactory({gitHubToken:token,useLoggedInUser:false,mode:'empty',baseDirectory:path.join(dir,'work')});
+   await fs.mkdir(path.join(dir,'work'),{recursive:true});
+   await client.start();
+   stage='model_discovery';
+   const models=(await client.listModels()||[]).filter(m=>/^[a-z0-9.-]{1,80}$/i.test(m?.id||'')&&
+    Number.isFinite(m?.billing?.tokenPrices?.inputPrice)&&Number.isFinite(m?.billing?.tokenPrices?.outputPrice)&&m.billing.tokenPrices.batchSize>0);
+   if(!models.length)return deny(403,'no_verified_price_model');
+   preferSmart(models);
+   const model=models[0].id;
+   stage='session_create';
+   session=await client.createSession({...createSafeSessionConfig({model,gitHubToken:token,probeMinimal:true}),
+    sessionLimits:{maxAiCredits:1},// soft cap; the $0-overage hard stop is required above
+    enableSkills:true,skillDirectories:[skillsDir],disabledSkills:[...BUILTIN_SKILLS],enableConfigDiscovery:false,
+    customAgents:[{name:AGENT,displayName:'Native skills spike',description:'Isolated test agent',prompt:AGENT_PROMPT,
+     tools:[],infer:false,skills:approved}],agent:AGENT});
+   session.on?.(ev=>{
+    const t=typeof ev?.type==='string'?ev.type.slice(0,60):'unknown';events[t]=(events[t]||0)+1;
+    if(t==='session.skills_loaded')for(const s of ev.data?.skills||[])loadedEvents.push({name:s?.name,path:s?.path,enabled:s?.enabled,source:s?.source});
+    if(t==='skill.invoked')invoked.push(String(ev.data?.name||'').slice(0,64));
+    if(t==='assistant.usage'&&ev.checkpoint!==true){usageCalls++;const n=nn(ev.data?.copilotUsage?.totalNanoAiu);
+     if(n===null||ev.data?.aiCreditsStatus==='unavailable')usageNanoKnown=false;else usageNano+=n}
+   });
+   stage='skills_list';
+   const listedRaw=await race(session.rpc?.skills?.list?.(),3000);
+   const listed=(listedRaw?.skills||[]).map(s=>({name:s?.name,path:s?.path,enabled:s?.enabled,source:s?.source}));
+   let reply=null;
+   if(mode==='one-call'){
+    stage='model_reply';
+    const r=await session.sendAndWait({prompt:SYNTHETIC_PROMPT},90000);
+    const text=typeof r?.data?.content==='string'?r.data.content:'';
+    reply={chars:text.length,sha256:text?sha256(text):null,
+     hasTitle:/^\s*TITLE:/m.test(text),hasStylePrompt:/SUNO STYLE PROMPT:/.test(text),hasLyrics:/LYRICS:/.test(text),hasEnd:/\[End\]\s*$/.test(text)};
+   }
+   stage='metrics';
+   const m=await race(session.rpc?.usage?.getMetrics?.(),1500);
+   const metricsCalls=m?.modelMetrics?Object.values(m.modelMetrics).reduce((a,v)=>a===null||nn(v?.requests?.count)===null?null:a+v.requests.count,0):null;
+   const verdict=evaluate({approved,skillsDir,listed,loadedEvents,events,mode,usageCalls,metricsCalls});
+   return {status:200,body:{spike:'native-skills',mode,model,approved,
+    listed:listed.map(s=>({name:String(s.name).slice(0,64),enabled:s.enabled!==false,source:typeof s.source==='string'?s.source.slice(0,30):null,
+     insideSpikeFolder:typeof s.path==='string'?path.resolve(s.path).startsWith(path.resolve(skillsDir)+path.sep):null})),
+    skillsLoadedEvents:loadedEvents.length,invoked,eventCounts:events,
+    usage:{calls:usageCalls,nanoAiu:usageCalls?(usageNanoKnown?usageNano:null):null,sdkReportedCalls:metricsCalls,
+     sdkReportedNanoAiu:m&&m.aiCreditsStatus!=='unavailable'?nn(m.totalNanoAiu):null},
+    reply,...verdict,aiMessagesSent:mode==='one-call'?1:0}};
+  }catch(e){
+   const raw=String(e?.message||'');
+   return {status:503,body:{error:'native_spike_failed',stage,
+    hint:/unknown (field|parameter|option)|invalid (argument|parameter)/i.test(raw)?'session_options_rejected':null}};
+  }finally{
+   try{await session?.disconnect?.()}catch(_){}
+   try{await client?.stop?.()}catch(_){}
+   if(dir)try{await fs.rm(dir,{recursive:true,force:true})}catch(_){}
+   busy=false;
+  }
+ }
+ return Object.freeze({handle});
+}
+module.exports=Object.freeze({makeNativeSkillsSpike,evaluate,gate,BUILTIN_SKILLS,CONSENT,SYNTHETIC_PROMPT,AGENT});

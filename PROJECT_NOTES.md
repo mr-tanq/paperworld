@@ -741,6 +741,37 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - `tests/sql/paperworld-skill-ledger.sql` on PostgreSQL in CI: idempotency, once-per-call counting, NULL not 0, partial credits, constraints, RLS between owners, no owner writes, one-time acceptance, anon denied.
 - No AI call, no charge, no deploy.
 
+## 2026-11-29 — Skills Engine V1, step 5: native Copilot skills spike (prepared, OFF)
+- **New `server/skills/native-spike.cjs`, endpoint `POST /skills/native-spike`.** It answers **404 unless `PAPERWORLD_NATIVE_SKILLS_SPIKE` is set** (not in render.yaml). Two modes:
+  - `probe` (`=probe`, consent `NATIVE_SKILLS_PROBE_NO_MODEL_CALL`): creates a native-skills session and reads what the runtime loaded (`session.skills.list`, `session.skills_loaded`, event counts, `usage.getMetrics`). **No send, no model call, 0 AI credits.**
+  - `one-call` (`=one-call:YYYY-MM-DD`, valid on that Amsterdam date only; consent `NATIVE_SKILLS_ONE_SYNTHETIC_CALL_OWNER_APPROVED`): **one** `sendAndWait` with a synthetic prompt (a lighthouse-keeper song), at most once per server process, `maxAiCredits:1` soft cap.
+- **Gates:** app origin, Supabase identity equal to `PAPERWORLD_OWNER_ID` (owner only), the GitHub $0-overage budget check, the consent string, and a GitHub token.
+- **Isolation:**
+  - A temporary skills folder holds only the skills that our loader validated and our policy allows for Crow/chat.
+  - `disabledSkills` = the 4 builtin skills; `enableConfigDiscovery:false`.
+  - `availableTools:[]`, permissions rejected.
+  - One custom agent with `tools:[]`, `infer:false` and `skills:[songwriting, suno-prompting]` (eager preload).
+  - No project knowledge, owner defaults or memory.
+  - No Director path uses it.
+- **The report** holds names, counts, booleans and hashes only: reply length and sha256, and whether it has TITLE / SUNO STYLE PROMPT / LYRICS / [End]. It never holds text.
+- **Pass criteria (owner):** no unapproved skill (by name **and** by folder), all approved skills visible, no permission change, no tool execution, no other context (instructions, MCP), no model call in probe, no effect on other Directors.
+- **Cost:**
+  - probe = 0 AI calls, and the report shows `sdkReportedCalls`.
+  - one-call = 1 model request with the preferred strong model, about 1 premium request / ≤1 AI credit (soft cap 1, $0-overage hard stop required). Input is about 4 KB of skills plus a short prompt.
+  - The real amount is measured in the report (`usage.calls`, `nanoAiu`, `sdkReported*`).
+- **Known finding, before any run:** native preloading injects each skill's **whole SKILL.md body** (with our segment markers) into the agent's context, apart from the project knowledge and owner defaults. It **cannot reproduce today's byte-identical, interleaved Crow prompt**. Adopting it would be a prompt change that needs its own evaluation. If the probe or the call is not clearly better, we keep our own loader, which already gives parity, policy, fallback and ledger.
+- **Tests:** `tests/native-skills-spike.test.cjs` (6), all with a fake SDK and no AI:
+  - off by default for every value;
+  - every gate;
+  - the probe session config, with no send;
+  - unapproved builtin or wrong-folder skills detected;
+  - the criteria;
+  - one-call happens once and the report has no text;
+  - isolation.
+- **Next, only with the owner's approval:**
+  1. ChatGPT sets `=probe`, redeploys, runs the probe and reads the report. Free, no AI.
+  2. If the owner approves the cost, set `=one-call:<date>`, run once, then remove the switch.
+
 ## 2026-11-29 — Skills Engine V1 step 4: in production (owner + ChatGPT)
 - **SQL installed:** `sql/paperworld_skill_ledger_v1.sql` is installed on PAPERWORLD Supabase. Tables, summary view, the decide function, RLS and grants were checked by the owner/ChatGPT.
 - **Deployed:** Render deploy of `aafbbd5ad1f3e6a66112bd939a3493b49599c8a0` (PR #338 + #339). Build, startup and health check passed and the server is LIVE. The Free plan is unchanged, and no extra AI call was made during installation.
