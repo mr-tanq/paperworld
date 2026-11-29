@@ -611,3 +611,42 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - The guide repeats one template line twice (legitimate). The split must keep both.
   - Crow's prompts are large: about 16k characters per chat or delegation turn, about 13k for the Thursday song. That matters for cost and for the Skills design.
 - No production behavior change, no AI call, no network, no new service, no merge, no deploy. `npm test`: 986/986.
+
+## 2026-11-29 — Skills Engine V1, step 2: loader, registry, policy and router (not wired in)
+- **New `server/skills/` (offline, read-only, no AI, no network):**
+  - `frontmatter.cjs`: a restricted, fail-closed SKILL.md frontmatter parser. It accepts only the Agent Skills fields (`name`, `description`, `license`, `compatibility`, `metadata` as one level of string→string, `allowed-tools`). It refuses:
+    - duplicate keys and unknown keys;
+    - anchors, aliases, tags, flow collections and block scalars;
+    - comments, blank lines, tabs, control characters and a BOM;
+    - bad indentation, an unquoted `: `, unknown escapes;
+    - frontmatter over 8 KB.
+  - `skill-loader.cjs`: loads `.github/skills/<name>/`.
+    - **Spec rules:** name of 1–64 `[a-z0-9-]` equal to its directory, reserved words refused, description 1–1024 characters, no tags, body 500 lines or fewer.
+    - **Our metadata:** `version` is required; `paperworld-requires/data/project/model/surfaces` are validated; an unknown `paperworld-*` key is refused.
+    - **Filesystem safety:** no symlinks at all (lstat), realpath containment, only `SKILL.md` + `references/*.md` (V1 runs no scripts), and limits of 64 KB per SKILL.md, 128 KB per reference, 16 references and 512 KB in total.
+    - **References:** the body's references must equal the files present (none missing, none unused, no traversal).
+    - **Version:** the effective version is a sha256 over every file the skill uses (path + length + bytes), so changing a reference changes it.
+    - **Errors:** a broken skill is reported in the catalog and never partially loaded.
+  - `skill-registry.cjs`: assignments per Director and per surface (`chat`, `delegation`, `daily-idea`, `thursday-song`, `weekly-shop`), built on the real Director list in `js/agents.js`. Unknown Directors, surfaces, keys or duplicates throw. Wellbeing and Markets are private. **The production `REGISTRY` is empty.**
+  - `skill-policy.cjs`: a pure, fail-closed `decide()`.
+    - A skill can only *declare* requirements. They must be satisfied by Director capabilities or by trusted context (`ownerApproved === true`, `budgetOk === true`).
+    - Project knowledge stays in its project. Private projects take only general skills or their own.
+    - `tools` is always empty: `allowed-tools` is recorded, never granted.
+    - Anything unknown, missing or throwing is a denial.
+  - `skill-router.cjs`: deterministic selection in registry order after the policy. Future AI hints can only **narrow** the assigned list, never add to it. It returns a manifest (name, version, sha256) for the step 4 ledger.
+- **New `scripts/validate-skills.cjs`:** runs the same loader, plus a *supplementary* personal-pattern scan (e-mail, phone, IBAN, card numbers). It prints names, codes and line numbers only, never content. The scan is a safety net, not a privacy guarantee.
+- **The `skills-golden --check` script now runs exactly the same checks as CI,** through the shared `tests/golden/baseline-check.cjs`: case set, hashes, required cases, determinism, Crow line fingerprints and fixture privacy.
+- **New `tests/skills-engine.test.cjs` (24 tests, synthetic skills in temporary directories),** covering:
+  - parser attacks;
+  - name, metadata and size rules;
+  - path traversal, symlinks (directory, file, reference, `references/`), scripts/assets, non-UTF-8 input;
+  - hash coverage of references;
+  - registry validation;
+  - policy (projects, privacy, requirements, fail-closed, no tools);
+  - router (hints only narrow, deterministic, manifest);
+  - **not wired in** (empty registry, no production file requires `server/skills`).
+- **CI:**
+  - The workflow also runs for `.github/skills/**`, `server/skills/**`, the new test and the validator.
+  - A new step runs the validator and the golden `--check`.
+- **No new dependency:** a YAML library would accept far more syntax (anchors, tags, merges) than we want. The ~90-line restricted parser is smaller to review and refuses everything else.
+- The 24 golden prompts are unchanged. No production behavior change, no AI call, no charge, no deploy.
