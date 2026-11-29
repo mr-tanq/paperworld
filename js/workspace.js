@@ -858,6 +858,7 @@ function openPassport(agentId){
 }
 let passportHost=null;// kept while the page is open, so a repaint does not reload it
 function renderPassport(){
+ const ui=cloud();// hotfix: was an undeclared global, so the page stayed empty
  if(passportHost&&passportHost.isConnected===false&&passportHost.dataset.opened===String(state.passportOpened)){body.append(passportHost);return}
  const host=el('div','pw-pp');body.append(host);passportHost=host;host.dataset.opened=String(state.passportOpened);
  const sp=window.PaperworldSkillPassport;

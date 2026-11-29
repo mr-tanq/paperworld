@@ -978,3 +978,18 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - the PR 1 independence test now allows only `js/cloud.js` and `js/skill-feedback.js` to mention feedback;
   - `npm test` passes, and the 24 golden prompts are unchanged.
 - No server, SQL or AI change; GitHub Pages updates the app after merge. This needs SQL v3, which is already installed.
+
+## 2026-11-29 — Skills V1.1 hotfix: empty Passport, feedback drafts, real browser test
+- **Bug (found by ChatGPT in production): the Skill Passport page was empty.** `renderPassport()` in `js/workspace.js` used an undeclared `ui`, which threw a ReferenceError. The PR 3 checks had only used a separate harness, not the real app. **Fix:** `const ui=cloud();` at the start of `renderPassport()`.
+- **Feedback controls (`js/skill-feedback.js` v2):**
+  - **Parallel `hydrate()` calls** re-check each message after the network wait, so a message never gets two controls.
+  - **A Messenger repaint keeps the draft.** The open state, the chosen verdict, the reasons and the note being typed are kept in memory per run, on this page only (never stored or sent), until Save or Cancel. Focus moves only when the owner opens the form, not on a repaint.
+  - The hint text keeps its small size inside the Messenger.
+- **New real browser integration test, `tests/browser/skills-v11.browser.cjs`:**
+  - **Setup:** it loads the **real `index.html`** with every real script on a **Pixel 7** viewport. All network is blocked except local files, and only the cloud client is replaced by a synthetic one.
+  - **Passport:** it opens **Settings → «Skill Passport»** and checks the summary and the skill card, the Dave «no skills» page, the 30-day tab, and that there is no horizontal overflow.
+  - **Feedback:** three parallel hydrates give exactly one control, only on the linked message. Typing a note, then a repaint plus another hydrate, keeps the note and the chosen reason. Saving sends the right payload and clears the draft.
+  - **Errors:** it checks there are no page errors from the V1.1 code. The only offline page errors are the village canvas `getImageData` taint under `file://`, which does not happen on GitHub Pages.
+  - **It catches both bugs:** without the `ui` fix it times out on «Σύνολο του Director»; with the old `skill-feedback.js` it fails on "exactly one control".
+  - **CI:** a new job, `skills-v11-browser`, installs Playwright 1.49.1 + Chromium only for this test (no app dependencies, no secrets, no AI) and runs it.
+- `npm test` passes 1084/1084, and the 24 golden prompts are unchanged. No prompt, SQL or permission change.

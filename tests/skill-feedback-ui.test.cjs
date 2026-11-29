@@ -38,3 +38,27 @@ test('chat wiring: generic (any stored agent message with a linked run), human m
  const html=fs.readFileSync('index.html','utf8');
  assert.ok(html.indexOf('js/skill-feedback.js')<html.indexOf('js/world-dialogue.js'));
 });
+test('hotfix: Passport declares its cloud client; feedback keeps drafts and never duplicates; a real browser test guards both',()=>{
+ const ws=fs.readFileSync('js/workspace.js','utf8');
+ const fn=ws.slice(ws.indexOf('function renderPassport(){'),ws.indexOf('// ---------- Memory (native page'));
+ assert.match(fn,/^function renderPassport\(\)\{\n const ui=cloud\(\);/,'ui is declared in renderPassport');
+ const fb=fs.readFileSync('js/skill-feedback.js','utf8');
+ assert.match(fb,/const DRAFTS=new Map\(\);/);
+ assert.match(fb,/if\(!run\|\|!n\.isConnected\|\|n\.querySelector\('\.pw-fb'\)\)continue;/,'re-checked after the wait');
+ assert.doesNotMatch(fb,/localStorage|sessionStorage/,'drafts stay in memory only');
+ const wf=fs.readFileSync('.github/workflows/private-agent-chat-tests.yml','utf8');
+ assert.match(wf,/run: node tests\/browser\/skills-v11\.browser\.cjs/);
+ assert.ok(fs.existsSync('tests/browser/skills-v11.browser.cjs'));
+});
+test('the CI workflow has no duplicate keys and keeps all three jobs (a duplicate made GitHub reject it once)',()=>{
+ const lines=fs.readFileSync('.github/workflows/private-agent-chat-tests.yml','utf8').split('\n');
+ const jobs=lines.filter(l=>/^  [a-z0-9-]+:\s*$/.test(l)).map(l=>l.trim().slice(0,-1));
+ const start=lines.indexOf('jobs:');
+ const jobKeys=lines.slice(start+1).filter(l=>/^  [a-z0-9-]+:\s*$/.test(l)).map(l=>l.trim().slice(0,-1));
+ assert.deepEqual(jobKeys,['private-chat-tests','skills-v11-browser','director-memory-postgres-rls']);
+ // Within each job, its direct keys (4-space indent) appear once.
+ let cur=null;const seen=new Map();
+ for(const l of lines.slice(start+1)){const j=l.match(/^  ([a-z0-9-]+):\s*$/);if(j){cur=j[1];seen.set(cur,new Set());continue}
+  const k=l.match(/^    ([a-z-]+):/);if(cur&&k){assert.ok(!seen.get(cur).has(k[1]),cur+' has "'+k[1]+'" twice');seen.get(cur).add(k[1])}}
+ assert.ok(jobs.length>=3);
+});
