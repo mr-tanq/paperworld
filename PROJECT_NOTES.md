@@ -934,3 +934,27 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - the real HTTP endpoint with the real guard: the owner token is forwarded and the service role is never used; Directors without skills are never queried; fixed error codes with CORS;
   - that the module is read-only.
 - 24 golden prompts unchanged. No SQL, no AI, no deploy (the Render deploy is by ChatGPT after merge).
+
+## 2026-11-29 — Skills Engine V1.1, PR 3: Skill Passport in the app
+- **New `js/skill-passport.js`:** a self-contained screen. It has a pure `toView()` that the tests cover, plus a small `mount()` for the DOM.
+- **Where it opens:**
+  - Settings → «Skills» → «Skill Passport»;
+  - every Director's project page, through the «Skills» button.
+- **What it shows:** one row of Director portraits (generic for every Director; those without skills say «Δεν έχει ακόμα skills»), a 7 days / 30 days / all toggle, then:
+  - **Σύνολο του Director:** each run counts once — runs, technical success, verified results (unchecked counted apart), your useful / needs-work, model calls, AI credits (nano-AIU, «μερικό» when partial), legacy fallbacks.
+  - **One card per skill:**
+    - description, version, fingerprint, where it is used;
+    - the same counts, with «Χρήσιμο» / «Θέλει δουλειά» marked «αφορά όλη την απάντηση»;
+    - calls and credits labelled **«κοινές/κοινά του run»**, with how many runs were shared with another skill;
+    - the version history (first → last use, runs, «με fallback»).
+  - What the prompt is made of: lines per layer.
+- **Truthful display:**
+  - «—» for unknown, never 0;
+  - a percentage only next to its counts and only from 3 runs;
+  - no scores, XP or levels;
+  - a footnote explains all of this.
+- **Read-only:** there are no buttons that change anything; feedback buttons are PR 4.
+- **Data source:** it uses the same signed-in session through `cloud.skillPassport()`, which refuses an answer without the `noScores` / `unknownIsNull` rules. A repaint does not reload it while the page stays open.
+- **Checked on a phone-size screenshot (Pixel 7) with synthetic data:** no horizontal overflow, no console errors.
+- **Tests:** `tests/skill-passport-ui.test.cjs` (4). `npm test` passes 1080/1080, and the 24 golden prompts are unchanged.
+- No server, SQL or AI change. After merge GitHub Pages updates it; it needs the PR 2 API already on Render.

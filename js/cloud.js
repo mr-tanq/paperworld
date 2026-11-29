@@ -533,6 +533,18 @@
    if(data.mode!=='probe'||data.aiMessagesSent!==0)throw Error('Unverified probe report');
    return {state:'done',report:data};
   }
+  // Skills Engine V1.1: Skill Passport (read-only, no AI). The server reads the
+  // ledger with this same signed-in session, so RLS decides what is visible.
+  async function skillPassport(directorId,window){
+   if(!['7d','30d','all'].includes(window))throw Error('Bad window');
+   await ensureAuth();
+   const response=await fetcher(MATT_ORIGIN+'/skills/passport',{method:'POST',redirect:'error',
+    headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({directorId,window})});
+   let data={};try{data=await response.json()}catch(_){}
+   if(!response.ok)throw Error((data.error||'Passport unavailable')+' (HTTP '+response.status+')');
+   if(data.directorId!==directorId||data.rules?.noScores!==true||data.rules?.unknownIsNull!==true)throw Error('Unverified passport');
+   return data;
+  }
   // Matt Routine Loop: owner-authorized preview and explicit zero-spend controls.
   async function routineAction(action,details={}){
    if(!['preview','create','list','enable','pause','update'].includes(action))
@@ -1087,7 +1099,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

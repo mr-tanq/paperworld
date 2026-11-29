@@ -360,3 +360,24 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
  .controls.controls-labeled{gap:3px!important}
  .controls.controls-labeled button[data-label]{width:auto!important;min-width:48px!important;height:44px!important;min-height:44px!important;padding:4px 5px!important;font-size:15px!important}
 }
+/* ---------- Skill Passport (V1.1) ---------- */
+.pw-workspace .pw-pp{display:flex;flex-direction:column;gap:12px}
+.pw-workspace .pw-pp-tabs{display:flex;gap:6px;padding:4px;background:var(--pw-s1);border:1px solid var(--pw-line);border-radius:14px}
+.pw-workspace .pw-pp-tab{flex:1;min-height:36px;border:0;border-radius:10px;background:transparent;color:var(--pw-text-2);font:600 13.5px/1 var(--pw-font);cursor:pointer}
+.pw-workspace .pw-pp-tab[aria-selected=true]{background:var(--pw-accent-soft,rgba(255,255,255,.08));color:var(--pw-text)}
+.pw-workspace .pw-pp-card{display:flex;flex-direction:column;gap:8px;padding:16px;border-radius:18px;background:var(--pw-s1);border:1px solid var(--pw-line)}
+.pw-workspace .pw-pp-head{display:flex;align-items:center;gap:10px}
+.pw-workspace .pw-pp-icon{font-size:18px;color:var(--pw-accent,var(--pw-text))}
+.pw-workspace .pw-pp-name{font-size:16.5px;font-weight:650;color:var(--pw-text);flex:1}
+.pw-workspace .pw-pp-version{font-size:13px;color:var(--pw-text-3)}
+.pw-workspace .pw-pp-desc{margin:0;font-size:13.5px;line-height:1.45;color:var(--pw-text-2)}
+.pw-workspace .pw-pp-meta{margin:0;font-size:12px;line-height:1.4;color:var(--pw-text-3);overflow-wrap:anywhere}
+.pw-workspace .pw-pp-rows{margin:4px 0 0;display:flex;flex-direction:column}
+.pw-workspace .pw-pp-row{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:9px 0;border-top:1px solid var(--pw-line)}
+.pw-workspace .pw-pp-row dt{font-size:14px;color:var(--pw-text-2);display:flex;flex-direction:column;gap:2px}
+.pw-workspace .pw-pp-row dt small{font-size:11.5px;color:var(--pw-text-3)}
+.pw-workspace .pw-pp-row dd{margin:0;font-size:14px;font-weight:600;color:var(--pw-text);text-align:right;white-space:nowrap}
+.pw-workspace .pw-pp-row dd.pw-pp-unknown{color:var(--pw-text-3);font-weight:500}
+.pw-workspace .pw-pp-versions{font-size:13px;color:var(--pw-text-2)}
+.pw-workspace .pw-pp-versions summary{cursor:pointer;padding:6px 0;color:var(--pw-text-2)}
+.pw-workspace .pw-pp-foot{margin:4px 2px 0;font-size:12px;line-height:1.45;color:var(--pw-text-3)}

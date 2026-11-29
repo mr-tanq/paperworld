@@ -97,6 +97,8 @@ on:
       - 'tests/skill-ledger.test.cjs'
       - 'tests/skill-ledger-v11.test.cjs'
       - 'tests/skill-passport.test.cjs'
+      - 'tests/skill-passport-ui.test.cjs'
+      - 'js/skill-passport.js'
       - 'tests/native-skills-spike.test.cjs'
       - 'tests/native-spike-endpoint.test.cjs'
       - 'sql/paperworld_skill_ledger_v1.sql'
@@ -210,6 +212,7 @@ jobs:
           node --check js/town-hall-briefing.js
           node --check js/cloud-ui.js
           node --check js/visual-agent-workflow.js
+          node --check js/skill-passport.js
           node --check tests/integration/supabase-two-auth-memory.mjs
       - name: Test agent registry, conversation, cloud storage and UI
         run: |
@@ -271,6 +274,7 @@ jobs:
             tests/skill-ledger.test.cjs \
             tests/skill-ledger-v11.test.cjs \
             tests/skill-passport.test.cjs \
+            tests/skill-passport-ui.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
