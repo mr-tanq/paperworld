@@ -96,6 +96,7 @@ on:
       - 'tests/crow-migration.test.cjs'
       - 'tests/skill-ledger.test.cjs'
       - 'sql/paperworld_skill_ledger_v1.sql'
+      - 'sql/paperworld_skill_ledger_v2.sql'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'

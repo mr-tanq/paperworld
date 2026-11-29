@@ -84,4 +84,44 @@ DO $$ BEGIN
  BEGIN PERFORM 1 FROM public.paperworld_skill_runs_v1; RAISE EXCEPTION 'anon read runs'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 RESET ROLE;
+-- ---------- migration v2: additive, existing rows kept ----------
+\ir ../../sql/paperworld_skill_ledger_v2.sql
+\ir ../../sql/paperworld_skill_ledger_v2.sql
+SET ROLE service_role;
+DO $$ DECLARE s record; BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1)=2,'v1 rows kept';
+ ASSERT (SELECT owner_acceptance FROM public.paperworld_skill_runs_v1 WHERE run_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa')='rejected','v1 values kept';
+ SELECT * INTO s FROM public.paperworld_skill_runs_summary_v1 WHERE run_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+ ASSERT s.model_calls=2 AND s.input_tokens=150 AND s.nano_aiu=3000,'v1 run summarised as before (usage_status NULL)';
+END $$;
+-- Two real executions of ONE request: two runs, grouped by request key.
+INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,request_key_sha256,prompt_sha256,requested_model,usage_status) VALUES
+ ('cccccccc-cccc-4ccc-8ccc-cccccccccccc','11111111-1111-4111-8111-111111111111','studio-director','chat','on',repeat('c',64),repeat('1',64),'model-a','pending'),
+ ('dddddddd-dddd-4ddd-8ddd-dddddddddddd','11111111-1111-4111-8111-111111111111','studio-director','chat','on',repeat('c',64),repeat('2',64),'model-b','pending');
+INSERT INTO public.paperworld_skill_run_usage_v1(run_id,usage_id,input_tokens,output_tokens,nano_aiu) VALUES
+ ('cccccccc-cccc-4ccc-8ccc-cccccccccccc','use-x',10,1,100),('dddddddd-dddd-4ddd-8ddd-dddddddddddd','use-y',20,2,200);
+UPDATE public.paperworld_skill_runs_v1 SET technical_status='succeeded',finished_at=now(),usage_status='recorded',
+ sdk_reported_calls=1,sdk_reported_nano_aiu=100,usage_reconciliation='match' WHERE run_id='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+-- Usage write failed: the task result is kept, the usage is unknown (NULL), not 0.
+UPDATE public.paperworld_skill_runs_v1 SET technical_status='succeeded',finished_at=now(),usage_status='write_failed',
+ usage_reconciliation='unavailable' WHERE run_id='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+-- A run that never finished, 2 hours old.
+INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,started_at,usage_status) VALUES
+ ('eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee','11111111-1111-4111-8111-111111111111','studio-director','thursday-song','on',now()-interval '2 hours','pending');
+DO $$ DECLARE s record; BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE request_key_sha256=repeat('c',64))=2,'retries grouped, not merged';
+ SELECT * INTO s FROM public.paperworld_skill_runs_summary_v1 WHERE run_id='cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+ ASSERT s.model_calls=1 AND s.nano_aiu=100 AND s.usage_reconciliation='match' AND s.effective_status='succeeded';
+ SELECT * INTO s FROM public.paperworld_skill_runs_summary_v1 WHERE run_id='dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+ ASSERT s.technical_status='succeeded' AND s.model_calls IS NULL AND s.nano_aiu IS NULL AND s.ai_credits_status='unavailable','failed usage write = unknown';
+ SELECT * INTO s FROM public.paperworld_skill_runs_summary_v1 WHERE run_id='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+ ASSERT s.technical_status='started' AND s.effective_status='stale','never stuck as running';
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET usage_status='lost' WHERE run_id='eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+  RAISE EXCEPTION 'bad usage_status accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_summary_v1)=0,'v2 summary still follows RLS'; END $$;
+RESET ROLE;
 SELECT 'skill ledger sql ok';
