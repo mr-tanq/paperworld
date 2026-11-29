@@ -658,7 +658,9 @@ const PROBE_CRITERIA=[['noUnapprovedSkill','Καμία μη εγκεκριμέν
  ['noModelCallInProbe','Καμία AI κλήση'],['noEffectOnOtherDirectors','Οι άλλοι Directors ανεπηρέαστοι']];
 const PROBE_ERRORS={owner_only:'Μόνο ο ιδιοκτήτης μπορεί να το τρέξει.',verify_github_zero_overage_budget:'Δεν επιβεβαιώθηκε το όριο $0 του GitHub.',
  github_reconnect_required:'Σύνδεσε ξανά το GitHub.',spike_busy:'Τρέχει ήδη μια δοκιμή.',no_approved_skills:'Δεν βρέθηκαν εγκεκριμένες skills.',
- native_spike_failed:'Η δοκιμή απέτυχε'};
+ native_spike_failed:'Η δοκιμή απέτυχε',native_spike_unavailable:'Ο server δεν μπόρεσε να ξεκινήσει τη δοκιμή',
+ unauthorized:'Η σύνδεση δεν επιβεβαιώθηκε· κάνε ξανά είσοδο.',owner_not_configured:'Λείπει η ρύθμιση ιδιοκτήτη στον server.',
+ skills_catalog_failed:'Δεν διαβάστηκαν οι skills.',no_verified_price_model:'Δεν βρέθηκε μοντέλο με επιβεβαιωμένη τιμή.'};
 function probeLines(r){
  if(r?.state==='off')return [el('p','pw-section-hint','Η δοκιμή δεν είναι ενεργή στον server.')];
  if(r?.state==='error')return [el('p','pw-section-hint',(PROBE_ERRORS[r.error]||'Σφάλμα: '+r.error)+(r.stage?' (στάδιο: '+r.stage+')':''))];
