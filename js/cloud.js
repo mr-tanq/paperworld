@@ -515,6 +515,22 @@
    if(data.aiCalls!==0||!['ok','attention','problem'].includes(data.overall))throw Error('Unverified health report');
    return data;
   }
+  // Skills Engine step 5: native skills PROBE only. Uses the signed-in session
+  // (no token copying); this client never asks for the paid single-call mode.
+  // The server answers 404 unless the owner switched the probe on.
+  async function nativeSkillsProbe(){
+   await ensureAuth();
+   const requestId=crypto.randomUUID();
+   const response=await fetcher(MATT_ORIGIN+'/skills/native-spike',{method:'POST',redirect:'error',
+    headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},
+    body:JSON.stringify({mode:'probe',consent:'NATIVE_SKILLS_PROBE_NO_MODEL_CALL',requestId})});
+   let data={};try{data=await response.json()}catch(_){}
+   if(response.status===404)return {state:'off'};
+   if(!response.ok)return {state:'error',error:typeof data.error==='string'?data.error.slice(0,60):'http_'+response.status,
+    stage:typeof data.stage==='string'?data.stage.slice(0,40):null};
+   if(data.mode!=='probe'||data.aiMessagesSent!==0)throw Error('Unverified probe report');
+   return {state:'done',report:data};
+  }
   // Matt Routine Loop: owner-authorized preview and explicit zero-spend controls.
   async function routineAction(action,details={}){
    if(!['preview','create','list','enable','pause','update'].includes(action))
@@ -1069,7 +1085,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

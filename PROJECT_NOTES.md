@@ -802,3 +802,13 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - 6 new tests in `tests/skill-ledger.test.cjs` (15 in total);
   - `tests/sql/paperworld-skill-ledger.sql` now also runs v2 twice on top of v1 data: rows kept, retries grouped, write failure means unknown, stale runs.
   - 24 golden prompts unchanged, engine on and off.
+
+## 2026-11-29 — Production: ledger v2 + step 5 deploy (owner + ChatGPT)
+- **`sql/paperworld_skill_ledger_v2.sql`:** installed and verified on PAPERWORLD Supabase by ChatGPT. It was additive, and the v1 data was kept.
+- **#340 and #341:** merged to `main`. The red CI run of #341 (run 46265331495) never started a job: it was created at the moment of the merge, when the PR's merge ref no longer existed, so it failed in 7 s with 0 jobs. This was not a code problem. A `workflow_dispatch` run on `main` `1e12c06` passed both jobs (run 46265720623), and locally `npm test` passed 1053/1053.
+- **Render deploy of `1e12c06`:** done by ChatGPT, LIVE. `PAPERWORLD_NATIVE_SKILLS_SPIKE=probe` is set, so the probe is on and the one-call mode stays off.
+- **Probe from the phone:** Settings → «Για προχωρημένους» → «Δοκιμή native skills (probe)» → «Εκτέλεση».
+  - It uses the signed-in Paperworld session, so no token is copied.
+  - The app can only ask for `mode:'probe'`; the one-call mode is not in the client at all.
+  - It shows ✅/❌ for each pass criterion, the AI call count from the SDK, and the skills the SDK saw.
+  - It needs only the GitHub Pages update (the app), with no Render change.
