@@ -141,7 +141,8 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
   let reply;
   try{
    reply=String(await ask(prompt,githubToken,(session,model)=>{
-    run=runs.start({ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt});
+    // The Thursday song has no owner brief: each week is its own request.
+    run=runs.start({ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt,brief:'thursday-song:'+id});
     run.watch(session);
    },session=>run?.settle(session))||'').trim();
   }catch(e){run?.finish('failed',{errorCode:'model_reply'});throw e}

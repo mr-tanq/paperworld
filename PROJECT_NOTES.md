@@ -1012,3 +1012,53 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - `tests/skill-week.test.cjs` (5) covers: identical formatter; text rules; Sunday aggregation (week only, new versions by first use, no double counting, private excluded, registry match); the full Sunday meeting with a fake DB (the line appears, the select has no note, the meeting still posts without the ledger); and the Town Hall loader.
   - The real browser test now also opens the Town Hall room with the line on a phone, in **portrait and landscape** (no overflow).
 - **Deploy:** the app goes out through GitHub Pages. The **Edge Function `paperworld-watch` must be redeployed** (ChatGPT) so that Sunday's message includes the line. No SQL change is needed.
+
+## 2026-11-30 — Skills Engine V2 (Skill Evolution): plan approved, PR 1 data foundation
+- **The owner approved the V2 architecture** (doc "Paperworld Skills Engine V2 — Skill Evolution (πλάνο)") with these settings:
+  - thresholds 20 runs / 10 rated / 2 weeks, **plus at least 50% of runs rated**;
+  - Developer-authored diffs;
+  - no reading of private notes;
+  - a synthetic eval set first;
+  - human blind A/B with N=4: random order, tie and "both insufficient" allowed, same model/settings/layers, no external tools or Suno, no AI judge;
+  - no rollback pin;
+  - Dave and Mike excluded.
+- **Extra requirements:**
+  - Mapping a feedback reason to a skill is a hypothesis, not proof: unknown attribution and insufficient evidence are valid outcomes, and "other" alone never means missing knowledge.
+  - A separate, privacy-safe brief fingerprint is needed, because `prompt_sha256` covers the whole prompt; retries are not independent experience.
+  - Analyses are split by skill version, content sha, model and surface.
+  - Evaluation runs are kept out of production experience.
+  - Evolution never touches identity, project knowledge, owner preferences, Director Memory, permissions or safety rules.
+  - Every rollback is recorded with its exact content hash.
+  - No mandatory weekly proposal.
+  - Nothing feedback-derived goes to GitHub unreviewed; a draft PR needs the owner's approval and never implies a merge.
+  - No new charges, and no autonomous paid work.
+- **Phase 0** (end-to-end V1.1 with real Crow use) must finish, and activation needs a separate approval, before any proposal or AI evaluation runs.
+- **PR 1, `sql/paperworld_skill_ledger_v4.sql` (additive, safe to re-run; ChatGPT installs it):**
+  - **Runs:**
+    - `brief_fingerprint` is an HMAC-SHA256 of the normalised brief, keyed with the server-only `PAPERWORLD_BRIEF_SALT` (≥32 characters, a new Render secret). The normalisation ignores case, accents, punctuation and spacing, and the fingerprint is per Director. With no salt it is NULL, never an unsalted hash. No text is stored.
+    - `run_purpose` is `production` (the default) or `evaluation`.
+    - The facts views (Passport, Town Hall) now show **production runs only**.
+  - **`paperworld_skill_analysis_v1`:** one row per owner × Director × skill × version × content sha × model × surface × week. It holds the readiness numbers (runs, independent requests, rated, weeks, distinct briefs or NULL), the reason counts and the thresholds used. The outcome is `insufficient_evidence` / `no_change_needed` / `unknown_attribution` / `candidate`.
+  - **`paperworld_skill_proposals_v1`:**
+    - `target_layer` must be `skill`;
+    - at most one proposal per owner × Director × skill × week;
+    - category includes `unknown`, attribution is `attributed` or `unknown`, and the evidence is aggregate only;
+    - status is draft → presented → approved / rejected / withdrawn;
+    - a rejection sets a 4-week cooldown.
+  - **`paperworld_skill_evaluations_v1` + `paperworld_skill_evaluation_items_v1`:**
+    - the model and a settings sha are required for a blind A/B, and the old and new content sha must differ;
+    - a case is a synthetic id or a brief fingerprint, never text;
+    - **the random order (`a_is_new`) is hidden from the owner** through column grants;
+    - the choices are a / b / tie / both_insufficient, once per item;
+    - a trigger allows only `evaluation` runs to be linked.
+  - **`paperworld_skill_evolution_v1`:** an append-only history (UPDATE is refused; delete happens only by cascade on account deletion). `baseline`, `deployed` and `rolled_back` require the exact content sha, and `deployed`/`rolled_back` also require the previous version and sha.
+  - **RLS:** the owner reads only their own rows; only the service role writes.
+  - **RPCs:**
+    - `paperworld_skill_proposal_decide`: approve **only records** (it never opens or merges a PR); reject sets the 4-week cooldown; recategorize to a non-skill category withdraws the proposal (no other layer is ever changed); each decision is added to the history.
+    - `paperworld_skill_ab_choose`.
+- **Server:** `outcome-ledger.cjs` computes the brief fingerprint for direct chat and delegation (from the owner's message) and for the Thursday song (its week id). Writes fall back without the v4 column before the migration. Nothing else changes.
+- **V2 stays inert:** no code writes proposals, analyses, evaluations or history (tested).
+- **Tests:**
+  - `tests/skill-evolution-data.test.cjs` (5);
+  - the PostgreSQL test runs v4 twice on v1–v3 data and checks production-only facts, uniqueness, private Directors refused, the skill-only layer, eval-run-only links, the hidden blind order, one choice, owner-only decisions and a decision log, the append-only history, rollback hashes, and RLS.
+  - `npm test` passes 1095/1095, and the 24 golden prompts are unchanged.

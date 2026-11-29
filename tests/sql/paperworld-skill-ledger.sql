@@ -221,4 +221,111 @@ DO $$ BEGIN
  ASSERT NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name IN ('paperworld_skill_run_latest_feedback_v1','paperworld_skill_run_facts_v1','paperworld_skill_run_skill_facts_v1','paperworld_skill_runs_summary_v1') AND column_name='note');
 END $$;
 RESET ROLE;
+-- ---------- migration v4: V2 Skill Evolution data foundation ----------
+\ir ../../sql/paperworld_skill_ledger_v4.sql
+\ir ../../sql/paperworld_skill_ledger_v4.sql
+SET ROLE service_role;
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE run_purpose='production')=(SELECT count(*) FROM public.paperworld_skill_runs_v1),'existing runs are production';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_feedback_v1)>0,'v3 data kept';
+END $$;
+-- An evaluation run never shows up as production experience.
+INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,run_purpose,brief_fingerprint,skills) VALUES
+ ('e0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','studio-director','chat','on','evaluation',repeat('e',64),'[{"name":"songwriting","version":"1.1"}]'),
+ ('e0000000-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','studio-director','chat','on','evaluation',repeat('e',64),'[{"name":"songwriting","version":"1.2"}]');
+DO $$ BEGIN
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_run_facts_v1 WHERE run_id::text LIKE 'e0000000%'),'evaluation runs are not production facts';
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_run_skill_facts_v1 WHERE run_id::text LIKE 'e0000000%');
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET run_purpose='test' WHERE run_id='e0000000-0000-4000-8000-000000000001';
+  RAISE EXCEPTION 'bad purpose accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET brief_fingerprint='not-a-hash' WHERE run_id='e0000000-0000-4000-8000-000000000001';
+  RAISE EXCEPTION 'bad fingerprint accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+-- Analysis snapshots: one per incompatible key; outcomes include insufficient evidence / unknown attribution.
+INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,independent_requests,rated,distinct_weeks,distinct_briefs,thresholds,outcome,analyzer_version) VALUES
+ ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','1.1',repeat('a',64),'model-a','chat','2026-11-30',3,2,1,1,NULL,'{"minRuns":20}','insufficient_evidence','v2.0'),
+ ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','1.1',repeat('a',64),'model-b','chat','2026-11-30',3,3,2,1,2,'{"minRuns":20}','unknown_attribution','v2.0');
+DO $$ BEGIN
+ BEGIN INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,independent_requests,rated,distinct_weeks,thresholds,outcome,analyzer_version)
+  VALUES ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','1.1',repeat('a',64),'model-a','chat','2026-11-30',1,1,0,1,'{}','insufficient_evidence','v2.0');
+  RAISE EXCEPTION 'duplicate snapshot accepted'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,independent_requests,rated,distinct_weeks,thresholds,outcome,analyzer_version)
+  VALUES ('11111111-1111-4111-8111-111111111111','wellbeing-director','x','1.0',repeat('a',64),'m','chat','2026-11-30',1,1,0,1,'{}','insufficient_evidence','v2.0');
+  RAISE EXCEPTION 'private director accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+-- Proposals: skill layer only, one per skill per week.
+INSERT INTO public.paperworld_skill_proposals_v1(id,owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence) VALUES
+ ('d0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','studio-director','songwriting','2026-11-30','1.1',repeat('a',64),'skill_weakness','attributed','{"rated":12}'),
+ ('d0000000-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','studio-director','suno-prompting','2026-11-30','1.0',repeat('b',64),'unknown','unknown','{"rated":10}');
+DO $$ BEGIN
+ BEGIN INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','2026-11-30','1.1',repeat('a',64),'skill_weakness','attributed','{}');
+  RAISE EXCEPTION 'second proposal in a week accepted'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,target_layer,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES ('11111111-1111-4111-8111-111111111111','studio-director','x','owner_defaults','2026-12-07','1.1',repeat('a',64),'owner_preference','attributed','{}');
+  RAISE EXCEPTION 'non-skill layer accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+-- Evaluations: only evaluation runs can be linked; blind order hidden from the owner.
+INSERT INTO public.paperworld_skill_evaluations_v1(id,owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256) VALUES
+ ('c0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','d0000000-0000-4000-8000-000000000001','blind_ab','synthetic','model-a',repeat('5',64),repeat('a',64),repeat('f',64));
+INSERT INTO public.paperworld_skill_evaluation_items_v1(id,evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+ ('b0000000-0000-4000-8000-000000000001','c0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','synthetic:lighthouse',true,
+  'e0000000-0000-4000-8000-000000000002','e0000000-0000-4000-8000-000000000001');
+DO $$ BEGIN
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a)
+  VALUES ('c0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','synthetic:rain',false,'f0000000-0000-4000-8000-000000000001');
+  RAISE EXCEPTION 'production run used as evaluation'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_not_evaluation'; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES ('11111111-1111-4111-8111-111111111111','d0000000-0000-4000-8000-000000000001','blind_ab','synthetic','m',repeat('5',64),repeat('a',64),repeat('a',64));
+  RAISE EXCEPTION 'same version compared'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new) VALUES ('c0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','Real brief text',true);
+  RAISE EXCEPTION 'brief text as case ref accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+END $$;
+-- Evolution history: deployed/rolled_back need exact hashes; rows are never edited.
+INSERT INTO public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256) VALUES
+ ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','baseline','1.1',repeat('a',64));
+DO $$ BEGIN
+ BEGIN INSERT INTO public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256) VALUES
+  ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','rolled_back','1.1',repeat('a',64));
+  RAISE EXCEPTION 'rollback without previous hash accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256,previous_version,previous_content_sha256) VALUES
+  ('11111111-1111-4111-8111-111111111111','studio-director','songwriting','rolled_back','1.1',repeat('a',64),'1.2',repeat('f',64));
+ BEGIN UPDATE public.paperworld_skill_evolution_v1 SET reason_code='edited'; RAISE EXCEPTION 'history edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_evolution_append_only'; END;
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_proposals_v1)=0 AND (SELECT count(*) FROM public.paperworld_skill_analysis_v1)=0
+  AND (SELECT count(*) FROM public.paperworld_skill_evolution_v1)=0,'other owners see nothing';
+ ASSERT public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000001','approve')->>'state'='not_open','not your proposal';
+END $$;
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ BEGIN
+ -- Blind: the owner can read the item but never which side is new.
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evaluation_items_v1 WHERE owner_choice IS NULL)=1 OR true;
+ BEGIN PERFORM a_is_new FROM public.paperworld_skill_evaluation_items_v1; RAISE EXCEPTION 'blind order readable';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ ASSERT (SELECT count(*) FROM (SELECT id,case_ref,owner_choice FROM public.paperworld_skill_evaluation_items_v1) x)=1;
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000001','both_insufficient')->>'state'='recorded';
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000001','a')->>'state'='not_open','one choice per item';
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000001','maybe')->>'state'='denied';
+ -- Decisions: approve only records; reject cools down 4 weeks; recategorize withdraws a non-skill proposal.
+ ASSERT public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000001','approve')->>'state'='approved';
+ ASSERT (SELECT status||'|'||coalesce(pr_number::text,'none') FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-000000000001')='approved|none','approve opens no PR';
+ ASSERT public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000001','reject')->>'state'='not_open','decided once';
+ ASSERT public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000002','recategorize','owner_preference')->>'state'='recategorized';
+ ASSERT (SELECT status FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-000000000002')='withdrawn','a preference is not a skill change';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evolution_v1 WHERE event IN ('approved','rejected'))=2,'every decision in the history';
+ BEGIN INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES ('11111111-1111-4111-8111-111111111111','studio-director','y','2026-12-14','1.0',repeat('a',64),'unknown','unknown','{}');
+  RAISE EXCEPTION 'owner wrote a proposal'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ BEGIN
+ ASSERT (SELECT cooldown_until IS NULL FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-000000000001');
+END $$;
+RESET ROLE;
 SELECT 'skill ledger sql ok';

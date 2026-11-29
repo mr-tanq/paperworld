@@ -31,6 +31,21 @@ const sha256=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
 // its own row, prompt fingerprint and usage. Retries of the same request are
 // grouped by request_key_sha256. Duplicate SDK events of one execution are
 // collapsed by usage id inside that run.
+// V2: a privacy-safe fingerprint of the BRIEF (what the owner asked), so that
+// different requests can be told apart from repeats without storing any text.
+// HMAC-SHA256 with a server-only salt (PAPERWORLD_BRIEF_SALT, >= 32 chars) over
+// the normalised brief; without the salt it is NULL (never an unsalted hash,
+// which could be guessed for short briefs). Retries of one request share the
+// request key anyway; the brief fingerprint also groups the same brief asked again.
+function normaliseBrief(text){
+ // Case, accents (τόνοι), punctuation and spacing do not make a different brief.
+ return String(text||'').normalize('NFKD').replace(/\p{M}+/gu,'').normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}]+/gu,' ').replace(/\s+/g,' ').trim().slice(0,4000);
+}
+function briefFingerprint({brief,directorId,salt}){
+ if(typeof salt!=='string'||salt.length<32)return null;
+ const n=normaliseBrief(brief);if(!n)return null;
+ return crypto.createHmac('sha256',salt).update('paperworld-brief:v1\0'+directorId+'\0'+n).digest('hex');
+}
 function requestKeyHash({ownerId,directorId,surface,requestKey}){
  return sha256('paperworld-skill-request:v1\0'+ownerId+'\0'+directorId+'\0'+surface+'\0'+requestKey);
 }
@@ -68,7 +83,8 @@ const cleanList=(a,keys)=>(Array.isArray(a)?a:[]).slice(0,16).map(x=>Object.from
 // Columns added by migration v2. Until it runs, writes fall back to the v1
 // columns (HTTP 400 from PostgREST), so deploying before the migration loses
 // only the new fields, never the run.
-const V2_COLUMNS=Object.freeze(['request_key_sha256','usage_status','sdk_reported_calls','sdk_reported_nano_aiu','usage_reconciliation']);
+const V2_COLUMNS=Object.freeze(['request_key_sha256','usage_status','sdk_reported_calls','sdk_reported_nano_aiu','usage_reconciliation',
+ 'brief_fingerprint']);// + v4 (V2 Skill Evolution); all stripped together if any is missing
 const v1Only=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!V2_COLUMNS.includes(k)));
 // Finishes still writing, process-wide, so a shutdown can wait for them.
 const PENDING=new Set();
@@ -95,7 +111,7 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
  async function twice(fn){try{return await fn()}catch(_){return await fn()}}
  const NOOP=Object.freeze({runId:null,enabled:false,watch:()=>{},settle:async()=>{},finish:()=>Promise.resolve(false),link:()=>Promise.resolve(false)});
  // start() never throws and returns a run handle (a no-op one when disabled or invalid).
- function start({ownerId,directorId,surface,requestKey,crow,model,prompt}={}){
+ function start({ownerId,directorId,surface,requestKey,crow,model,prompt,brief}={}){
   try{
    if(!enabled)return NOOP;
    if(!UUID.test(ownerId||'')||typeof directorId!=='string'||!SURFACES.has(surface)||
@@ -104,6 +120,7 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
    if(!UUID.test(runId)){note('bad_run_id');return NOOP}
    const row={run_id:runId,owner_id:ownerId,director_id:directorId,surface,engine:crow.engine==='off'?'off':'on',
     request_key_sha256:requestKeyHash({ownerId,directorId,surface,requestKey}),
+    brief_fingerprint:briefFingerprint({brief,directorId,salt:env.PAPERWORLD_BRIEF_SALT}),
     skills:cleanManifest(crow.manifest),fallbacks:cleanList(crow.fallbacks,['name','why']),denied:cleanList(crow.denied,['name','reason']),
     requested_model:word(model,/^[A-Za-z0-9._-]{1,80}$/),
     prompt_sha256:typeof prompt==='string'?sha256(prompt):null,prompt_chars:typeof prompt==='string'?prompt.length:null,
@@ -205,4 +222,4 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
  return Object.freeze({start,enabled});
 }
 const ledger=createOutcomeLedger();
-module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers,RESULT_KIND});
+module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers,RESULT_KIND,briefFingerprint,normaliseBrief});

@@ -1,0 +1,71 @@
+'use strict';
+// Skills Engine V2, PR 1: Skill Evolution data foundation (offline; no AI; nothing active).
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {createOutcomeLedger,briefFingerprint,normaliseBrief}=require('../server/skills/outcome-ledger.cjs');
+const {crowContext}=require('../server/crow/crow-context.cjs');
+const OWNER='11111111-1111-4111-8111-111111111111',REQ='33333333-3333-4333-8333-333333333333';
+const SALT='s'.repeat(40);
+test('brief fingerprint: HMAC with a server salt, normalised, per Director; NULL without a proper salt',()=>{
+ const f=b=>briefFingerprint({brief:b,directorId:'studio-director',salt:SALT});
+ assert.match(f('Γράψε ένα τραγούδι για τη βροχή'),/^[0-9a-f]{64}$/);
+ assert.equal(f('Γράψε ένα τραγούδι για τη βροχή'),f('  ΓΡΑΨΕ ένα ΤΡΑΓΟΥΔΙ, για τη βροχή!!  '),'case, accents, punctuation and spacing do not matter');
+ assert.notEqual(f('a song about rain'),f('a song about snow'));
+ assert.notEqual(f('same'),briefFingerprint({brief:'same',directorId:'listening-director',salt:SALT}),'per Director');
+ assert.notEqual(f('same'),briefFingerprint({brief:'same',directorId:'studio-director',salt:'t'.repeat(40)}),'the salt matters');
+ for(const salt of [undefined,'',null,'short'])assert.equal(briefFingerprint({brief:'x',directorId:'d',salt}),null,'never an unsalted hash');
+ assert.equal(f('   '),null,'empty brief: unknown');
+ assert.equal(normaliseBrief('Ά-Β  γ!'),'α β γ');
+});
+test('the ledger stores only the fingerprint (never the brief) and omits it before migration v4',async()=>{
+ const calls=[];const fetcher=async(url,o)=>{const body=JSON.parse(o.body);calls.push({url,body,raw:o.body});
+  return 'brief_fingerprint' in body&&calls.filter(c=>'brief_fingerprint' in c.body).length===1&&url.includes('v4missing')?{ok:false,status:400}:{ok:true,status:201}};
+ const l=createOutcomeLedger({fetcher,secret:'sb_secret_SYNTHETIC',env:{PAPERWORLD_BRIEF_SALT:SALT},warn:()=>{}});
+ const r=l.start({ownerId:OWNER,directorId:'studio-director',surface:'chat',requestKey:REQ,crow:crowContext('chat'),model:'m',prompt:'p',brief:'A SECRET-ISH synthetic brief'});
+ await r.finish('succeeded');
+ const ins=calls[0];
+ assert.equal(ins.body.brief_fingerprint,briefFingerprint({brief:'A SECRET-ISH synthetic brief',directorId:'studio-director',salt:SALT}));
+ assert.ok(!calls.some(c=>/SECRET-ISH|synthetic brief/i.test(c.raw)),'no brief text in any write');
+ assert.ok(!('run_purpose' in ins.body),'production is the database default');
+ // No salt on the server: NULL fingerprint, run still recorded.
+ const c2=[];const l2=createOutcomeLedger({fetcher:async(u,o)=>{c2.push(JSON.parse(o.body));return {ok:true,status:201}},secret:'sb_secret_SYNTHETIC',env:{},warn:()=>{}});
+ await l2.start({ownerId:OWNER,directorId:'studio-director',surface:'chat',requestKey:REQ,crow:crowContext('chat'),model:'m',prompt:'p',brief:'x'}).finish('succeeded');
+ assert.equal(c2[0].brief_fingerprint,null);
+ // Before v4 (unknown column -> HTTP 400) the insert falls back without the new columns.
+ const c3=[];const l3=createOutcomeLedger({fetcher:async(u,o)=>{const b=JSON.parse(o.body);c3.push(b);return 'brief_fingerprint' in b?{ok:false,status:400}:{ok:true,status:201}},
+  secret:'sb_secret_SYNTHETIC',env:{PAPERWORLD_BRIEF_SALT:SALT},warn:()=>{}});
+ assert.equal(await l3.start({ownerId:OWNER,directorId:'studio-director',surface:'chat',requestKey:REQ,crow:crowContext('chat'),model:'m',prompt:'p',brief:'x'}).finish('succeeded'),true);
+ assert.ok(c3.some(b=>b.run_id&&!('brief_fingerprint' in b)),'run kept without the v4 column');
+});
+test('wiring: chat and delegation fingerprint the owner\'s message; Thursday uses its week; golden prompts unchanged',()=>{
+ const src=f=>fs.readFileSync(f,'utf8');
+ assert.match(src('server/director-direct-chat.cjs'),/prompt,brief:data\.message\}\);/);
+ assert.match(src('server/matt-delegation.cjs'),/prompt:directorPrompt,brief:data\.message\}\)/);
+ assert.match(src('server/initiative-proposals.cjs'),/brief:'thursday-song:'\+id\}\)/);
+});
+test('SQL v4 is additive and keeps V2 inert: skill layer only, private Directors excluded, eval runs apart, no note/text columns',()=>{
+ const sql=fs.readFileSync('sql/paperworld_skill_ledger_v4.sql','utf8');
+ const code=sql.split('\n').filter(l=>!/^\s*--/.test(l)).join('\n');
+ for(const m of code.matchAll(/\bdrop\s+(\w+)\s+if exists\s+(%I|[\w.]+)/gi))
+  assert.ok(['policy','trigger'].includes(m[1].toLowerCase()),'only re-created policies/triggers are dropped: '+m[0]);
+ assert.doesNotMatch(code,/\b(delete\s+from|truncate|drop\s+table|drop\s+column)\b/i);
+ assert.match(code,/target_layer text not null default 'skill' check \(target_layer='skill'\)/);
+ assert.doesNotMatch(code.match(/director_id text not null check \(director_id in \(([^)]*)\)\)/)[1],/wellbeing|markets/,'Dave and Mike excluded');
+ assert.match(code,/where r\.run_purpose='production';/,'facts views are production only');
+ assert.match(code,/'insufficient_evidence','no_change_needed','unknown_attribution','candidate'/);
+ assert.match(code,/category text not null check \(category in \('skill_weakness','owner_preference','missing_knowledge','one_off','unknown'\)\)/);
+ assert.match(code,/attribution text not null check \(attribution in \('attributed','unknown'\)\)/);
+ assert.match(code,/unique \(owner_id,director_id,skill_name,content_sha256,model,surface,week\)/,'incompatible runs never mixed');
+ assert.match(code,/unique \(owner_id,director_id,skill_name,week\)/,'at most one proposal per skill per week');
+ assert.match(code,/grant select \(id,evaluation_id,owner_id,case_ref,checks_a,checks_b,owner_choice,chosen_at\)/,'blind order hidden');
+ assert.match(code,/'a','b','tie','both_insufficient'/);
+ assert.doesNotMatch(code,/^\s*(note|brief|prompt|reply|content|lyrics|message)\s+text\b/im,'no text columns');
+ assert.match(code,/check \(event not in \('deployed','rolled_back'\) or \(previous_version is not null and previous_content_sha256 is not null\)\)/);
+});
+test('nothing is active: no server or app code writes proposals, analyses, evaluations or history yet',()=>{
+ const hits=[];
+ const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
+  if(e.isDirectory()){walk(p);continue}
+  if(/\.(c?js|mjs)$/.test(e.name)&&/skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|skill_evolution_v1|skill_proposal_decide|skill_ab_choose/.test(fs.readFileSync(p,'utf8')))hits.push(p)}};
+ walk('server');walk('js');walk('supabase/functions');
+ assert.deepEqual(hits,[],'V2 stays in collection mode until the owner approves activation');
+});
