@@ -10,8 +10,8 @@ const {preferSmart}=require('./model-choice.cjs');
  */
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {parseSong,sunoBlockedWords}=require('../js/crow-studio-draft.js');
-const {forCrow:forCrowBible}=require('./crow-project-bible.cjs');
-const {forCrow:forCrowGuide}=require('./crow-songwriting-guide.cjs');
+// Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
+const {crowContext}=require('./crow/crow-context.cjs');
 const {forJames,SPEND_CAP_EUR}=require('./james-shop-guide.cjs');
 const research=require('./james-research.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
@@ -44,7 +44,7 @@ function uuidFrom(text){
 function songPrompt(notes,pastTitles=''){
  return 'You are Crow, the music Director of PAPERWORLD, working on The Lost Wanderer (songs made with Suno). '+
   'On your own initiative, write ONE new, original song the owner would likely enjoy this week. '+
-  forCrowBible()+forCrowGuide()+
+  crowContext('thursday-song').text+
   '\nUse the owner-approved notes below for direction; do not copy existing lyrics or recordings. '+
   'Never use the word "skunk" (Suno rejects it). '+
   'Start with ONE short Greek sentence saying what the song is about and why you wrote it. '+

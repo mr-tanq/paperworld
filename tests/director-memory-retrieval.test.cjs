@@ -94,6 +94,7 @@ test('Matt → Crow delegation ranks memory by the request and includes the doss
  const src=fs.readFileSync('server/matt-delegation.cjs','utf8');
  assert.match(src,/approvedMemory\.load\(\{\s*token:bearer\.slice\(7\),ownerId,actor:route,query:data\.message\.trim\(\)/);
  assert.match(src,/route==='studio-director'\?buildReferenceDossier\(data\.message,\s*\{memoryText:memory\.text\}\)\.text/);
- const guide=fs.readFileSync('server/crow-songwriting-guide.cjs','utf8');
- assert.match(guide,/does NOT apply to the owner\\'s own Lost Wanderer catalogue/);
+ // Step 3: this line moved to project knowledge; the composed guide still has it.
+ const {GUIDE}=require('../server/crow-songwriting-guide.cjs');
+ assert.match(GUIDE,/does NOT apply to the owner's own Lost Wanderer catalogue/);
 });

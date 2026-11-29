@@ -52,8 +52,8 @@ test('malformed and incomplete song package cannot fabricate lyrics',()=>{
 test('Crow bible is limited to Crow in both AI entry points',()=>{
  const direct=fs.readFileSync('server/director-direct-chat.cjs','utf8');
  const delegated=fs.readFileSync('server/matt-delegation.cjs','utf8');
- assert.match(direct,/agentId==='studio-director'\?forCrowHistory\(\)\+forCrow\(\)/);
- assert.match(delegated,/route==='studio-director'\?forCrowHistory\(\)\+forCrow\(\)/);
+ assert.match(direct,/agentId==='studio-director'\?crowContext\('chat'\)\.text:''/);
+ assert.match(delegated,/route==='studio-director'\?crowContext\('delegation'\)\.text:''/);
  assert.match(delegated,/preserve TITLE, SUNO STYLE PROMPT and LYRICS sections verbatim/);
  const ui=fs.readFileSync('js/world-dialogue.js','utf8');
  assert.match(ui,/const song=parser\?\.parseSong\(text\)/);
@@ -91,6 +91,6 @@ test('Crow knows its own Aftermath album II sound without requesting the artist 
  assert.doesNotMatch(BIBLE,/Aftermath is a uniformly depressed acoustic record\./);
  const direct=fs.readFileSync('server/director-direct-chat.cjs','utf8');
  const viaMatt=fs.readFileSync('server/matt-delegation.cjs','utf8');
- assert.match(direct,/forCrowHistory\(\)\+forCrow\(\)/);
- assert.match(viaMatt,/forCrowHistory\(\)\+forCrow\(\)/);
+ assert.match(direct,/crowContext\('chat'\)\.text/);
+ assert.match(viaMatt,/crowContext\('delegation'\)\.text/);
 });
