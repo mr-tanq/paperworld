@@ -163,7 +163,7 @@ function stats(projectId,all=false){
 // ---------- Navigation ----------------------------------------------------
 const VIEW_TITLE={team:'Η ομάδα σου',work:'Οι εργασίες μου',settings:'Ρυθμίσεις'};
 function go(id,{project=null}={}){
- state.view=id;state.project=id==='work'?project:null;state.memory=null;
+ state.view=id;state.project=id==='work'?project:null;state.memory=null;state.passport=null;
  render();body.scrollTop=0;
  if(id==='work'||id==='team'||id==='settings')void load();
  if(id==='settings')void refreshConnections();
@@ -171,6 +171,7 @@ function go(id,{project=null}={}){
 function goBack(){
  if(state.view==='work'&&state.project){state.project=null;render();return}
  if(state.view==='settings'&&state.memory){state.memory=null;render();body.scrollTop=0;return}
+ if(state.view==='settings'&&state.passport){state.passport=null;render();body.scrollTop=0;return}
  close();
 }
 // How much of the village a panel covers: a docked panel covers the right,
@@ -500,6 +501,7 @@ function renderProject(p){
  const actions=el('div','pw-agent-actions');
  actions.append(button('Μίλα με '+withArticle(p.owner),'pw-btn-primary',()=>talk(p.owner)),
   button('Τι θυμάται','pw-btn-secondary',()=>openMemory(p.owner)),
+  ...(p.owner==='matt'?[]:[button('Skills','pw-btn-secondary',()=>openPassport(p.owner))]),
   button('⌖','pw-icon-btn',()=>locate(p.owner),'Δες στο χωριό'));
  meta.append(actions);hero.append(meta);body.append(hero);
  const decisions=decisionsFor(p.id);
@@ -780,6 +782,9 @@ function renderSettings(){
    button('Άνοιγμα ›','pw-btn-ghost',()=>openMemory('listening-director')));
   memRow.prepend(faces);
   body.append(section('Μνήμη',null,[memRow]));
+  // Skill Passport: one page for every Director (only Crow has skills for now).
+  body.append(section('Skills',null,[settingRow('Skill Passport','Τι skills έχει κάθε Director και τι έγινε στην πράξη · χωρίς AI',
+   button('Άνοιγμα ›','pw-btn-ghost',()=>openPassport('studio-director')))]));
  }
  // Preferences
  const sw=el('button','pw-switch');sw.type='button';sw.setAttribute('role','switch');
@@ -846,6 +851,20 @@ function renderSettings(){
  body.append(adv);
 }
 
+// ---------- Skill Passport (native page; js/skill-passport.js) --------------
+function openPassport(agentId){
+ if(state.view!=='settings')go('settings');
+ state.memory=null;state.passport=agentId||'studio-director';state.passportOpened=(state.passportOpened||0)+1;render();body.scrollTop=0;
+}
+let passportHost=null;// kept while the page is open, so a repaint does not reload it
+function renderPassport(){
+ if(passportHost&&passportHost.isConnected===false&&passportHost.dataset.opened===String(state.passportOpened)){body.append(passportHost);return}
+ const host=el('div','pw-pp');body.append(host);passportHost=host;host.dataset.opened=String(state.passportOpened);
+ const sp=window.PaperworldSkillPassport;
+ if(!sp||typeof ui?.skillPassport!=='function'){host.append(empty('Δεν είναι διαθέσιμο.'));return}
+ sp.mount(host,{load:(id,w)=>ui.skillPassport(id,w),directorId:state.passport,onSelect:id=>{state.passport=id},
+  directors:MEMBERS.filter(([id])=>id!=='matt').map(([id])=>({id,name:memberName(id),portrait:()=>portrait(id,'pw-mem-face')}))});
+}
 // ---------- Memory (native page, replaces the old memory desk) -------------
 const MEMBERS=[['matt','town'],['listening-director','workshop'],['pokemon-director','pokemon'],
  ['studio-director','studio'],['wellbeing-director','wellbeing'],['shop-director','shop'],['markets-director','markets']];
@@ -931,12 +950,14 @@ function paintChrome(){
  body.setAttribute('aria-labelledby','pw-ws-tab-'+state.view);
  const project=state.view==='work'&&state.project?byId(state.project):null;
  const memoryPage=state.view==='settings'&&state.memory;
- title.textContent=project?project.name:memoryPage?'Μνήμη της ομάδας':VIEW_TITLE[state.view];
+ const passportPage=state.view==='settings'&&state.passport;
+ title.textContent=project?project.name:memoryPage?'Μνήμη της ομάδας':passportPage?'Skill Passport':VIEW_TITLE[state.view];
  subtitle.textContent=project?'Project':state.view==='team'?'Ποιος βοηθά σε τι':
   state.view==='work'?(state.loading?'Ενημέρωση…':signedIn()?'Τι γίνεται και τι χρειάζεται εσένα':''):
   'Λογαριασμός, συνδέσεις και μνήμη';
  if(memoryPage)subtitle.textContent='Τι θυμάται κάθε μέλος · μόνο ό,τι εγκρίνεις';
- back.hidden=!project&&!memoryPage;shell.dataset.view=state.view;
+ if(passportPage)subtitle.textContent='Πραγματικά στοιχεία ανά skill · χωρίς βαθμολογίες';
+ back.hidden=!project&&!memoryPage&&!passportPage;shell.dataset.view=state.view;
  refresh.hidden=state.view==='settings'||!signedIn();
  refresh.classList.toggle('pw-spin',state.loading);
 }
@@ -947,7 +968,7 @@ function render(){
  if(state.view==='team'){
   const host=el('div','pw-team');
   window.PaperworldTeamView?.render(host,ctx);body.append(host);
- }else if(state.view==='settings')(state.memory?renderMemory():renderSettings());
+ }else if(state.view==='settings')(state.memory?renderMemory():state.passport?renderPassport():renderSettings());
  else renderWork();
  body.scrollTop=keep;
 }
@@ -981,6 +1002,7 @@ const LABELS=[['#world-talk-matt','Matt'],['.controls .team-launch','Ομάδα'
 for(const [sel,label] of LABELS){const b=document.querySelector(sel);if(b)b.dataset.label=label}
 controls?.classList.add('controls-labeled');
 document.addEventListener('paperworld:language-change',()=>{shell.lang=window.PaperworldI18n?.ui?.()||'el'});
-window.PaperworldWorkspace=Object.freeze({open,close,openMemory:id=>{if(shell.hidden)open('settings');openMemory(id)},isOpen:()=>!shell.hidden,
+window.PaperworldWorkspace=Object.freeze({open,close,openMemory:id=>{if(shell.hidden)open('settings');openMemory(id)},
+ openPassport:id=>{if(shell.hidden)open('settings');openPassport(id)},isOpen:()=>!shell.hidden,
  view:()=>state.view,items,stats,PROJECTS});
 })();

@@ -440,6 +440,7 @@ window.PaperworldCloudUI={
  updateRoutine:(routineId,changes)=>client.updateRoutine(routineId,changes),
  systemHealth:()=>client.systemHealth(),
  nativeSkillsProbe:()=>client.nativeSkillsProbe(),
+ skillPassport:(id,window)=>client.skillPassport(id,window),
  proposeDirectorCorrection:(id,messageId,options)=>client.proposeDirectorCorrection(id,messageId,options),
  // Owner-only, RLS-scoped memory view; review applies to ONE proposed row.
  listDirectorMemory:(projectId)=>client.listDirectorMemory(projectId),
