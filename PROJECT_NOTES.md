@@ -867,3 +867,46 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - **Our own Skills Engine stays in production.**
 - `PAPERWORLD_NATIVE_SKILLS_SPIKE` can be removed from Render, which returns the endpoint to 404. The code stays, off.
 - **Next:** V1.1 (Skill Passport, real Outcome Ledger numbers, owner feedback, skill version/evaluation history, Sunday Town Hall). Crow is the pilot, and the plan comes first.
+
+## 2026-11-29 — Skills Engine V1.1, PR 1: data foundation, result linking, feedback history
+- **Owner-approved V1.1 plan** (doc "Paperworld Skills Engine V1.1 — Πλάνο υλοποίησης"):
+  - all 6 proposed decisions are approved, including the optional private note of up to 280 characters and changeable feedback with full history;
+  - plus 9 extra requirements, all covered below;
+  - Crow is the pilot, and the design is generic for every Director.
+- **`sql/paperworld_skill_ledger_v3.sql` (additive; ChatGPT installs it):**
+  - **Result linking.** A run points to the ONE stored message the owner sees: `result_message_id`, `result_kind`, `result_link_status`, `result_linked_at`. A trigger verifies:
+    - the same owner for the run, the message and the thread;
+    - the project/thread scope: chat and Thursday go to the Director's own thread, delegation to Matt's thread;
+    - `role='agent'`;
+    - the message was created **after** the run started, so a retry or an older duplicate (Thursday's ignore-duplicates) is never claimed;
+    - the kind matches the surface.
+  - **Link rules:**
+    - one message, one run (unique index);
+    - links are immutable;
+    - a deleted message becomes `message_deleted`.
+  - **Feedback history.** `paperworld_skill_run_feedback_v1` is append-only: verdict `useful`/`needs_work`, reasons from a fixed list of 6, an optional private note (≤280). It is written only through the RPC `paperworld_skill_run_feedback(run, verdict, reasons, note)`, only for your own finished, linked run, with at most 50 changes.
+  - **Single source of truth.** The latest row (`paperworld_skill_run_latest_feedback_v1`) is the truth.
+    - Earlier v1/v2 decisions are copied in once as history (`source='ledger_v1_decide'`).
+    - `owner_acceptance`/`owner_decided_at` stay as a trigger-kept mirror.
+    - `paperworld_skill_run_decide` still works through the same path, and can now change a decision.
+  - **Passport facts (generic):**
+    - `paperworld_skill_run_facts_v1`: one row per run.
+    - `paperworld_skill_run_skill_facts_v1`: one row per run × skill. It exposes `run_model_calls`, `run_nano_aiu` and `usage_shared_with_other_skills`: the **run's** usage, shared and never per skill. It also exposes `associated_run_verdict`: the **run's** feedback, never a skill score.
+    - The private note is in no view.
+- **Server:**
+  - `run.link({messageId, persisted})` links only after a **real** save; otherwise it records `not_persisted`. A database refusal becomes `link_rejected`. It runs once per run, never throws, and is drained on shutdown.
+  - **Direct chat:** the stored reply's id is the request id.
+  - **Delegation:** for Crow the stored, user-facing message is **Crow's own report** in Matt's thread, not Matt's paraphrase. Any later failure means `not_persisted`.
+  - **Thursday:** the link is made after the song message is written; an incomplete or blocked song means `not_persisted`.
+- **Independence:**
+  - No code reads feedback yet, and no prompt ever will.
+  - The approved Director Memory process is untouched.
+  - The weekly review stays deterministic.
+  - The 24 golden prompts are unchanged (engine on and off). Permissions and cost limits are unchanged, with no AI call.
+- **Install order:** v3 before or after the deploy is safe. Before v3 the link writes fail quietly, logged as `[skill-ledger] link_ledger_http_400`, and nothing else changes.
+- **Tests:**
+  - `tests/skill-ledger-v11.test.cjs` (7);
+  - the PostgreSQL test runs v3 twice on v1/v2 data and checks:
+    - a foreign-owner, wrong-thread, other-project, human-role, older-message and wrong-kind link are each refused;
+    - uniqueness, immutability and a deleted message;
+    - feedback history, changes, bad input, owner-only access, no direct writes, the v1 decision kept, the mirror, shared usage per skill, and no note in any view.
