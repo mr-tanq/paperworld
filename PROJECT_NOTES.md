@@ -812,3 +812,22 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - The app can only ask for `mode:'probe'`; the one-call mode is not in the client at all.
   - It shows ✅/❌ for each pass criterion, the AI call count from the SDK, and the skills the SDK saw.
   - It needs only the GitHub Pages update (the app), with no Render change.
+
+## 2026-11-29 — Native skills probe: live failure fixed (found by ChatGPT)
+- **Bug 1:** `makeNativeSkillsSpike()` built the Supabase identity guard without a `fetcher`, and `createSupabaseGuard` throws without one. So the endpoint failed at its first use in production. The tests had injected a mock guard and never ran the real initialisation. **Fix:** a `fetcher=globalThis.fetch` default, passed to the guard.
+- **Bug 2:** the `/skills/native-spike` route answered errors (503, 405, 413) without CORS, so the browser could not read the real error. **Fix:** every answer from the route carries CORS. The route reports a fixed `stage` (`read_body` / `init` / `handle`) and logs `[native-spike] route <stage>`.
+- **Safe diagnostics per stage:** every denial or failure returns `{error, stage}` with fixed codes and logs `[native-spike] <stage> <code>` (no tokens, prompts, provider text or stacks). The stages are:
+  - `identity`, `owner_check` (new `owner_not_configured` when `PAPERWORLD_OWNER_ID` is missing), `budget`, `github_token`;
+  - `skills_catalog`, `client_start`, `model_discovery`, `session_create`, `skills_list`, `metrics`;
+  - `unexpected`, as a top-level catch: `handle()` never throws.
+  - The SDK error hint can be `session_options_rejected`, `auth_rejected` or `timeout`.
+- **The app** shows these codes as short Greek messages.
+- **New `tests/native-spike-endpoint.test.cjs` (5):** the real `createRenderMattServer()` with the production factory and the **real** guard, over HTTP. Only the network answer of Supabase auth is faked. It checks:
+  - the factory builds without injected deps;
+  - the real identity call;
+  - the budget gate, then the GitHub-token gate;
+  - owner only, missing owner setting, switch off (404), preflight, wrong method;
+  - an init failure returns 503 with CORS and a stage;
+  - an identity-service failure returns 401 with a stage and no provider text.
+  - Every answer carries CORS. No Copilot client is started and no AI call is made.
+- The probe still makes zero AI calls, and every security gate is unchanged.

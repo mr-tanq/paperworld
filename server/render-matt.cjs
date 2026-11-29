@@ -301,16 +301,23 @@ function createRenderMattServer({oauth=createGithubOAuth({
      'Access-Control-Allow-Headers':'authorization,content-type',
      'Vary':'Origin','Access-Control-Max-Age':'600'});res.end();return;
    }
-   if(req.method!=='POST')return response(res,405,{error:'method_not_allowed'});
-   let body='';
-   try{
-    for await(const chunk of req){body+=chunk;if(body.length>512)return response(res,413,{error:'invalid_body'})}
-    const result=await getNativeSpike().handle({headers:req.headers,body});
-    res.writeHead(result.status,{'Content-Type':'application/json; charset=utf-8',
+   // Every answer, errors included, carries CORS so the app can show the real code.
+   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
      'Access-Control-Allow-Origin':APP_ORIGIN,'Cache-Control':'no-store',
-     'Vary':'Origin','X-Content-Type-Options':'nosniff'});
-    res.end(JSON.stringify(result.body));return;
-   }catch(_){return response(res,503,{error:'native_spike_unavailable'})}
+     'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body))};
+   if(req.method!=='POST')return reply(405,{error:'method_not_allowed'});
+   let body='',stage='read_body';
+   try{
+    for await(const chunk of req){body+=chunk;if(body.length>512)return reply(413,{error:'invalid_body'})}
+    stage='init';
+    const spike=getNativeSpike();
+    stage='handle';
+    const result=await spike.handle({headers:req.headers,body});
+    return reply(result.status,result.body);
+   }catch(_){
+    try{console.warn('[native-spike] route',stage)}catch(__){}
+    return reply(503,{error:'native_spike_unavailable',stage});
+   }
   }
   // Owner-only, read-only system health (no AI, no writes).
   if(req.url==='/health/system'){

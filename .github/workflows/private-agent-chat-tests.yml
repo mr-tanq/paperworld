@@ -96,6 +96,7 @@ on:
       - 'tests/crow-migration.test.cjs'
       - 'tests/skill-ledger.test.cjs'
       - 'tests/native-skills-spike.test.cjs'
+      - 'tests/native-spike-endpoint.test.cjs'
       - 'sql/paperworld_skill_ledger_v1.sql'
       - 'sql/paperworld_skill_ledger_v2.sql'
       - 'scripts/validate-skills.cjs'
@@ -266,6 +267,7 @@ jobs:
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
             tests/native-skills-spike.test.cjs \
+            tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \

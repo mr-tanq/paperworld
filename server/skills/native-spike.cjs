@@ -73,12 +73,23 @@ function evaluate({approved,skillsDir,listed,loadedEvents,events,mode,usageCalls
  return {criteria,pass:Object.values(criteria).every(Boolean),unapproved};
 }
 function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=Date.now,root=SKILLS_ROOT,registry=REGISTRY,
+ fetcher=globalThis.fetch,warn=(...a)=>console.warn(...a),
  budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes'}={}){
+ // The guard needs a fetcher (bug fixed: it threw at start-up without one).
  guard=guard||createSupabaseGuard({baseUrl:'https://jrevhzvrgenucuozjowm.supabase.co',
-  publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL'});
+  publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL',fetcher});
  let oneCallUsed=false,busy=false;
- const deny=(status,error)=>({status,body:{error}});
- async function handle({headers={},body}={}){
+ // Safe diagnostics: a fixed stage name + a fixed error code, in the reply and
+ // in the Render log. Never tokens, prompts, provider text or stack traces.
+ const deny=(status,error,stage)=>{
+  if(status!==404)try{warn('[native-spike]',stage||'gate',error)}catch(_){}
+  return {status,body:{error,...(stage?{stage}:{})}};
+ };
+ async function handle(input){
+  try{return await run(input)}
+  catch(_){return deny(503,'native_spike_failed','unexpected')}
+ }
+ async function run({headers={},body}={}){
   // Invisible when off: nothing is parsed or checked before the switch.
   // Any value other than "probe" or "one-call:<date>" counts as off.
   if(gate(env,'probe',clock))return deny(404,'not_found');
@@ -95,18 +106,21 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
   if(!data||Object.keys(data).sort().join(',')!=='consent,mode,requestId'||!UUID.test(data.requestId||'')||data.consent!==CONSENT[mode])
    return deny(400,'consent_or_input_required');
   let ownerId;
-  try{ownerId=(await guard.authenticate(bearer.slice(7)))?.ownerId}catch(_){return deny(401,'unauthorized')}
-  if(!UUID.test(ownerId||'')||ownerId!==env.PAPERWORLD_OWNER_ID)return deny(403,'owner_only');
-  if(typeof budgetVerified!=='function'||await budgetVerified({ownerId})!==true)return deny(403,'verify_github_zero_overage_budget');
+  try{ownerId=(await guard.authenticate(bearer.slice(7)))?.ownerId}catch(_){return deny(401,'unauthorized','identity')}
+  if(!UUID.test(env.PAPERWORLD_OWNER_ID||''))return deny(503,'owner_not_configured','owner_check');
+  if(!UUID.test(ownerId||'')||ownerId!==env.PAPERWORLD_OWNER_ID)return deny(403,'owner_only','owner_check');
+  let budgetOk=false;try{budgetOk=typeof budgetVerified==='function'&&await budgetVerified({ownerId})===true}catch(_){budgetOk=false}
+  if(!budgetOk)return deny(403,'verify_github_zero_overage_budget','budget');
   if(mode==='one-call'&&oneCallUsed)return deny(409,'one_call_already_used');
   if(busy)return deny(429,'spike_busy');
-  const token=oauth?.getLinkedToken?.({ownerId});
-  if(!token)return deny(409,'github_reconnect_required');
+  let token=null;try{token=oauth?.getLinkedToken?.({ownerId})}catch(_){token=null}
+  if(!token)return deny(409,'github_reconnect_required','github_token');
   // Our own loader + policy decide what the native runtime may see.
-  const catalog=loadCatalog(root);
-  const sel=createRouter({registry,catalog}).select({directorId:'studio-director',surface:'chat'});
+  let sel;
+  try{sel=createRouter({registry,catalog:loadCatalog(root)}).select({directorId:'studio-director',surface:'chat'})}
+  catch(_){return deny(503,'skills_catalog_failed','skills_catalog')}
   const approved=sel.skills.map(s=>s.name);
-  if(!approved.length)return deny(409,'no_approved_skills');
+  if(!approved.length)return deny(409,'no_approved_skills','skills_catalog');
   if(mode==='one-call')oneCallUsed=true;// counted when attempted, even if it fails
   busy=true;
   let dir,client,session,stage='prepare';
@@ -126,7 +140,7 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
    stage='model_discovery';
    const models=(await client.listModels()||[]).filter(m=>/^[a-z0-9.-]{1,80}$/i.test(m?.id||'')&&
     Number.isFinite(m?.billing?.tokenPrices?.inputPrice)&&Number.isFinite(m?.billing?.tokenPrices?.outputPrice)&&m.billing.tokenPrices.batchSize>0);
-   if(!models.length)return deny(403,'no_verified_price_model');
+   if(!models.length)return deny(403,'no_verified_price_model','model_discovery');
    preferSmart(models);
    const model=models[0].id;
    stage='session_create';
@@ -166,8 +180,10 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
     reply,...verdict,aiMessagesSent:mode==='one-call'?1:0}};
   }catch(e){
    const raw=String(e?.message||'');
-   return {status:503,body:{error:'native_spike_failed',stage,
-    hint:/unknown (field|parameter|option)|invalid (argument|parameter)/i.test(raw)?'session_options_rejected':null}};
+   const hint=/unknown (field|parameter|option)|invalid (argument|parameter)/i.test(raw)?'session_options_rejected':
+    /\b401\b|unauthori[sz]ed|authentication/i.test(raw)?'auth_rejected':/timeout|timed out/i.test(raw)?'timeout':null;
+   try{warn('[native-spike]',stage,'native_spike_failed',hint||'')}catch(_){}
+   return {status:503,body:{error:'native_spike_failed',stage,hint}};
   }finally{
    try{await session?.disconnect?.()}catch(_){}
    try{await client?.stop?.()}catch(_){}
