@@ -105,3 +105,17 @@ test('isolation: no Director path uses the spike; the production registry and pr
  assert.deepEqual(REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length),['studio-director']);
  assert.doesNotMatch(fs.readFileSync('render.yaml','utf8'),/PAPERWORLD_NATIVE_SKILLS_SPIKE/,'not switched on in the blueprint');
 });
+test('app button: uses the signed-in session (no token copying) and can only ever ask for the probe',()=>{
+ const cloud=fs.readFileSync('js/cloud.js','utf8');
+ const fn=cloud.slice(cloud.indexOf('async function nativeSkillsProbe(){'),cloud.indexOf('// Matt Routine Loop: owner-authorized'));
+ assert.match(fn,/Authorization:'Bearer '\+session\.access_token/);
+ assert.match(fn,/mode:'probe',consent:'NATIVE_SKILLS_PROBE_NO_MODEL_CALL'/);
+ assert.match(fn,/data\.aiMessagesSent!==0/);
+ assert.doesNotMatch(cloud,/one-call|NATIVE_SKILLS_ONE_SYNTHETIC_CALL/,'the app never asks for the AI call');
+ for(const f of ['js/cloud-ui.js','js/workspace.js','index.html'])assert.doesNotMatch(fs.readFileSync(f,'utf8'),/one-call|NATIVE_SKILLS_ONE_SYNTHETIC_CALL/,f);
+ assert.match(fs.readFileSync('js/cloud-ui.js','utf8'),/nativeSkillsProbe:\(\)=>client\.nativeSkillsProbe\(\)/);
+ const ws=fs.readFileSync('js/workspace.js','utf8');
+ assert.match(ws,/settingRow\('Δοκιμή native skills \(probe\)'/);
+ for(const k of ['noUnapprovedSkill','allApprovedSkillsVisible','noPermissionChange','noToolExecution','noOtherProjectContext','noModelCallInProbe','noEffectOnOtherDirectors'])assert.ok(ws.includes("['"+k+"'"),k);
+ assert.match(fs.readFileSync('index.html','utf8'),/js\/workspace\.js\?v=[^"]*-probe"/,'fresh script after deploy');
+});

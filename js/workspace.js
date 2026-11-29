@@ -653,6 +653,23 @@ function prefs(){try{return window.localStorage.getItem('paperworld-pref-reduce-
 function applyPrefs(){document.documentElement.classList.toggle('pw-reduce-motion',prefs())}
 applyPrefs();
 // Plain-language health lines; only facts the server confirmed.
+const PROBE_CRITERIA=[['noUnapprovedSkill','Καμία μη εγκεκριμένη skill'],['allApprovedSkillsVisible','Φορτώθηκαν οι εγκεκριμένες skills'],
+ ['noPermissionChange','Καμία αλλαγή δικαιωμάτων'],['noToolExecution','Κανένα εργαλείο'],['noOtherProjectContext','Κανένα άλλο context'],
+ ['noModelCallInProbe','Καμία AI κλήση'],['noEffectOnOtherDirectors','Οι άλλοι Directors ανεπηρέαστοι']];
+const PROBE_ERRORS={owner_only:'Μόνο ο ιδιοκτήτης μπορεί να το τρέξει.',verify_github_zero_overage_budget:'Δεν επιβεβαιώθηκε το όριο $0 του GitHub.',
+ github_reconnect_required:'Σύνδεσε ξανά το GitHub.',spike_busy:'Τρέχει ήδη μια δοκιμή.',no_approved_skills:'Δεν βρέθηκαν εγκεκριμένες skills.',
+ native_spike_failed:'Η δοκιμή απέτυχε'};
+function probeLines(r){
+ if(r?.state==='off')return [el('p','pw-section-hint','Η δοκιμή δεν είναι ενεργή στον server.')];
+ if(r?.state==='error')return [el('p','pw-section-hint',(PROBE_ERRORS[r.error]||'Σφάλμα: '+r.error)+(r.stage?' (στάδιο: '+r.stage+')':''))];
+ const p=r.report||{},c=p.criteria||{};
+ const out=[el('p','pw-section-hint',(p.pass?'✅ Πέρασε':'❌ Δεν πέρασε')+' · AI κλήσεις: '+(p.usage?.sdkReportedCalls??p.usage?.calls??'—')+' · μοντέλο: '+(p.model||'—'))];
+ for(const [k,label] of PROBE_CRITERIA)out.push(el('p','pw-section-hint',(c[k]?'✅ ':'❌ ')+label));
+ const skills=(p.listed||[]).map(s=>s.name+(s.enabled?'':' (off)')).join(', ')||'καμία';
+ out.push(el('p','pw-section-hint','Skills που είδε το SDK: '+skills));
+ if((p.unapproved||[]).length)out.push(el('p','pw-section-hint','Μη εγκεκριμένες: '+p.unapproved.join(', ')));
+ return out;
+}
 function healthLines(h){
  const line=(state,text)=>{const p=el('p','pw-health-line',text);p.dataset.state=state;return p};
  const out=[];
@@ -809,6 +826,16 @@ function renderSettings(){
   finally{healthBtn.disabled=false}
  });
  adv.append(settingRow('Κατάσταση συστήματος','Γρήγορος έλεγχος χωρίς AI και χωρίς κόστος',healthBtn),healthOut);
+ // Skills Engine step 5: native skills probe (no AI call, no cost). Probe only.
+ const probeOut=el('div','pw-health');probeOut.setAttribute('aria-live','polite');
+ const probeBtn=button('Εκτέλεση','pw-btn-ghost',async()=>{
+  if(typeof ui?.nativeSkillsProbe!=='function'){probeOut.replaceChildren(el('p','pw-section-hint','Δεν είναι διαθέσιμο.'));return}
+  probeBtn.disabled=true;probeOut.replaceChildren(el('p','pw-section-hint','Δοκιμή… (χωρίς AI, μέχρι ~1 λεπτό)'));
+  try{probeOut.replaceChildren(...probeLines(await ui.nativeSkillsProbe()))}
+  catch(_){probeOut.replaceChildren(el('p','pw-section-hint','Ο server δεν απάντησε. Δοκίμασε ξανά σε λίγο.'))}
+  finally{probeBtn.disabled=false}
+ });
+ adv.append(settingRow('Δοκιμή native skills (probe)','Τι φορτώνει το Copilot SDK για τον Crow · χωρίς AI κλήση, χωρίς κόστος',probeBtn),probeOut);
  const maint=el('a','pw-link','Άνοιγμα');maint.href='?maintenance=1';
  adv.append(settingRow('Λειτουργία συντήρησης','Εργαλεία χάρτη, διαδρομών και διαγνωστικά',maint));
  body.append(adv);
