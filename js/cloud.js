@@ -526,8 +526,10 @@
     body:JSON.stringify({mode:'probe',consent:'NATIVE_SKILLS_PROBE_NO_MODEL_CALL',requestId})});
    let data={};try{data=await response.json()}catch(_){}
    if(response.status===404)return {state:'off'};
-   if(!response.ok)return {state:'error',error:typeof data.error==='string'?data.error.slice(0,60):'http_'+response.status,
-    stage:typeof data.stage==='string'?data.stage.slice(0,40):null};
+   const short=(v,n)=>typeof v==='string'?v.slice(0,n):null;
+   if(!response.ok)return {state:'error',error:short(data.error,60)||'http_'+response.status,
+    stage:short(data.stage,40),failedStep:short(data.failedStep,40),hint:short(data.hint,40),option:short(data.option,40),
+    ladder:Array.isArray(data.ladder)?data.ladder.slice(0,6).map(x=>({step:short(x?.step,40),ok:x?.ok===true,hint:short(x?.hint,40)})):[]};
    if(data.mode!=='probe'||data.aiMessagesSent!==0)throw Error('Unverified probe report');
    return {state:'done',report:data};
   }
