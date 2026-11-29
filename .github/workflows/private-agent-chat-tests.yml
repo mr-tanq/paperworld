@@ -89,6 +89,11 @@ on:
       - 'tests/golden/**'
       - 'tests/fixtures/skills-golden-prompts.json'
       - 'scripts/skills-golden.cjs'
+      # Skills Engine V1 step 2: skills, loader/registry/policy/router, validator.
+      - '.github/skills/**'
+      - 'server/skills/**'
+      - 'tests/skills-engine.test.cjs'
+      - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
       - 'server/mike-markets-guide.cjs'
@@ -252,6 +257,7 @@ jobs:
             tests/mike.test.cjs \
             tests/model-choice.test.cjs \
             tests/skills-golden-prompts.test.cjs \
+            tests/skills-engine.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \
@@ -312,6 +318,10 @@ jobs:
             tests/matt-worker-delegation.test.cjs \
             tests/matt-session-config.test.cjs \
             tests/matt-approval-claimer.test.cjs
+      - name: Validate skills (spec, safety, integrity) and golden baseline (offline)
+        run: |
+          node scripts/validate-skills.cjs
+          node scripts/skills-golden.cjs --check
       - name: Run complete offline Node regression suite (no network/model calls)
         run: npm test
 

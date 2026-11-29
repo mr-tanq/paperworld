@@ -6,6 +6,7 @@
 // failure prints case ids and hashes, never prompt text.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
 const {captureAll,fingerprint,crowSourceLines,sha256,SYN}=require('./golden/prompt-capture.cjs');
+const {runBaselineChecks}=require('./golden/baseline-check.cjs');
 const FIXTURE=JSON.parse(fs.readFileSync('tests/fixtures/skills-golden-prompts.json','utf8'));
 let captured;
 const all=async()=>captured||(captured=await captureAll());
@@ -57,6 +58,11 @@ test('privacy: the fixture holds hashes and numbers only, no prompt text or pers
 test('the debug printer refuses to run in CI and only prints case ids on a mismatch',()=>{
  const src=fs.readFileSync('scripts/skills-golden.cjs','utf8');
  assert.match(src,/if\(process\.env\.CI\)throw Error\('--show is local only'\)/);
- assert.match(src,/console\.error\('changed cases:',diff\.join\(', '\)\)/);
+ assert.match(src,/console\.error\('baseline problems:',problems\.join\(', '\)\)/);
  assert.equal(sha256('x').length,64);
+});
+test('the manual `skills-golden --check` runs exactly these baseline checks (shared module) and finds no problem',async()=>{
+ assert.deepEqual(await runBaselineChecks(),[]);
+ const src=fs.readFileSync('scripts/skills-golden.cjs','utf8');
+ assert.match(src,/const problems=await runBaselineChecks\(\);/);
 });
