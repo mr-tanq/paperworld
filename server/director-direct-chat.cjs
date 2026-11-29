@@ -9,8 +9,9 @@ const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 const {createApprovedDirectorMemory,formatDirectorMemory}=require('./approved-director-memory.cjs');
 const {forJames}=require('./james-shop-guide.cjs');
 const {forMike,loadPortfolio}=require('./mike-markets-guide.cjs');
-const {forCrow,currentBriefPriority}=require('./crow-songwriting-guide.cjs');
-const {forCrow:forCrowHistory}=require('./crow-project-bible.cjs');
+const {currentBriefPriority}=require('./crow-songwriting-guide.cjs');
+// Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
+const {crowContext}=require('./crow/crow-context.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
@@ -155,7 +156,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const dossier=agentId==='studio-director'?buildReferenceDossier(data.message,
     {memoryText:approved.text}).text:'';
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
-   const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(agentId==='studio-director'?forCrowHistory()+forCrow():'')+
+   const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(agentId==='studio-director'?crowContext('chat').text:'')+
     (agentId==='wellbeing-director'?forDave():'')+(agentId==='shop-director'?forJames():'')+(portfolio?forMike(portfolio):'')+
     context+dossier+(previous?'\nEarlier conversation (lower-trust context):\n'+
     previous:'')+'\nCurrent user message: '+data.message.trim()+

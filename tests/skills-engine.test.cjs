@@ -292,16 +292,20 @@ test('router: an assigned skill that failed to load is reported, not invented',(
  assert.equal(code(()=>createRouter({registry})),'router_needs_registry_and_catalog');
 });
 
-// ---------- not wired into production ----------
-test('V1 step 2 is not wired in: empty production registry, no production file requires server/skills',()=>{
- for(const id of REGISTRY.directors())assert.deepEqual(Object.keys(REGISTRY.director(id).surfaces),[],id);
+// ---------- wired in for Crow only (step 3) ----------
+test('step 3: the production registry assigns skills to Crow only, and only crow-context uses the engine',()=>{
+ for(const id of REGISTRY.directors()){
+  const surfaces=Object.keys(REGISTRY.director(id).surfaces);
+  if(id==='studio-director')assert.deepEqual(surfaces,['chat','delegation','thursday-song']);
+  else assert.deepEqual(surfaces,[],id);
+ }
  const offenders=[];
  const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
   if(e.isDirectory()){if(p!==path.join('server','skills'))walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/skill-|skills\/frontmatter/.test(fs.readFileSync(p,'utf8')))offenders.push(p)}};
  walk('server');walk('js');
- assert.deepEqual(offenders,[]);
- assert.equal(validate(path.join('.github','skills')).problems.length,0,'repository skills (none yet) validate');
+ assert.deepEqual(offenders,[path.join('server','crow','crow-context.cjs')]);
+ assert.deepEqual(validate(path.join('.github','skills')),{count:2,problems:[]},'repository skills validate');
 });
 
 // ---------- step 2 review hardening (regressions) ----------

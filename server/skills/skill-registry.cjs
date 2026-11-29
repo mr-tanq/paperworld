@@ -47,7 +47,10 @@ function createRegistry(definition){
   directors:()=>Object.keys(frozen)
  });
 }
-// V1 production registry: EMPTY. Nothing is wired into the Directors' paths
-// yet; Crow's assignments arrive in step 3, after the owner reviews them.
-const REGISTRY=createRegistry({});
+// V1 production registry: Crow only (step 3 pilot). Every other Director has
+// no skills and its prompts are untouched. Load order = prompt order.
+const CROW_SKILLS=['songwriting','suno-prompting'];
+const REGISTRY=createRegistry({
+ 'studio-director':{surfaces:{chat:CROW_SKILLS,delegation:CROW_SKILLS,'thursday-song':CROW_SKILLS}}
+});
 module.exports=Object.freeze({createRegistry,REGISTRY,SURFACES,PRIVATE_PROJECTS,DIRECTORS});
