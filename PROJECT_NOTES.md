@@ -910,3 +910,27 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
     - a foreign-owner, wrong-thread, other-project, human-role, older-message and wrong-kind link are each refused;
     - uniqueness, immutability and a deleted message;
     - feedback history, changes, bad input, owner-only access, no direct writes, the v1 decision kept, the mirror, shared usage per skill, and no note in any view.
+
+## 2026-11-29 — Skills Engine V1.1, PR 2: Skill Passport API
+- **New `server/skills/skill-passport.cjs` + route `POST /skills/passport` `{directorId, window:'7d'|'30d'|'all'}`.** It is read-only, makes no AI call, and carries CORS on every answer.
+- **Generic for every Director:**
+  - Which skills a Director has comes from our loader + registry (code); currently only Crow has any.
+  - Directors without skills, including the private Dave and Mike, answer `enabled:false` and their ledger is **not queried**.
+  - Prompt layers (lines per layer) come from an optional per-Director provider; Crow has one.
+- **RLS, not service role:** it reads `paperworld_skill_run_facts_v1` with the **owner's own token** and the publishable key, so RLS decides what is visible. It selects explicit columns only: no note, no text.
+- **Truthful numbers:**
+  - Real run counts. Unknown values are `null`, with how many runs were unknown (`runsWithUnknownCalls`, `runsWithoutAmount`). Credits are `complete` / `partial` / `unavailable`.
+  - **Director totals count each run once.** Per skill, `sharedRunUsage` is the **whole run's usage**, marked `shared:true` with `runsSharedWithOtherSkills`; it is never added up across skills.
+  - Feedback per skill is the run's feedback (`kind:'associated_run_feedback'`), never a skill score.
+  - There are no scores, XP, levels or percentages; percentages are for the UI, and only with ≥3 runs.
+  - The version history per skill covers each version + content sha: first and last use, runs, and source (skill or legacy fallback).
+  - Results are capped at 2000 runs, with a `truncated` flag.
+- **Tests:** `tests/skill-passport.test.cjs` (9). They check:
+  - shared usage and no double counting;
+  - associated feedback;
+  - null-not-zero;
+  - version history and fallbacks;
+  - the generic static skills for all Directors;
+  - the real HTTP endpoint with the real guard: the owner token is forwarded and the service role is never used; Directors without skills are never queried; fixed error codes with CORS;
+  - that the module is read-only.
+- 24 golden prompts unchanged. No SQL, no AI, no deploy (the Render deploy is by ChatGPT after merge).
