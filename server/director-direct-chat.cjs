@@ -204,8 +204,9 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    content=tool.content||content;const actions=tool.actions;
    // Persistence never authorizes actions, merges, tools or additional model turns.
    // Failure must never be reported as a successfully saved historical reply.
-   // Ledger: technical success (a reply exists). Never awaited here, never fatal.
-   run?.finish('succeeded');
+   // Ledger: SDK totals for the cross-check (bounded, before disconnect), then
+   // technical success (a reply exists). finish() is never awaited here.
+   if(run){await run.settle(session);run.finish('succeeded')}
    let persisted=false;
    try{
     persisted=await persistence.save({token,ownerId,agentId,

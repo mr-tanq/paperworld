@@ -771,3 +771,34 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **Next, only with the owner's approval:**
   1. ChatGPT sets `=probe`, redeploys, runs the probe and reads the report. Free, no AI.
   2. If the owner approves the cost, set `=one-call:<date>`, run once, then remove the switch.
+
+## 2026-11-29 — Skills Engine V1 step 4: in production (owner + ChatGPT)
+- **SQL installed:** `sql/paperworld_skill_ledger_v1.sql` is installed on PAPERWORLD Supabase. Tables, summary view, the decide function, RLS and grants were checked by the owner/ChatGPT.
+- **Deployed:** Render deploy of `aafbbd5ad1f3e6a66112bd939a3493b49599c8a0` (PR #338 + #339). Build, startup and health check passed and the server is LIVE. The Free plan is unchanged, and no extra AI call was made during installation.
+- **New roles:** from now on ChatGPT (with Supabase and Render access) runs the approved SQL installs and deploys and verifies production. The Developer (Claude) focuses on code and tests and opens PRs. SQL that is already installed is never edited in place; changes ship as separate, data-preserving migrations.
+
+## 2026-11-29 — Outcome Ledger fixes (review of #339) + migration v2
+- **Retry semantics:**
+  - Every `start()` is one real execution with a **random** `run_id`. A retry that really calls the model again (another prompt or model) becomes a new run, with its own prompt fingerprint and usage.
+  - Runs of one request are grouped by `request_key_sha256` (owner/director/surface/request).
+  - Duplicate SDK events stay collapsed by usage id inside a run.
+- **Thursday song:** `run.finish()` is no longer awaited, so the song is saved without waiting. Nothing is lost on a restart: pending ledger writes are tracked process-wide, and on Render's `SIGTERM` the server waits up to 3 s (`drainLedgers`) before exiting.
+- **Usage write failure:** the run still leaves `started`.
+  - The task's `technical_status` and the new `usage_status` (`pending` / `recorded` / `none` / `write_failed`) are separate.
+  - The usage insert and the finish PATCH are retried once (idempotent).
+  - A run that still cannot be finished shows as `effective_status='stale'` after 30 min in the summary, never as running.
+  - Usage totals of a failed or pending write are NULL (unknown), not 0.
+- **Usage correctness:**
+  - Per-call credits count only when the SDK marks them available (`aiCreditsStatus!=='unavailable'`).
+  - Checkpoint replays are ignored.
+  - The capture is snapshotted when `finish()` starts, so late duplicates cannot change it.
+  - Before each Crow session closes, the ledger reads the SDK's own session totals with `session.usage.getMetrics`. This is a local RPC, not a model call, and is bounded to 1 s. It stores `sdk_reported_calls` / `sdk_reported_nano_aiu` and `usage_reconciliation` = `match` / `mismatch` / `unavailable`, so a lost or extra event is visible.
+- **`sql/paperworld_skill_ledger_v2.sql` (to install, additive only):**
+  - adds the 5 columns and an index;
+  - replaces the summary view with the same columns in the same order, then the new ones appended, plus `effective_status`;
+  - drops nothing, and existing rows are summarised exactly as before.
+  - The code works before and after it: writes fall back to the v1 columns on HTTP 400, so the order of deploy and migration does not matter.
+- **Tests:**
+  - 6 new tests in `tests/skill-ledger.test.cjs` (15 in total);
+  - `tests/sql/paperworld-skill-ledger.sql` now also runs v2 twice on top of v1 data: rows kept, retries grouped, write failure means unknown, stale runs.
+  - 24 golden prompts unchanged, engine on and off.

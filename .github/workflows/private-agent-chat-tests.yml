@@ -97,6 +97,7 @@ on:
       - 'tests/skill-ledger.test.cjs'
       - 'tests/native-skills-spike.test.cjs'
       - 'sql/paperworld_skill_ledger_v1.sql'
+      - 'sql/paperworld_skill_ledger_v2.sql'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'

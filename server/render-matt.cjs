@@ -522,6 +522,9 @@ function createRenderMattServer({oauth=createGithubOAuth({
  return Object.freeze({server,listen,close:()=>new Promise((resolve,reject)=>server.close(e=>e?reject(e):resolve()))});
 }
 if(require.main===module){
+ // Render stops the instance with SIGTERM: give pending Outcome Ledger writes
+ // up to 3 s, then exit as before. Nothing else changes at shutdown.
+ process.once('SIGTERM',()=>{require('./skills/outcome-ledger.cjs').drainLedgers(3000).finally(()=>process.exit(0))});
  createRenderMattServer().listen().then(()=>process.stdout.write('PAPERWORLD Matt server ready (AI guarded; no model call during startup)\n'))
   .catch(()=>{process.stderr.write('PAPERWORLD hosting check failed\n');process.exitCode=1});
 }
