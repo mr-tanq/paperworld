@@ -831,3 +831,21 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - an identity-service failure returns 401 with a stage and no provider text.
   - Every answer carries CORS. No Copilot client is started and no AI call is made.
 - The probe still makes zero AI calls, and every security gate is unchanged.
+
+## 2026-11-29 — Native skills probe: session_create investigation (last targeted step)
+- **Live result after #343:** identity, owner, budget, skill selection, client start and model discovery all pass. The probe fails at `session_create` (`[native-spike] session_create native_spike_failed`).
+- **Comparison with the working config (SDK 1.0.33):** every production path uses exactly the verified baseline: `model`, `gitHubToken`, `availableTools:[]` and a reject-all `onPermissionRequest` (`createSafeSessionConfig({probeMinimal:true})`). The spike added:
+  1. `sessionLimits` — **already known to fail `session_create` on Render.** The "full" config with hooks, systemMessage and sessionLimits failed there on 14 Nov 2026, so production never sends it.
+  2. the skills group: `enableSkills`, `skillDirectories`, `disabledSkills`, `enableConfigDiscovery`;
+  3. `customAgents` (`tools:[]`, `infer:false`, `skills`);
+  4. `agent`.
+- **What the SDK itself shows:** it only forwards these fields to the runtime's `session.create`; the rejection happens in the runtime. The bundled runtime schema (`SessionOpenOptions`, `additionalProperties:false`) lists `skillDirectories`, `disabledSkills`, `enableSkills` and `sessionLimits`, but **not** `customAgents`, `agent` or `enableConfigDiscovery`. The SDK's `session.create` wire call sends them anyway.
+- **Local check:** with the real runtime and a fake token it could not isolate the cause. This sandbox's network refuses the Copilot user-info call, so every config fails at authentication, before options are checked.
+- **Change:**
+  - `sessionLimits` is removed from the spike in both modes. The $0-overage hard stop still gates every run.
+  - `session_create` is now an **option ladder** with no model call. Each step adds one option group: baseline → skills → custom agent → agent selection. Each session is opened and closed at once, and the run stops at the first rejected step.
+  - The reply and the app show `failedStep`, a fixed `hint` and the **known** option name the runtime mentions, chosen from a fixed list. It never shows raw runtime text or tokens.
+- **Decision rule, agreed with the owner:**
+  - If the ladder fails at `custom_agent` or `agent_selected`, or anything other than a clear pass, the native spike is closed as **unconfirmed**. We keep our own Skills Loader (parity, policy, fallback, ledger) and move to V1.1: Skill Passport, owner feedback, Sunday Town Hall.
+  - A pass would only show what loads; adopting native preloading would still be a separate, evaluated prompt change.
+- **Tests:** a ladder regression for each failing step, covering failed-step naming, every session closed, no send, no raw text and no `sessionLimits`. `npm test` passes 1060/1060, and the 24 golden prompts are unchanged.

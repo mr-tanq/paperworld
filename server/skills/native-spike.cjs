@@ -50,6 +50,28 @@ function gate(env,mode,clock){
  }
  return 'bad_mode';
 }
+// The ladder: baseline (verified on Render), + skills, + custom agent, + agent selection.
+function ladderSteps({base,skillsDir,approved}){
+ const skills={enableSkills:true,skillDirectories:[skillsDir],disabledSkills:[...BUILTIN_SKILLS],enableConfigDiscovery:false};
+ const agents={customAgents:[{name:AGENT,displayName:'Native skills spike',description:'Isolated test agent',prompt:AGENT_PROMPT,
+  tools:[],infer:false,skills:approved}]};
+ return [
+  {step:'baseline',config:{...base}},
+  {step:'skills',config:{...base,...skills}},
+  {step:'custom_agent',config:{...base,...skills,...agents}},
+  {step:'agent_selected',config:{...base,...skills,...agents,agent:AGENT}}
+ ];
+}
+// Safe error class: fixed hint + which KNOWN option name the runtime mentions.
+const OPTION_NAMES=['customAgents','skillDirectories','disabledSkills','enableSkills','enableConfigDiscovery','sessionLimits','agent','infer','skills','tools','availableTools'];
+function classify(e){
+ const raw=String(e?.message||'').slice(0,2000);
+ const hint=/unknown (field|parameter|option|property)|invalid (argument|parameter|params)|unrecognized|not allowed|unsupported/i.test(raw)?'session_options_rejected':
+  /\b401\b|unauthori[sz]ed|authentication/i.test(raw)?'auth_rejected':/\b403\b|forbidden|policy/i.test(raw)?'access_denied':
+  /timeout|timed out/i.test(raw)?'timeout':/not found|no such/i.test(raw)?'not_found':'unclassified';
+ const option=OPTION_NAMES.find(n=>new RegExp('\\b'+n+'\\b').test(raw))||null;
+ return {hint,option};
+}
 const race=(p,ms)=>{let t;return Promise.race([p,new Promise(r=>{t=setTimeout(()=>r(undefined),ms)})]).finally(()=>clearTimeout(t))};
 const nn=v=>Number.isSafeInteger(v)&&v>=0?v:null;
 // Pure: judge what the runtime reported against the owner's pass criteria.
@@ -78,7 +100,7 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
  // The guard needs a fetcher (bug fixed: it threw at start-up without one).
  guard=guard||createSupabaseGuard({baseUrl:'https://jrevhzvrgenucuozjowm.supabase.co',
   publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL',fetcher});
- let oneCallUsed=false,busy=false;
+ let oneCallUsed=false,busy=false,ladder=[];
  // Safe diagnostics: a fixed stage name + a fixed error code, in the reply and
  // in the Render log. Never tokens, prompts, provider text or stack traces.
  const deny=(status,error,stage)=>{
@@ -144,11 +166,33 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
    preferSmart(models);
    const model=models[0].id;
    stage='session_create';
-   session=await client.createSession({...createSafeSessionConfig({model,gitHubToken:token,probeMinimal:true}),
-    sessionLimits:{maxAiCredits:1},// soft cap; the $0-overage hard stop is required above
-    enableSkills:true,skillDirectories:[skillsDir],disabledSkills:[...BUILTIN_SKILLS],enableConfigDiscovery:false,
-    customAgents:[{name:AGENT,displayName:'Native skills spike',description:'Isolated test agent',prompt:AGENT_PROMPT,
-     tools:[],infer:false,skills:approved}],agent:AGENT});
+   // Option ladder, no model call: each step is the previous one plus ONE group
+   // of native-skills options, created and disconnected right away. The first
+   // failing step names the option group the Render runtime rejects. Every step
+   // keeps the verified baseline (no tools, permissions rejected). sessionLimits
+   // is NOT used: the "full" config with it already failed session_create on
+   // Render (PROJECT_NOTES, 14 Nov 2026), so production never sends it.
+   const base=createSafeSessionConfig({model,gitHubToken:token,probeMinimal:true});
+   const steps=ladderSteps({base,skillsDir,approved});
+   ladder=[];let last=null;
+   for(const s of steps){
+    let ses=null;
+    try{
+     ses=await client.createSession(s.config);
+     ladder.push({step:s.step,ok:true});
+     if(s===steps[steps.length-1]){last=ses;ses=null}
+    }catch(e){
+     ladder.push({step:s.step,ok:false,...classify(e)});
+     try{warn('[native-spike] ladder',s.step,'rejected',classify(e).hint||'')}catch(_){}
+     break;
+    }finally{if(ses)try{await ses.disconnect()}catch(_){}}
+   }
+   if(!last){
+    const failed=ladder.find(x=>!x.ok);
+    return {status:503,body:{error:'native_spike_failed',stage:'session_create',failedStep:failed?.step||null,
+     hint:failed?.hint||null,option:failed?.option||null,ladder,aiMessagesSent:0}};
+   }
+   session=last;
    session.on?.(ev=>{
     const t=typeof ev?.type==='string'?ev.type.slice(0,60):'unknown';events[t]=(events[t]||0)+1;
     if(t==='session.skills_loaded')for(const s of ev.data?.skills||[])loadedEvents.push({name:s?.name,path:s?.path,enabled:s?.enabled,source:s?.source});
@@ -171,7 +215,7 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
    const m=await race(session.rpc?.usage?.getMetrics?.(),1500);
    const metricsCalls=m?.modelMetrics?Object.values(m.modelMetrics).reduce((a,v)=>a===null||nn(v?.requests?.count)===null?null:a+v.requests.count,0):null;
    const verdict=evaluate({approved,skillsDir,listed,loadedEvents,events,mode,usageCalls,metricsCalls});
-   return {status:200,body:{spike:'native-skills',mode,model,approved,
+   return {status:200,body:{spike:'native-skills',mode,model,approved,ladder,
     listed:listed.map(s=>({name:String(s.name).slice(0,64),enabled:s.enabled!==false,source:typeof s.source==='string'?s.source.slice(0,30):null,
      insideSpikeFolder:typeof s.path==='string'?path.resolve(s.path).startsWith(path.resolve(skillsDir)+path.sep):null})),
     skillsLoadedEvents:loadedEvents.length,invoked,eventCounts:events,
@@ -193,4 +237,4 @@ function makeNativeSkillsSpike({oauth,guard,clientFactory,env=process.env,clock=
  }
  return Object.freeze({handle});
 }
-module.exports=Object.freeze({makeNativeSkillsSpike,evaluate,gate,BUILTIN_SKILLS,CONSENT,SYNTHETIC_PROMPT,AGENT});
+module.exports=Object.freeze({makeNativeSkillsSpike,evaluate,gate,ladderSteps,classify,BUILTIN_SKILLS,CONSENT,SYNTHETIC_PROMPT,AGENT});

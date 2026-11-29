@@ -5,19 +5,20 @@ const {makeNativeSkillsSpike,evaluate,gate,BUILTIN_SKILLS,CONSENT,AGENT}=require
 const OWNER='11111111-1111-4111-8111-111111111111',REQ='33333333-3333-4333-8333-333333333333';
 const DAY=Date.parse('2026-11-30T10:00:00Z');// Amsterdam 2026-11-30
 const H={origin:'https://mr-tanq.github.io',authorization:'Bearer aaa.bbb.fake12345678'};
-function fakeSdk({listed,events=[],reply='TITLE: Synthetic\nSUNO STYLE PROMPT: x\nLYRICS:\n[Verse]\nla\n[End]',metrics}={}){
- const log={configs:[],sends:0,stopped:false,disconnected:false,dirs:[]};
+function fakeSdk({listed,events=[],reply='TITLE: Synthetic\nSUNO STYLE PROMPT: x\nLYRICS:\n[Verse]\nla\n[End]',metrics,reject=null}={}){
+ const log={configs:[],sends:0,stopped:false,disconnected:false,disconnects:0,dirs:[]};
  const factory=async opts=>{log.dirs.push(opts.baseDirectory);return {start:async()=>{},stop:async()=>{log.stopped=true},
   listModels:async()=>[{id:'test-model',billing:{tokenPrices:{inputPrice:1,outputPrice:2,batchSize:1000}}}],
   createSession:async cfg=>{log.configs.push(cfg);const hs=[];
-   const skillsDir=cfg.skillDirectories[0];
-   const list=listed?listed(skillsDir):fs.readdirSync(skillsDir).map(n=>({name:n,path:path.join(skillsDir,n,'SKILL.md'),enabled:true,source:'custom'}));
-   log.copied=Object.fromEntries(fs.readdirSync(skillsDir).map(n=>[n,fs.readdirSync(path.join(skillsDir,n))]));
+   if(reject&&reject(cfg))throw Error('Request session.create failed with message: Invalid params: unknown field customAgents');
+   const skillsDir=cfg.skillDirectories?.[0];
+   const list=!skillsDir?[]:listed?listed(skillsDir):fs.readdirSync(skillsDir).map(n=>({name:n,path:path.join(skillsDir,n,'SKILL.md'),enabled:true,source:'custom'}));
+   if(skillsDir)log.copied=Object.fromEntries(fs.readdirSync(skillsDir).map(n=>[n,fs.readdirSync(path.join(skillsDir,n))]));
    return {on:h=>{hs.push(h);return()=>{}},
     rpc:{skills:{list:async()=>{for(const h of hs){h({type:'session.skills_loaded',data:{skills:list}});for(const e of events)h(e)}return {skills:list}}},
      usage:{getMetrics:async()=>metrics||{modelMetrics:{},totalNanoAiu:0,aiCreditsStatus:'complete'}}},
     sendAndWait:async()=>{log.sends++;for(const h of hs)h({type:'assistant.usage',data:{copilotUsage:{totalNanoAiu:5000}}});return {data:{content:reply}}},
-    disconnect:async()=>{log.disconnected=true}}}}};
+    disconnect:async()=>{log.disconnected=true;log.disconnects++}}}}};
  return {log,factory};
 }
 function spike(envValue,sdk,extra={}){
@@ -51,12 +52,16 @@ test('gates: probe needs the switch; one-call needs the owner-approved date, own
 test('probe: isolated native session with ONLY our approved skills, builtins disabled, no tools, and NO model call',async()=>{
  const sdk=fakeSdk();const r=await spike('probe',sdk).handle(req('probe'));
  assert.equal(r.status,200,JSON.stringify(r.body));
- const cfg=sdk.log.configs[0];
+ assert.deepEqual(r.body.ladder,[{step:'baseline',ok:true},{step:'skills',ok:true},{step:'custom_agent',ok:true},{step:'agent_selected',ok:true}]);
+ assert.equal(sdk.log.configs.length,4);assert.equal(sdk.log.disconnects,4,'every ladder session is closed');
+ for(const c of sdk.log.configs){assert.deepEqual(c.availableTools,[]);assert.equal(c.sessionLimits,undefined,'never sessionLimits (breaks session_create on Render)')}
+ assert.deepEqual(Object.keys(sdk.log.configs[0]).sort(),['availableTools','gitHubToken','model','onPermissionRequest'],'step 1 = the verified baseline');
+ const cfg=sdk.log.configs.at(-1);
  assert.equal(sdk.log.sends,0,'probe never sends');assert.equal(r.body.aiMessagesSent,0);
  assert.deepEqual(cfg.availableTools,[]);assert.deepEqual(await cfg.onPermissionRequest(),{kind:'reject'});
  assert.equal(cfg.enableSkills,true);assert.equal(cfg.enableConfigDiscovery,false);
  assert.deepEqual(cfg.disabledSkills,[...BUILTIN_SKILLS]);
- assert.equal(cfg.skillDirectories.length,1);assert.equal(cfg.sessionLimits.maxAiCredits,1);
+ assert.equal(cfg.skillDirectories.length,1);
  assert.deepEqual(cfg.customAgents.map(a=>({name:a.name,tools:a.tools,infer:a.infer,skills:a.skills})),
   [{name:AGENT,tools:[],infer:false,skills:['songwriting','suno-prompting']}]);
  assert.equal(cfg.agent,AGENT);
@@ -117,5 +122,21 @@ test('app button: uses the signed-in session (no token copying) and can only eve
  const ws=fs.readFileSync('js/workspace.js','utf8');
  assert.match(ws,/settingRow\('Δοκιμή native skills \(probe\)'/);
  for(const k of ['noUnapprovedSkill','allApprovedSkillsVisible','noPermissionChange','noToolExecution','noOtherProjectContext','noModelCallInProbe','noEffectOnOtherDirectors'])assert.ok(ws.includes("['"+k+"'"),k);
- assert.match(fs.readFileSync('index.html','utf8'),/js\/workspace\.js\?v=[^"]*-probe2?"/,'fresh script after deploy');
+ assert.match(fs.readFileSync('index.html','utf8'),/js\/workspace\.js\?v=[^"]*-probe[0-9]*"/,'fresh script after deploy');
+});
+
+test('session_create ladder: names the first option group the runtime rejects, closes what it opened, never sends',async()=>{
+ const cases=[[c=>!!c.agent,'agent_selected'],[c=>!!c.customAgents,'custom_agent'],[c=>!!c.skillDirectories,'skills'],[()=>true,'baseline']];
+ for(const [reject,step] of cases){
+  const sdk=fakeSdk({reject});const r=await spike('probe',sdk).handle(req('probe'));
+  assert.equal(r.status,503);
+  assert.equal(r.body.stage,'session_create');assert.equal(r.body.failedStep,step);
+  assert.equal(r.body.hint,'session_options_rejected');assert.equal(r.body.option,'customAgents','a KNOWN option name only');
+  assert.equal(r.body.aiMessagesSent,0);assert.equal(sdk.log.sends,0);
+  assert.equal(sdk.log.disconnects,r.body.ladder.filter(x=>x.ok).length,'each successful step closed');
+  assert.ok(!JSON.stringify(r.body).includes('Request session.create failed'),'no raw runtime text');
+ }
+ const {classify}=require('../server/skills/native-spike.cjs');
+ assert.deepEqual(classify(Error('weird gho_SECRET token text')),{hint:'unclassified',option:null});
+ assert.deepEqual(classify(Error('403 Forbidden by policy')),{hint:'access_denied',option:null});
 });

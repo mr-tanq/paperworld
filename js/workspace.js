@@ -661,11 +661,14 @@ const PROBE_ERRORS={owner_only:'Μόνο ο ιδιοκτήτης μπορεί ν
  native_spike_failed:'Η δοκιμή απέτυχε',native_spike_unavailable:'Ο server δεν μπόρεσε να ξεκινήσει τη δοκιμή',
  unauthorized:'Η σύνδεση δεν επιβεβαιώθηκε· κάνε ξανά είσοδο.',owner_not_configured:'Λείπει η ρύθμιση ιδιοκτήτη στον server.',
  skills_catalog_failed:'Δεν διαβάστηκαν οι skills.',no_verified_price_model:'Δεν βρέθηκε μοντέλο με επιβεβαιωμένη τιμή.'};
+const LADDER={baseline:'Βασικό session',skills:'+ skills',custom_agent:'+ custom agent',agent_selected:'+ επιλογή agent'};
+const ladderLines=l=>(l||[]).map(x=>el('p','pw-section-hint',(x.ok?'✅ ':'❌ ')+(LADDER[x.step]||x.step)+(x.ok?'':' — '+(x.hint||'απορρίφθηκε'))));
 function probeLines(r){
  if(r?.state==='off')return [el('p','pw-section-hint','Η δοκιμή δεν είναι ενεργή στον server.')];
- if(r?.state==='error')return [el('p','pw-section-hint',(PROBE_ERRORS[r.error]||'Σφάλμα: '+r.error)+(r.stage?' (στάδιο: '+r.stage+')':''))];
+ if(r?.state==='error')return [el('p','pw-section-hint',(PROBE_ERRORS[r.error]||'Σφάλμα: '+r.error)+(r.stage?' (στάδιο: '+r.stage+')':'')+
+  (r.option?' · παράμετρος: '+r.option:'')),...ladderLines(r.ladder)];
  const p=r.report||{},c=p.criteria||{};
- const out=[el('p','pw-section-hint',(p.pass?'✅ Πέρασε':'❌ Δεν πέρασε')+' · AI κλήσεις: '+(p.usage?.sdkReportedCalls??p.usage?.calls??'—')+' · μοντέλο: '+(p.model||'—'))];
+ const out=[...ladderLines(p.ladder),el('p','pw-section-hint',(p.pass?'✅ Πέρασε':'❌ Δεν πέρασε')+' · AI κλήσεις: '+(p.usage?.sdkReportedCalls??p.usage?.calls??'—')+' · μοντέλο: '+(p.model||'—'))];
  for(const [k,label] of PROBE_CRITERIA)out.push(el('p','pw-section-hint',(c[k]?'✅ ':'❌ ')+label));
  const skills=(p.listed||[]).map(s=>s.name+(s.enabled?'':' (off)')).join(', ')||'καμία';
  out.push(el('p','pw-section-hint','Skills που είδε το SDK: '+skills));
