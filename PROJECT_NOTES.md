@@ -757,7 +757,7 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **Pass criteria (owner):** no unapproved skill (by name **and** by folder), all approved skills visible, no permission change, no tool execution, no other context (instructions, MCP), no model call in probe, no effect on other Directors.
 - **Cost:**
   - probe = 0 AI calls, and the report shows `sdkReportedCalls`.
-  - one-call = 1 model request with the preferred strong model, about 1 premium request / ≤1 AI credit (soft cap 1, $0-overage hard stop required). Input is about 6 KB of skills plus a short prompt.
+  - one-call = 1 model request with the preferred strong model, about 1 premium request / ≤1 AI credit (soft cap 1, $0-overage hard stop required). Input is about 4 KB of skills plus a short prompt.
   - The real amount is measured in the report (`usage.calls`, `nanoAiu`, `sdkReported*`).
 - **Known finding, before any run:** native preloading injects each skill's **whole SKILL.md body** (with our segment markers) into the agent's context, apart from the project knowledge and owner defaults. It **cannot reproduce today's byte-identical, interleaved Crow prompt**. Adopting it would be a prompt change that needs its own evaluation. If the probe or the call is not clearly better, we keep our own loader, which already gives parity, policy, fallback and ledger.
 - **Tests:** `tests/native-skills-spike.test.cjs` (6), all with a fake SDK and no AI:
