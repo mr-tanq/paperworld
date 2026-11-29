@@ -302,7 +302,8 @@ test('step 3: the production registry assigns skills to Crow only, and only crow
  const offenders=[];
  const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
   if(e.isDirectory()){if(p!==path.join('server','skills'))walk(p);continue}
-  if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/skill-|skills\/frontmatter/.test(fs.readFileSync(p,'utf8')))offenders.push(p)}};
+  // The read-only Skill Passport (V1.1) may read skills too; it builds no prompt.
+  if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/skill-(?!passport\.cjs)|skills\/frontmatter/.test(fs.readFileSync(p,'utf8')))offenders.push(p)}};
  walk('server');walk('js');
  assert.deepEqual(offenders,[path.join('server','crow','crow-context.cjs')]);
  assert.deepEqual(validate(path.join('.github','skills')),{count:2,problems:[]},'repository skills validate');

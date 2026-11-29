@@ -95,10 +95,13 @@ on:
       - 'tests/skills-engine.test.cjs'
       - 'tests/crow-migration.test.cjs'
       - 'tests/skill-ledger.test.cjs'
+      - 'tests/skill-ledger-v11.test.cjs'
+      - 'tests/skill-passport.test.cjs'
       - 'tests/native-skills-spike.test.cjs'
       - 'tests/native-spike-endpoint.test.cjs'
       - 'sql/paperworld_skill_ledger_v1.sql'
       - 'sql/paperworld_skill_ledger_v2.sql'
+      - 'sql/paperworld_skill_ledger_v3.sql'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
@@ -266,6 +269,8 @@ jobs:
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
+            tests/skill-ledger-v11.test.cjs \
+            tests/skill-passport.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
