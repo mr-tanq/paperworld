@@ -193,6 +193,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     const content=reply?.data?.content;
     if(typeof content!=='string'||!content.trim())throw Error('empty_agent_reply');
     const output=content.slice(0,5500);
+    if(run)await run.settle(session);// SDK totals for the ledger cross-check, before disconnect
     stage='session_close';
     await session.disconnect();session=null;
     return output;

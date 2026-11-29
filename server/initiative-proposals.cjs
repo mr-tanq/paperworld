@@ -100,8 +100,9 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    'PATCH',{used_at:new Date(clock()).toISOString()},'return=representation');
   return Array.isArray(rows)&&rows.length===1;
  }
- // onSession(session, model): lets the ledger watch the real SDK usage events.
- async function ask(prompt,githubToken,onSession=null){
+ // onSession(session, model): lets the ledger watch the real SDK usage events;
+ // beforeClose(session): reads the SDK totals before the session closes.
+ async function ask(prompt,githubToken,onSession=null,beforeClose=null){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'paperworld-idea-'));let client,session;
   try{
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,mode:'empty',baseDirectory:dir});
@@ -115,7 +116,9 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    preferSmart(models);
    session=await client.createSession(createSafeSessionConfig({model:models[0].id,gitHubToken:githubToken,probeMinimal:true}));
    try{onSession?.(session,models[0].id)}catch(_){}
-   return (await session.sendAndWait({prompt}))?.data?.content||'';
+   const answer=(await session.sendAndWait({prompt}))?.data?.content||'';
+   try{await beforeClose?.(session)}catch(_){}
+   return answer;
   }finally{try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}
    try{await fs.rm(dir,{recursive:true,force:true})}catch(_){}}
  }
@@ -140,12 +143,14 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    reply=String(await ask(prompt,githubToken,(session,model)=>{
     run=runs.start({ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt});
     run.watch(session);
-   })||'').trim();
+   },session=>run?.settle(session))||'').trim();
   }catch(e){run?.finish('failed',{errorCode:'model_reply'});throw e}
   const song=parseSong(reply);
   // Verified result = a deterministic check of the output (complete package, no Suno-blocked word).
   const blocked=song?sunoBlockedWords(song).length>0:false;
-  if(run)await run.finish(reply?'succeeded':'failed',{errorCode:reply?null:'empty_reply',
+  // Not awaited: the song is saved without waiting for the ledger (the
+  // server waits for pending ledger writes on shutdown, see drainLedgers).
+  if(run)run.finish(reply?'succeeded':'failed',{errorCode:reply?null:'empty_reply',
    verified:{ok:!!song&&!blocked,reason:!song?'song_incomplete':blocked?'song_blocked_word':'song_package_ok'}});
   if(!song)return {state:'song_incomplete'};
   if(blocked)return {state:'song_blocked_word'};
