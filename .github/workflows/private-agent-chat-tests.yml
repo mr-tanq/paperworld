@@ -93,6 +93,7 @@ on:
       - '.github/skills/**'
       - 'server/skills/**'
       - 'tests/skills-engine.test.cjs'
+      - 'tests/crow-migration.test.cjs'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
@@ -258,6 +259,7 @@ jobs:
             tests/model-choice.test.cjs \
             tests/skills-golden-prompts.test.cjs \
             tests/skills-engine.test.cjs \
+            tests/crow-migration.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \
@@ -322,6 +324,7 @@ jobs:
         run: |
           node scripts/validate-skills.cjs
           node scripts/skills-golden.cjs --check
+          PAPERWORLD_SKILLS_ENGINE=off node scripts/skills-golden.cjs --check
       - name: Run complete offline Node regression suite (no network/model calls)
         run: npm test
 

@@ -11,8 +11,9 @@ const {randomUUID}=require('node:crypto');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 const {createApprovedDirectorMemory,formatDirectorMemory,formatConsultMemory}=require('./approved-director-memory.cjs');
-const {forCrow,currentBriefPriority}=require('./crow-songwriting-guide.cjs');
-const {forCrow:forCrowHistory}=require('./crow-project-bible.cjs');
+const {currentBriefPriority}=require('./crow-songwriting-guide.cjs');
+// Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
+const {crowContext}=require('./crow/crow-context.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {forDave}=require('./dave-coaching-guide.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
@@ -308,7 +309,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     'No fixes, deployments, file edits, emails or other actions have been executed. '+
     ((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+
     'Support both Greek and English naturally. Reply in the language of the latest user message (including Greeklish if the user prefers it); if the user explicitly asks for a language, follow that preference even when the interface uses another language. When a short follow-up is ambiguous, preserve the established conversation language. If the user switches languages, switch without resetting context, project memory, or persona. Do not translate quoted lyrics, song titles, code, or stored user text unless asked. This report goes to Matt, not directly to the user.\\n'+
-    (route==='studio-director'?forCrowHistory()+forCrow():'')+
+    (route==='studio-director'?crowContext('delegation').text:'')+
     (route==='wellbeing-director'?forDave():'')+
     memoryPrompt+(route==='studio-director'?buildReferenceDossier(data.message,
      {memoryText:memory.text}).text:'')+
