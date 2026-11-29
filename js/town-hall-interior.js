@@ -86,7 +86,7 @@ function paintRoom(ctx,w,h){
 // Warm only the scene for the current time, well after the village has loaded.
 try{if(root.Image&&root.document&&root.setTimeout)root.setTimeout(()=>{const k=(root.PaperworldVillageAmbience?.darkness?.()??0)>=.5?'night':'day';
  const i=new root.Image();i.decoding='async';i.src=SCENE[k]},20000)}catch(_){}
-function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null}={}){
+function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null}={}){
  if(!host)throw Error('host required');
  const doc=host.ownerDocument||root.document;
  const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
@@ -100,7 +100,8 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
  bar.append(title,agenda,done);
  // Tall screens: the room on top, and what everyone says as a clear list below.
  const lines=el('div','th-lines');
- wrap.append(stage,lines,bar);host.append(wrap);
+ const skillsEl=el('p','th-skills');skillsEl.hidden=true;
+ wrap.append(stage,lines,skillsEl,bar);host.append(wrap);
  // Day or night art follows the village's evening light.
  const arts={},scenes={},failed={};
  for(const [store,src] of [[scenes,SCENE],[arts,ART]])for(const key of ['day','night']){
@@ -164,12 +165,19 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
    text.append(el('strong','',profiles?.get?.(id)?.name||id),el('span','',lines_[id]||''));
    row.append(face,text);row.addEventListener('click',()=>onTalk?.(id));lines.append(row);
   }
+  // Skills Engine V1.1: the week's skills line (real ledger counts, no AI).
+  skillsEl.textContent=skillsText;skillsEl.hidden=!skillsText;
   place();
+ }
+ let skillsText='';
+ async function loadSkills(){
+  if(typeof skills!=='function')return;
+  try{const t=await skills();skillsText=typeof t==='string'?t.slice(0,600):'';if(!wrap.hidden)render()}catch(_){}
  }
  agenda.addEventListener('click',()=>onAgenda?.());
  done.addEventListener('click',()=>{close();onEnd?.()});
  root.addEventListener?.('resize',()=>{if(!wrap.hidden){draw();place()}});
- function open(){wrap.hidden=false;render();draw();place();done.focus?.()}
+ function open(){wrap.hidden=false;render();draw();place();done.focus?.();void loadSkills()}
  function close(){wrap.hidden=true}
  return Object.freeze({open,close,render,isOpen:()=>!wrap.hidden});
 }
