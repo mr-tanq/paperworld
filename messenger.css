@@ -510,7 +510,7 @@ html.pw-reduce-motion :is(.pw-messenger,.pw-workspace),html.pw-reduce-motion :is
 .pw-fb-saved{font-size:12px;color:var(--pw-text-3)}
 .pw-fb-form{display:flex;flex-direction:column;gap:8px;padding:10px;border:1px solid var(--pw-line);border-radius:12px;background:var(--pw-s1)}
 .pw-fb-reasons{display:flex;flex-wrap:wrap;gap:6px}
-.pw-fb-hint{margin:0;font-size:12px;color:var(--pw-text-3)}
+.pw-fb .pw-fb-hint,.pw-messenger .pw-fb p.pw-fb-hint{margin:0;font-size:12px;color:var(--pw-text-3)}
 .pw-fb-note{width:100%;box-sizing:border-box;resize:vertical;min-height:52px;padding:8px 10px;border-radius:10px;border:1px solid var(--pw-line);
  background:var(--pw-bg);color:var(--pw-text);font:400 14px/1.4 var(--pw-font)}
 .pw-fb-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}

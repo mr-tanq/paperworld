@@ -99,6 +99,7 @@ on:
       - 'tests/skill-passport.test.cjs'
       - 'tests/skill-passport-ui.test.cjs'
       - 'tests/skill-feedback-ui.test.cjs'
+      - 'tests/browser/**'
       - 'js/skill-feedback.js'
       - 'js/skill-passport.js'
       - 'tests/native-skills-spike.test.cjs'
@@ -349,7 +350,26 @@ jobs:
       - name: Run complete offline Node regression suite (no network/model calls)
         run: npm test
 
-  director-memory-postgres-rls:
+  skills-v11-browser:
+    name: Skills V1.1 in a real browser (mobile, offline)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout PAPERWORLD (no persistent token)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Playwright + Chromium only for this test (no app deps, no AI, no secrets)
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Passport from Settings + feedback controls on a phone viewport
+        run: node tests/browser/skills-v11.browser.cjs
+
     name: Memory owner RLS (isolated PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 10
