@@ -849,3 +849,21 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - If the ladder fails at `custom_agent` or `agent_selected`, or anything other than a clear pass, the native spike is closed as **unconfirmed**. We keep our own Skills Loader (parity, policy, fallback, ledger) and move to V1.1: Skill Passport, owner feedback, Sunday Town Hall.
   - A pass would only show what loads; adopting native preloading would still be a separate, evaluated prompt change.
 - **Tests:** a ladder regression for each failing step, covering failed-step naming, every session closed, no send, no raw text and no `sessionLimits`. `npm test` passes 1060/1060, and the 24 golden prompts are unchanged.
+
+## 2026-11-29 — Skills Engine V1, step 5 CLOSED: native compatibility probe passed
+- **Live probe (after #344, Render deploy by ChatGPT):** all **4** session configuration steps passed: baseline → + skills → + custom agent → + agent selection. All **7** pass criteria passed:
+  - no unapproved skill;
+  - the approved skills visible;
+  - no permission change;
+  - no tool execution;
+  - no other context;
+  - no model call;
+  - no effect on other Directors.
+- **What the probe reported:** model `claude-sonnet-5.5`, **AI calls 0**, skills seen by the SDK: `songwriting`, `suno-prompting` (only ours; builtins disabled).
+- **Conclusion:** the earlier `session_create` failure came from `sessionLimits`. It is the option already known to break `session_create` on Render, and it was removed in #344. The native options (`enableSkills`, `skillDirectories`, `disabledSkills`, `enableConfigDiscovery`, `customAgents`, `agent`) are accepted by the live runtime.
+- **Owner decision:**
+  - Step 5 is closed as a **successful compatibility probe**.
+  - The `one-call` mode is **not approved**, and there is **no move to the native loader**. Native preloading would inject whole SKILL.md bodies and could not keep today's byte-identical prompt, so it would need its own evaluated change.
+  - **Our own Skills Engine stays in production.**
+- `PAPERWORLD_NATIVE_SKILLS_SPIKE` can be removed from Render, which returns the endpoint to 404. The code stays, off.
+- **Next:** V1.1 (Skill Passport, real Outcome Ledger numbers, owner feedback, skill version/evaluation history, Sunday Town Hall). Crow is the pilot, and the plan comes first.
