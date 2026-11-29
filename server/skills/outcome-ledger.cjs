@@ -22,6 +22,9 @@ const crypto=require('node:crypto');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SURFACES=new Set(['chat','delegation','daily-idea','thursday-song','weekly-shop']);
+// V1.1: which stored message a run's result is, per surface (the DB re-checks
+// owner, thread scope, role, timing and uniqueness: migration v3).
+const RESULT_KIND=Object.freeze({chat:'director_reply',delegation:'delegated_report','thursday-song':'thursday_song'});
 const sha256=t=>crypto.createHash('sha256').update(String(t)).digest('hex');
 // Every start() is ONE real execution with its own random run id, so a new AI
 // execution for the same request (a retry with another prompt or model) gets
@@ -90,7 +93,7 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
  }
  // Idempotent writes may be retried once (a duplicate is ignored by the DB).
  async function twice(fn){try{return await fn()}catch(_){return await fn()}}
- const NOOP=Object.freeze({runId:null,enabled:false,watch:()=>{},settle:async()=>{},finish:()=>Promise.resolve(false)});
+ const NOOP=Object.freeze({runId:null,enabled:false,watch:()=>{},settle:async()=>{},finish:()=>Promise.resolve(false),link:()=>Promise.resolve(false)});
  // start() never throws and returns a run handle (a no-op one when disabled or invalid).
  function start({ownerId,directorId,surface,requestKey,crow,model,prompt}={}){
   try{
@@ -169,10 +172,37 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
     PENDING.add(finishing);finishing.finally(()=>PENDING.delete(finishing));
     return finishing;
    }
-   return Object.freeze({runId,enabled:true,watch,settle,finish,get usage(){return [...usage.values()]}});
+   // Link the run to the ONE message the owner sees, only after that message
+   // was really stored (persisted:true + its id). A failed or skipped save is
+   // recorded as not_persisted, never as a link. Once per run; never throws.
+   let linking=null;
+   function link({messageId,persisted}={}){
+    if(linking)return linking;
+    linking=(async()=>{
+     try{
+      if(!(await inserted))return false;
+      const q='paperworld_skill_runs_v1?run_id=eq.'+runId+'&result_message_id=is.null';
+      if(persisted!==true||!UUID.test(messageId||'')||!RESULT_KIND[surface]){
+       await db(q,'PATCH',{result_link_status:'not_persisted'});return false;
+      }
+      try{
+       await db(q,'PATCH',{result_message_id:messageId,result_kind:RESULT_KIND[surface],
+        result_linked_at:new Date(clock()).toISOString(),result_link_status:'linked'});
+       return true;
+      }catch(e){
+       note('link_'+codeOf(e));// the DB refused (owner/scope/role/age/uniqueness) or v3 is not installed
+       try{await db(q,'PATCH',{result_link_status:'link_rejected'})}catch(_){}
+       return false;
+      }
+     }catch(e){note(codeOf(e));return false}
+    })();
+    PENDING.add(linking);linking.finally(()=>PENDING.delete(linking));
+    return linking;
+   }
+   return Object.freeze({runId,enabled:true,watch,settle,finish,link,get usage(){return [...usage.values()]}});
   }catch(_){note('start_failed');return NOOP}
  }
  return Object.freeze({start,enabled});
 }
 const ledger=createOutcomeLedger();
-module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers});
+module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers,RESULT_KIND});

@@ -152,10 +152,15 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
   // server waits for pending ledger writes on shutdown, see drainLedgers).
   if(run)run.finish(reply?'succeeded':'failed',{errorCode:reply?null:'empty_reply',
    verified:{ok:!!song&&!blocked,reason:!song?'song_incomplete':blocked?'song_blocked_word':'song_package_ok'}});
-  if(!song)return {state:'song_incomplete'};
-  if(blocked)return {state:'song_blocked_word'};
-  await db('paperworld_agent_messages','POST',{id,thread_id:crow.id,owner_id:ownerId,role:'agent',content:reply.slice(0,12000)},
-   'resolution=ignore-duplicates,return=minimal');
+  if(!song){run?.link({persisted:false});return {state:'song_incomplete'}}
+  if(blocked){run?.link({persisted:false});return {state:'song_blocked_word'}}
+  try{
+   await db('paperworld_agent_messages','POST',{id,thread_id:crow.id,owner_id:ownerId,role:'agent',content:reply.slice(0,12000)},
+    'resolution=ignore-duplicates,return=minimal');
+  }catch(e){run?.link({persisted:false});throw e}
+  // Ledger: link the run to the stored song. If an older message already had
+  // this id (ignore-duplicates), the database refuses the link (older message).
+  run?.link({messageId:id,persisted:true});
   await db('paperworld_agent_messages','POST',{id:uuidFrom('paperworld-crow-song-note:'+id),thread_id:matt.id,owner_id:ownerId,role:'agent',
    content:PREFIX+JSON.stringify({director:'studio-director',kind:'notification',
     text:'🎵 Ο Crow έγραψε μόνος του ένα νέο τραγούδι: «'+clean(song.title,80)+'». Είναι στη συνομιλία του, '+

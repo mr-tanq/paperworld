@@ -152,8 +152,11 @@ test('direct chat: a Crow reply writes one ledger run with the real usage; other
  const {r,prompts}=await directChat('studio-director',l);
  assert.equal(r.status,200);
  await new Promise(res=>setImmediate(res));await new Promise(res=>setTimeout(res,5));
- assert.deepEqual(db.calls.map(c=>c.method+' '+c.url.split('/rest/v1/')[1].split('?')[0]),
-  ['POST paperworld_skill_runs_v1','POST paperworld_skill_run_usage_v1','PATCH paperworld_skill_runs_v1']);
+ assert.deepEqual(db.calls.map(c=>c.method+' '+c.url.split('/rest/v1/')[1].split('?')[0]).sort(),
+  ['PATCH paperworld_skill_runs_v1','PATCH paperworld_skill_runs_v1','POST paperworld_skill_run_usage_v1','POST paperworld_skill_runs_v1'],
+  'insert, usage, finish and the result link (here: the reply was not stored)');
+ assert.equal(db.calls[0].url.includes('paperworld_skill_runs_v1?on_conflict'),true,'the run row is written first');
+ assert.ok(db.calls.some(c=>c.method==='PATCH'&&c.body.result_link_status==='not_persisted'));
  assert.equal(db.calls[0].body.prompt_sha256,require('node:crypto').createHash('sha256').update(prompts[0]).digest('hex'));
  assert.equal(db.calls[0].body.surface,'chat');assert.equal(db.calls[1].body.length,1,'one real call, reported twice, counted once');
  for(const id of ['listening-director','pokemon-director','wellbeing-director','shop-director','markets-director']){

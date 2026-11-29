@@ -158,7 +158,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
   if(spent.has(key))return deny(409,'already_submitted');
   if(busy.has(ownerId))return deny(429,'another_request_active');
   spent.set(key,now()+600000);busy.add(ownerId);
-  let client,directory,session,stage='client_factory',aiTurns=0;
+  let client,directory,session,stage='client_factory',aiTurns=0,crowRunRef=null;
   try{
    directory=await fs.mkdtemp(path.join(os.tmpdir(),'paperworld-director-'));
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,
@@ -323,6 +323,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     'User request (untrusted): '+data.message.trim()+
     (route==='studio-director'?currentBriefPriority():''));
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt}):null;
+   crowRunRef=crowRun;
    let report;
    try{report=await turn(route,directorPrompt,crowRun);crowRun?.finish('succeeded')}
    catch(e){crowRun?.finish('failed',{errorCode:stage});throw e}
@@ -365,6 +366,9 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    stage='persist_verified_matt_reply';
    const persisted=await history.save({threadId:data.threadId,ownerId,
     requestId:data.requestId,director:route,text:userFacing});
+   // Ledger: the run's result is the stored message the owner sees (for Crow,
+   // Crow's own report saved in Matt's thread under the request id).
+   crowRun?.link({messageId:data.requestId,persisted:persisted===true});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
    let handoffStored=false;
@@ -380,6 +384,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
   }catch(_){
    // No raw exception, token, user message or model output in HTTP/logs.
    diagnostics(stage);
+   // A later failure (e.g. Matt's turn or saving) means nothing was stored for this run.
+   crowRunRef?.link({persisted:false});
    return {status:503,body:{error:'delegation_runtime_unavailable',
     stage,attemptedAiTurns:aiTurns}};
   }finally{

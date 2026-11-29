@@ -174,7 +174,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    stage='model_reply';
    const reply=await session.sendAndWait({prompt});
    let content=reply?.data?.content;
-   if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});return deny(502,'empty_director_reply')}
+   if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});run?.link({persisted:false});return deny(502,'empty_director_reply')}
    // The Director decided to hand the work to the Developer: plan and queue it.
    let taskMission=null,aiTurns=1;
    if(canDelegate&&content.includes(TASK_MARKER)){
@@ -212,6 +212,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     persisted=await persistence.save({token,ownerId,agentId,
      threadId:data.threadId,requestId:data.requestId,content:content.trim()})===true;
    }catch(_){persisted=false}
+   // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
+   run?.link({messageId:data.requestId,persisted});
    return {status:200,body:{agentId,content:content.trim().slice(0,6000),
     executed:true,model:priced[0].id,requestId:data.requestId,
     persisted,persistedExcerpt:persisted&&content.trim().length>
@@ -224,6 +226,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // so a failure says WHERE it happened, in the app and in the Render log.
    diagnostic(stage);
    run?.finish('failed',{errorCode:stage});
+   run?.link({persisted:false});
    const code=String(error?.message||'');
    try{console.warn('[director-chat] failed at',stage,agentId,/^[a-z_]{3,60}$/.test(code)?code:(error?.name||'Error'))}catch(_){}
    return {status:503,body:{error:'director_chat_unavailable',stage}};
