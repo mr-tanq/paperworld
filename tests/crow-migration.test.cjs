@@ -196,8 +196,9 @@ test('no other Director prompt path uses the Crow layers',()=>{
  assert.deepEqual(users.sort(),['server/crow-project-bible.cjs','server/crow-songwriting-guide.cjs','server/director-direct-chat.cjs',
   'server/initiative-proposals.cjs','server/matt-delegation.cjs']);
  const src=f=>fs.readFileSync(f,'utf8');
- assert.match(src('server/director-direct-chat.cjs'),/agentId==='studio-director'\?crowContext\('chat'\)\.text:''/);
- assert.match(src('server/matt-delegation.cjs'),/route==='studio-director'\?crowContext\('delegation'\)\.text:''/);
+ assert.match(src('server/director-direct-chat.cjs'),/const crow=agentId==='studio-director'\?crowContext\('chat'\):null;/);
+ assert.match(src('server/matt-delegation.cjs'),/const crow=route==='studio-director'\?crowContext\('delegation'\):null;/);
+ for(const f of ['server/director-direct-chat.cjs','server/matt-delegation.cjs'])assert.equal(src(f).match(/\(crow\?crow\.text:''\)/g).length,1,f);
  assert.match(src('server/initiative-proposals.cjs'),/function songPrompt[\s\S]{0,400}crowContext\('thursday-song'\)\.text\+/);
 });
 test('golden: all 24 prompts are unchanged with the engine on AND with the rollback switch off',async()=>{

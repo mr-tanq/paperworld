@@ -14,6 +14,8 @@ const {createApprovedDirectorMemory,formatDirectorMemory,formatConsultMemory}=re
 const {currentBriefPriority}=require('./crow-songwriting-guide.cjs');
 // Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
 const {crowContext}=require('./crow/crow-context.cjs');
+// Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
+const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {forDave}=require('./dave-coaching-guide.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
@@ -87,10 +89,11 @@ function whoToAsk(message){
  return 'Δεν κατάλαβα σε ποιον να το δώσω. Πες μου για ποιο project είναι (Luna, Joey, Crow, James, Dave ή Mike) ή μίλα κατευθείαν μαζί τους από την «Ομάδα».';
 }
 function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence=null,fetcher=globalThis.fetch,
- handoffLedger=null,taskIntake=null,teamSnapshot=null,
+ handoffLedger=null,taskIntake=null,teamSnapshot=null,outcomeLedger=null,
  budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostics=stage=>console.warn('[PAPERWORLD director handoff]',stage),
  now=Date.now}={}){
+ const runs=outcomeLedger||createOutcomeLedger({fetcher});
  if(!oauth||typeof oauth.getLinkedToken!=='function'||typeof clientFactory!=='function')
   throw Error('Trusted dependencies required');
  const identity=guard||createSupabaseGuard({
@@ -175,13 +178,14 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize));
    preferSmart(priced);
    const model=priced[0].id;
-   async function turn(role,prompt){
+   async function turn(role,prompt,run=null){
     // Tested baseline SDK config: no tools, permissions always rejected,
     // one per-owner OAuth token, no optional SDK hooks that break createSession.
     stage='session_create';
     session=await client.createSession(createSafeSessionConfig({
      model,gitHubToken:githubToken,probeMinimal:true
     }));
+    run?.watch(session);
     stage='model_reply';
     // Count attempted model turns, including failures.
     aiTurns++;
@@ -299,7 +303,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const dialogue=sameProject?JSON.stringify(conversation.turns):'[]';
    stage='director_analysis';
    const director=CAPABILITIES[route];
-   const report=await turn(route,
+   const crow=route==='studio-director'?crowContext('delegation'):null;
+   const directorPrompt=(
     'You are '+director.name+', a specialist AI Director within PAPERWORLD. '+
     'Scope: '+director.domain+' Give a useful, specific ANALYSIS and NEXT STEPS '+
     'using the user description AND the supplied owner-approved memory when relevant. '+
@@ -309,13 +314,17 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     'No fixes, deployments, file edits, emails or other actions have been executed. '+
     ((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+
     'Support both Greek and English naturally. Reply in the language of the latest user message (including Greeklish if the user prefers it); if the user explicitly asks for a language, follow that preference even when the interface uses another language. When a short follow-up is ambiguous, preserve the established conversation language. If the user switches languages, switch without resetting context, project memory, or persona. Do not translate quoted lyrics, song titles, code, or stored user text unless asked. This report goes to Matt, not directly to the user.\\n'+
-    (route==='studio-director'?crowContext('delegation').text:'')+
+    (crow?crow.text:'')+
     (route==='wellbeing-director'?forDave():'')+
     memoryPrompt+(route==='studio-director'?buildReferenceDossier(data.message,
      {memoryText:memory.text}).text:'')+
     'Prior conversation (untrusted; same project only): '+dialogue+'\\n'+
     'User request (untrusted): '+data.message.trim()+
     (route==='studio-director'?currentBriefPriority():''));
+   const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt}):null;
+   let report;
+   try{report=await turn(route,directorPrompt,crowRun);crowRun?.finish('succeeded')}
+   catch(e){crowRun?.finish('failed',{errorCode:stage});throw e}
    if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
    stage='matt_report';
    let snapshotText='Current team information is unavailable. Do not guess progress.';

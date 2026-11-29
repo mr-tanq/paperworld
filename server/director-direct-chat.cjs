@@ -12,6 +12,8 @@ const {forMike,loadPortfolio}=require('./mike-markets-guide.cjs');
 const {currentBriefPriority}=require('./crow-songwriting-guide.cjs');
 // Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
 const {crowContext}=require('./crow/crow-context.cjs');
+// Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
+const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
@@ -47,7 +49,7 @@ const DIRECTORS=Object.freeze({
  'markets-director':{name:'Mike',project:'Markets'}
 });
 function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,replyPersistence,fetcher=globalThis.fetch,
- taskIntake=null,mattThreadLookup=null,
+ taskIntake=null,mattThreadLookup=null,outcomeLedger=null,
  clock=Date.now,budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostic=()=>{}}={}){
  if(typeof oauth?.getLinkedToken!=='function'||typeof clientFactory!=='function')
@@ -59,6 +61,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
  const persistence=replyPersistence||createDirectorReplyPersistence({fetcher,identity});
  const used=new Map(),busy=new Set();
  const intake=taskIntake||makeMattTaskIntake({fetcher});
+ const runs=outcomeLedger||createOutcomeLedger({fetcher});
  // Completion news is delivered by Matt, so the mission lives in the owner's Matt thread.
  const findMattThread=mattThreadLookup||(async ownerId=>{
   const secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY||'';
@@ -98,7 +101,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
   if(used.has(key))return deny(409,'already_submitted');
   if(busy.has(ownerId))return deny(429,'another_request_active');
   used.set(key,clock()+600000);busy.add(ownerId);
-  let client,session,directory,stage='memory_read';
+  let client,session,directory,stage='memory_read',run=null;
   try{
    const approved=await memory.load({token,ownerId,actor:agentId,query:data.message.trim()});
    if(!approved||approved.actor!==agentId||approved.projectId!==
@@ -136,6 +139,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const profile=DIRECTORS[agentId];
    let canDelegate=false;
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
+   const crow=agentId==='studio-director'?crowContext('chat'):null;
    const intro='You are '+profile.name+', the '+profile.project+
     ' Director in PAPERWORLD. Support both Greek and English naturally. Reply in the language of the latest user message (including Greeklish if the user prefers it); if the user explicitly asks for a language, follow that preference even when the interface uses another language. When a short follow-up is ambiguous, preserve the established conversation language. If the user switches languages, switch without resetting context, project memory, or persona. Do not translate quoted lyrics, song titles, code, or stored user text unless asked. '+
     'Your ONLY responsibility is '+profile.project+'. If asked about another project, '+
@@ -156,19 +160,21 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const dossier=agentId==='studio-director'?buildReferenceDossier(data.message,
     {memoryText:approved.text}).text:'';
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
-   const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(agentId==='studio-director'?crowContext('chat').text:'')+
+   const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(crow?crow.text:'')+
     (agentId==='wellbeing-director'?forDave():'')+(agentId==='shop-director'?forJames():'')+(portfolio?forMike(portfolio):'')+
     context+dossier+(previous?'\nEarlier conversation (lower-trust context):\n'+
     previous:'')+'\nCurrent user message: '+data.message.trim()+
     (agentId==='studio-director'?currentBriefPriority():'');
+   if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({
     model:priced[0].id,gitHubToken:githubToken,probeMinimal:true
    }));
+   run?.watch(session);
    stage='model_reply';
    const reply=await session.sendAndWait({prompt});
    let content=reply?.data?.content;
-   if(typeof content!=='string'||!content.trim())return deny(502,'empty_director_reply');
+   if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});return deny(502,'empty_director_reply')}
    // The Director decided to hand the work to the Developer: plan and queue it.
    let taskMission=null,aiTurns=1;
    if(canDelegate&&content.includes(TASK_MARKER)){
@@ -198,6 +204,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    content=tool.content||content;const actions=tool.actions;
    // Persistence never authorizes actions, merges, tools or additional model turns.
    // Failure must never be reported as a successfully saved historical reply.
+   // Ledger: technical success (a reply exists). Never awaited here, never fatal.
+   run?.finish('succeeded');
    let persisted=false;
    try{
     persisted=await persistence.save({token,ownerId,agentId,
@@ -214,6 +222,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // Only the fixed stage name is reported (never prompts, tokens or provider text),
    // so a failure says WHERE it happened, in the app and in the Render log.
    diagnostic(stage);
+   run?.finish('failed',{errorCode:stage});
    const code=String(error?.message||'');
    try{console.warn('[director-chat] failed at',stage,agentId,/^[a-z_]{3,60}$/.test(code)?code:(error?.name||'Error'))}catch(_){}
    return {status:503,body:{error:'director_chat_unavailable',stage}};

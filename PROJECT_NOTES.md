@@ -711,3 +711,32 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - Skill entries keep `sha256` (the files) and add `contentSha256`. When the texts are equal, the fallback's fingerprint equals the skill's.
 - **Render:** `render.yaml` builds from the repository root (no rootDir, no build filter, no `.renderignore`), and `.github/skills/*` is tracked in git, so the skills ship with the build. A test guards this. Even if the folder were missing, the policy-checked fallback gives the same text and logs it. Not checked on a live deploy (no deploy in this step).
 - **Verification:** the 24 golden prompts are unchanged with the engine on and off. `tests/crow-migration.test.cjs` has 15 tests. `npm test` passes. No AI call, no deploy.
+
+## 2026-11-29 — Skills Engine V1, step 4: Outcome Ledger & usage tracking
+- **SQL for the owner to run:** `sql/paperworld_skill_ledger_v1.sql`, in the Supabase SQL editor. Safe to re-run; rollback is in its header.
+  - `paperworld_skill_runs_v1`: one row per Crow AI run (`run_id`) with:
+    - the director, surface and engine (on/off);
+    - the manifest: every skill with version, file sha256, `contentSha256` and source (skill / legacy-fallback / legacy-off);
+    - fallbacks and denials;
+    - the requested model;
+    - a **prompt fingerprint** (sha256 + length, never the text);
+    - three **separate** outcomes: `technical_status` (+ `error_code`), `verified_result` (a deterministic check) and `owner_acceptance`.
+  - `paperworld_skill_run_usage_v1`: one row per **real model call** reported by the SDK (`assistant.usage`), keyed by `(run_id, usage_id)`. Retries and duplicate events cannot double count.
+  - `paperworld_skill_runs_summary_v1` (security_invoker): computes totals **once per run**. `model_calls`, tokens and `nano_aiu` are **NULL when unknown, never 0**. `ai_credits_status` is complete / partial (subtotal) / unavailable.
+  - **RLS:** the owner reads only their own rows and cannot write. Only the owner records acceptance, once, through `paperworld_skill_run_decide(run, accept)`, and only for a finished run. The server writes with the service role.
+- **`server/skills/outcome-ledger.cjs`:**
+  - **Run ids:** deterministic per owner/director/surface/request, so a retry is the same run.
+  - **Writes are idempotent:** inserts ignore duplicates, and `finish` only moves a run out of `started`, once. Usage is deduplicated locally too. Checkpoint replays are ignored. Invalid or missing numbers become NULL.
+  - **It never breaks or slows the AI path:** 4 s timeouts, every error swallowed and logged once as a code, nothing awaited in the chat reply path.
+  - **It is off** without the service-role secret or with `PAPERWORLD_SKILL_LEDGER=off`.
+- **Wired into Crow's three paths only:**
+  - direct chat (`chat`);
+  - Matt delegation, the Crow analysis turn only (`delegation`);
+  - Thursday song (`thursday-song`), with `verified_result` = a complete song package and no Suno-blocked word.
+  - Other Directors write nothing (tested).
+- **Prompts unchanged:** 24 golden cases, engine on and off.
+- **Until the SQL is run,** the inserts get an HTTP error and the ledger logs `[skill-ledger] ledger_http_404` once. Nothing else changes.
+- **Tests:**
+  - `tests/skill-ledger.test.cjs` (9);
+  - `tests/sql/paperworld-skill-ledger.sql` on PostgreSQL in CI: idempotency, once-per-call counting, NULL not 0, partial credits, constraints, RLS between owners, no owner writes, one-time acceptance, anon denied.
+- No AI call, no charge, no deploy.

@@ -94,6 +94,8 @@ on:
       - 'server/skills/**'
       - 'tests/skills-engine.test.cjs'
       - 'tests/crow-migration.test.cjs'
+      - 'tests/skill-ledger.test.cjs'
+      - 'sql/paperworld_skill_ledger_v1.sql'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
@@ -260,6 +262,7 @@ jobs:
             tests/skills-golden-prompts.test.cjs \
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
+            tests/skill-ledger.test.cjs \
             tests/initiative-proposals.test.cjs \
             tests/proof-and-stall.test.cjs \
             tests/village-audit.test.cjs \
@@ -443,6 +446,14 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d initiatives_synthetic \
             -f tests/sql/paperworld-initiatives-ab.sql
+      - name: Skills Engine Outcome Ledger — RLS, idempotent usage, NULL not 0 (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres skill_ledger_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d skill_ledger_synthetic \
+            -f tests/sql/paperworld-skill-ledger.sql
       - name: Execute V5 Dispatch lifecycle, budget and crash integration on PostgreSQL 17
         env:
           PGPASSWORD: synthetic-only
