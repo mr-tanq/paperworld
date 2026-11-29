@@ -8,7 +8,7 @@
 // Mirrors each SKILL.md's metadata, so the policy can judge a fallback exactly
 // as it would judge the skill (tests compare it with the loaded skill).
 const DESCRIPTORS=Object.freeze({
- songwriting:Object.freeze({name:'songwriting',paperworld:Object.freeze({version:'1.0',requires:Object.freeze([]),data:'general',project:null,model:'strong',surfaces:Object.freeze(['chat','delegation','thursday-song'])})}),
+ songwriting:Object.freeze({name:'songwriting',paperworld:Object.freeze({version:'1.1',requires:Object.freeze([]),data:'general',project:null,model:'strong',surfaces:Object.freeze(['chat','delegation','thursday-song'])})}),
  'suno-prompting':Object.freeze({name:'suno-prompting',paperworld:Object.freeze({version:'1.0',requires:Object.freeze([]),data:'general',project:null,model:'strong',surfaces:Object.freeze(['chat','delegation','thursday-song'])})})
 });
 const SEGMENTS=Object.freeze({
@@ -16,14 +16,8 @@ const SEGMENTS=Object.freeze({
   "guide-02-03":Object.freeze([
    "CURRENT BRIEF HAS HIGHEST ARTISTIC PRIORITY. User-specified genres, bands, albums, reference tracks,",
    "tempo, instrumentation, vocal approach, heaviness and energy override ALL historical styles and preferences."]),
-  "guide-12-13":Object.freeze([
-   "If the current request names an unfamiliar or ambiguous artist, album or track, ask for one clarifying",
-   "detail or a concrete sonic trait. Do NOT pretend to know the sound or silently substitute acoustic folk."]),
   "guide-18":Object.freeze([
    "When asked to WRITE, CREATE, FINISH or REVISE song text, give the usable song rather than only concept notes."]),
-  "guide-53-54":Object.freeze([
-   "Use clear original English lyrics by default if no language specified; preserve owner-supplied words exactly",
-   "if asked to modify only arrangement cues. Follow the current request over historical defaults."]),
   "guide-56":Object.freeze([
    "For a general question or critique, answer normally; do not append a song package unsolicited."])
  }),

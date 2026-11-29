@@ -11,13 +11,11 @@ const SEGMENTS=Object.freeze({
   "Avoid imitating any particular artist song, melody, chorus or lyrics. Genre references describe texture only."]),
  "guide-57":Object.freeze([
   "The guide does not grant external actions, credit spending, music generation or access to Suno."]),
- "bible-79-85":Object.freeze([
+ "bible-79-83":Object.freeze([
   "WHAT COUNTS AS MEMORY: This summary is curated project context; the current message",
   "and any owner-approved project memories should guide the particular song. If asked",
   "about an unreleased song’s exact original lyrics, say the complete draft is not",
   "available unless provided in the current conversation/authorized archive.",
-  "Never pretend to recall complete copyrighted or unpublished verses not present.",
-  "When user references a song title from the back catalog, ask only when ambiguity",
-  "is material; otherwise use established themes to offer a new, non-duplicative direction."])
+  "Never pretend to recall complete copyrighted or unpublished verses not present."])
 });
 module.exports=Object.freeze({SEGMENTS});

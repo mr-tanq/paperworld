@@ -99,6 +99,9 @@ const SEGMENTS=Object.freeze({
   "serif lettering; understated sigil. Xibalba Records can appear discreetly.",
   "Album covers are related in palette and atmosphere without being identical;",
   "for some back-cover designs owner preferred Roman numeral tracklists and no",
-  "copyright/legal boilerplate. Avoid asserting a single universal cover layout."])
+  "copyright/legal boilerplate. Avoid asserting a single universal cover layout."]),
+ "bible-84-85":Object.freeze([
+  "When user references a song title from the back catalog, ask only when ambiguity",
+  "is material; otherwise use established themes to offer a new, non-duplicative direction."])
 });
 module.exports=Object.freeze({PROJECT,SEGMENTS});

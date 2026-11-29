@@ -14,9 +14,10 @@
  *     legacy copy in craft-fallback.cjs, but only after the SAME policy approves
  *     that skill's pinned descriptor for this Director and surface.
  * Rollback: PAPERWORLD_SKILLS_ENGINE=off (on Render, after a redeploy) returns
- * the pre-step-3 composition (all layers + legacy copy, no skills engine).
+ * the pre-step-3 composition (all layers + legacy copy, no skills engine), but
+ * ONLY to Crow: the Director check runs first in both modes.
  * No AI, no network, no tools. The catalog is read once per process. */
-const path=require('node:path');
+const path=require('node:path'),crypto=require('node:crypto');
 const {loadCatalog}=require('../skills/skill-loader.cjs');
 const {REGISTRY}=require('../skills/skill-registry.cjs');
 const {decide}=require('../skills/skill-policy.cjs');
@@ -40,6 +41,13 @@ function skillSegments(skill){
  const ids=Object.keys(found);
  if(ids.length!==need.length||need.some(id=>!Object.hasOwn(found,id)))return null;
  return Object.freeze(found);
+}
+// sha256 of the exact instruction text a set of segments contributes, in
+// layout order (id + lines): the Outcome Ledger can tell which text was used.
+function contentSha(segments){
+ const h=crypto.createHash('sha256');
+ for(const id of Object.keys(segments)){const t=segments[id].join('\n');h.update(id+'\0'+Buffer.byteLength(t)+'\0'+t+'\0')}
+ return h.digest('hex');
 }
 const fixed={'frame':layout.FRAME,'knowledge:lost-wanderer':knowledge.SEGMENTS,'owner:crow':owner.SEGMENTS,'safety:crow':safety.SEGMENTS};
 function fixedLines(id,layer){
@@ -68,12 +76,16 @@ function createCrowContext({root=SKILLS_ROOT,registry=REGISTRY,env=process.env,w
   return catalog;
  };
  function crowContext(surface,{directorId=CROW,context}={}){
-  if(String(env.PAPERWORLD_SKILLS_ENGINE||'').toLowerCase()==='off')
-   return Object.freeze({text:legacyText(),engine:'off',manifest:Object.freeze([]),fallbacks:Object.freeze([]),denied:Object.freeze([])});
-  // Project knowledge and owner defaults belong to the studio project only.
+  const off=String(env.PAPERWORLD_SKILLS_ENGINE||'').toLowerCase()==='off';
+  // FIRST, in both modes: Crow's context (project knowledge, owner defaults,
+  // skills) belongs to Crow / the studio project only. The rollback switch
+  // never widens who receives it.
   const d=registry.director(directorId);
-  if(!d||d.project!=='studio'||d.private)
-   return Object.freeze({text:'',engine:'on',manifest:Object.freeze([]),fallbacks:Object.freeze([]),denied:Object.freeze([{name:'*',reason:'not_crow'}])});
+  if(directorId!==CROW||!d||d.project!=='studio'||d.private)
+   return Object.freeze({text:'',engine:off?'off':'on',manifest:Object.freeze([]),fallbacks:Object.freeze([]),denied:Object.freeze([{name:'*',reason:'not_crow'}])});
+  if(off)return Object.freeze({text:legacyText(),engine:'off',
+   manifest:Object.freeze(Object.keys(fallback.SEGMENTS).map(name=>Object.freeze({name,version:fallback.DESCRIPTORS[name].paperworld.version,
+    sha256:contentSha(fallback.SEGMENTS[name]),contentSha256:contentSha(fallback.SEGMENTS[name]),source:'legacy-off'}))),fallbacks:Object.freeze([]),denied:Object.freeze([])});
   const cat=getCatalog();
   const sel=createRouter({registry,catalog:cat}).select({directorId,surface,context});
   const use={},manifest=[],fallbacks=[],denied=[];
@@ -82,12 +94,14 @@ function createCrowContext({root=SKILLS_ROOT,registry=REGISTRY,env=process.env,w
    // The SAME policy, on the pinned descriptor: a fallback cannot do what the skill could not.
    const v=desc?decide({registry,directorId,surface,skill:desc,context}):{allowed:false,reason:'no_fallback'};
    if(v.allowed){use[name]=fallback.SEGMENTS[name];fallbacks.push(Object.freeze({name,why}));
-    manifest.push(Object.freeze({name,version:desc.paperworld.version,sha256:null,source:'legacy-fallback'}))}
+    // Fingerprint of the exact fallback text that reaches the model.
+    manifest.push(Object.freeze({name,version:desc.paperworld.version,sha256:contentSha(fallback.SEGMENTS[name]),contentSha256:contentSha(fallback.SEGMENTS[name]),source:'legacy-fallback'}))}
    else denied.push(Object.freeze({name,reason:v.reason}));
   };
   for(const s of sel.skills){
    const segs=skillSegments(s);
-   if(segs){use[s.name]=segs;manifest.push(Object.freeze({name:s.name,version:s.version,sha256:s.sha256,source:'skill'}))}
+   // sha256 = the skill's files (integrity/version); contentSha256 = the text actually used.
+   if(segs){use[s.name]=segs;manifest.push(Object.freeze({name:s.name,version:s.version,sha256:s.sha256,contentSha256:contentSha(segs),source:'skill'}))}
    else tryFallback(s.name,'segments_mismatch');
   }
   for(const x of sel.denied){
@@ -106,4 +120,4 @@ function createCrowContext({root=SKILLS_ROOT,registry=REGISTRY,env=process.env,w
  return crowContext;
 }
 const crowContext=createCrowContext();
-module.exports=Object.freeze({crowContext,createCrowContext,legacyText,legacyResolve,skillSegments,NEEDED,SKILLS_ROOT});
+module.exports=Object.freeze({crowContext,createCrowContext,legacyText,legacyResolve,skillSegments,contentSha,NEEDED,SKILLS_ROOT});

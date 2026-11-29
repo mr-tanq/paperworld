@@ -685,3 +685,29 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **The owner reviews the line-by-line classification before merge.** No content change (parity first, quality later).
 - **Tests:** new `tests/crow-migration.test.cjs` (13). Updated source-pattern tests in `crow-songwriting-bible` and `director-memory-retrieval`. The "wired in for Crow only" test replaces the step 2 "not wired" test. `npm test` passes.
 - No AI call, no charge, no deploy.
+
+## 2026-11-29 — Skills Engine V1, step 3 on main (owner decisions + hardening)
+- **Merge fix:** #337 was merged into `skills/v1-step2-hardening` instead of `main`. This PR cherry-picks that exact commit (`d5b8359`) onto `main`, which already has #336, and adds the changes below. Nothing from #336 is repeated or lost.
+- **Owner decisions on the classification** (no change to prompt content or order):
+  - GUIDE lines 13–14 (unclear references, "silently substitute acoustic folk") → **owner defaults**. A general "unclear reference" rule may become know-how in a later version.
+  - GUIDE lines 54–55 (English lyrics by default, keep the owner's words) → **owner defaults**: a personal preference.
+  - BIBLE lines 62–65 (GOLDEN RAY) **stay public** in the Lost Wanderer project knowledge: the owner has no problem with it, and it will **not** move to private storage. This replaces the earlier note that flagged it.
+  - BIBLE lines 80–86 are split:
+    - lines 80–84 (honesty, memory access, no invented verses) stay **safety rules**;
+    - lines 85–86 (how to resolve back-catalogue references) → **project knowledge**.
+- **Result:**
+
+  | Layer | Segments | Lines |
+  | --- | --- | --- |
+  | `songwriting` skill (now 1.1, description updated) | 3 | 4 |
+  | `suno-prompting` skill | 5 | 26 |
+  | Project knowledge | 15 | 81 |
+  | Owner defaults | 12 | 26 |
+  | Safety rules | 4 | 8 |
+- **Hardening:** in `crowContext()` the Director identity/project check now runs **before** the `PAPERWORLD_SKILLS_ENGINE=off` rollback. Legacy mode can never give Crow's context to another Director. Tests cover every other Director (plus unknown ids and inherited names) on every surface, with the engine on, off and OFF, and with a wrong registry.
+- **Ledger readiness:**
+  - Every manifest entry has a real `contentSha256` of the exact text that reached the model.
+  - Legacy fallbacks and `=off` entries record it as both `sha256` and `contentSha256`, never `null`.
+  - Skill entries keep `sha256` (the files) and add `contentSha256`. When the texts are equal, the fallback's fingerprint equals the skill's.
+- **Render:** `render.yaml` builds from the repository root (no rootDir, no build filter, no `.renderignore`), and `.github/skills/*` is tracked in git, so the skills ship with the build. A test guards this. Even if the folder were missing, the policy-checked fallback gives the same text and logs it. Not checked on a live deploy (no deploy in this step).
+- **Verification:** the 24 golden prompts are unchanged with the engine on and off. `tests/crow-migration.test.cjs` has 15 tests. `npm test` passes. No AI call, no deploy.

@@ -1,8 +1,8 @@
 ---
 name: songwriting
-description: General songwriting craft for a music Director. Puts the current brief first, handles unclear references honestly, writes the usable song when asked and answers critique without a song. Use when writing, finishing, revising or discussing song lyrics.
+description: General songwriting craft for a music Director. Puts the current brief first, writes the usable song when asked and answers a general question or critique without a song. Use when writing, finishing, revising or discussing song lyrics.
 metadata:
-  version: "1.0"
+  version: "1.1"
   paperworld-data: general
   paperworld-surfaces: chat, delegation, thursday-song
 ---
@@ -18,21 +18,9 @@ CURRENT BRIEF HAS HIGHEST ARTISTIC PRIORITY. User-specified genres, bands, album
 tempo, instrumentation, vocal approach, heaviness and energy override ALL historical styles and preferences.
 ```
 
-<!-- segment: guide-12-13 -->
-```text
-If the current request names an unfamiliar or ambiguous artist, album or track, ask for one clarifying
-detail or a concrete sonic trait. Do NOT pretend to know the sound or silently substitute acoustic folk.
-```
-
 <!-- segment: guide-18 -->
 ```text
 When asked to WRITE, CREATE, FINISH or REVISE song text, give the usable song rather than only concept notes.
-```
-
-<!-- segment: guide-53-54 -->
-```text
-Use clear original English lyrics by default if no language specified; preserve owner-supplied words exactly
-if asked to modify only arrangement cues. Follow the current request over historical defaults.
 ```
 
 <!-- segment: guide-56 -->

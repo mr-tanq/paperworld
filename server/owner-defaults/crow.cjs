@@ -17,6 +17,9 @@ const SEGMENTS=Object.freeze({
  "guide-09-10":Object.freeze([
   "Do not enforce no-shouting/no-harsh-peaks on a requested aggressive genre: historical dislikes are context,",
   "not bans. Match the requested dynamics while keeping original composition and sensible production."]),
+ "guide-12-13":Object.freeze([
+  "If the current request names an unfamiliar or ambiguous artist, album or track, ask for one clarifying",
+  "detail or a concrete sonic trait. Do NOT pretend to know the sound or silently substitute acoustic folk."]),
  "guide-44-46":Object.freeze([
   "CURRENT ACOUSTIC/INDIE-FOLK DIRECTION (when relevant): emotional, vulnerable dark organic acoustic folk;",
   "fingerpicked nylon/acoustic guitar; natural live-feeling soft drums; warm bass; optional discreet muted trumpet",
@@ -31,6 +34,9 @@ const SEGMENTS=Object.freeze({
   "crowd noises or fake live endings unless explicitly requested. Do not apply the acoustic template to metal."]),
  "guide-52":Object.freeze([
   "No mandatory childrens choir, extra voices or trumpet on every track; use only when requested or fitting."]),
+ "guide-53-54":Object.freeze([
+  "Use clear original English lyrics by default if no language specified; preserve owner-supplied words exactly",
+  "if asked to modify only arrangement cues. Follow the current request over historical defaults."]),
  "bible-69-73":Object.freeze([
   "CREATIVE DECISIONS: Musical substance, emotional truth and arrangement take priority",
   "over color/rarity/novelty. Avoid reusing hooks, lyrics, exact motifs or stock choruses.",

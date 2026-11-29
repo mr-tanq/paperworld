@@ -26,7 +26,7 @@ const GUIDE_BODY=Object.freeze([
  ["guide-06-08","owner:crow"],
  ["guide-09-10","owner:crow"],
  ["guide-11","knowledge:lost-wanderer"],
- ["guide-12-13","skill:songwriting"],
+ ["guide-12-13","owner:crow"],
  ["guide-14-15","knowledge:lost-wanderer"],
  ["guide-16-17","skill:suno-prompting"],
  ["guide-18","skill:songwriting"],
@@ -39,7 +39,7 @@ const GUIDE_BODY=Object.freeze([
  ["guide-48-49","owner:crow"],
  ["guide-50-51","owner:crow"],
  ["guide-52","owner:crow"],
- ["guide-53-54","skill:songwriting"],
+ ["guide-53-54","owner:crow"],
  ["guide-55","safety:crow"],
  ["guide-56","skill:songwriting"],
  ["guide-57","safety:crow"]
@@ -57,7 +57,8 @@ const BIBLE_BODY=Object.freeze([
  ["bible-65-68","knowledge:lost-wanderer"],
  ["bible-69-73","owner:crow"],
  ["bible-74-78","knowledge:lost-wanderer"],
- ["bible-79-85","safety:crow"]
+ ["bible-79-83","safety:crow"],
+ ["bible-84-85","knowledge:lost-wanderer"]
 ].map(Object.freeze));
 const GUIDE_BLOCK=Object.freeze([['guide-open','frame'],...GUIDE_BODY,["guide-suno-filter","skill:suno-prompting"],['guide-close','frame']].map(Object.freeze));
 const BIBLE_BLOCK=Object.freeze([['bible-open','frame'],...BIBLE_BODY,['bible-close','frame']].map(Object.freeze));

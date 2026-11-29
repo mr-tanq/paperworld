@@ -3,7 +3,7 @@
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const layout=require('../server/crow/prompt-layout.cjs');
-const {crowContext,createCrowContext,legacyText,skillSegments,NEEDED,SKILLS_ROOT}=require('../server/crow/crow-context.cjs');
+const {crowContext,createCrowContext,legacyText,skillSegments,contentSha,NEEDED,SKILLS_ROOT}=require('../server/crow/crow-context.cjs');
 const knowledge=require('../server/project-knowledge/lost-wanderer.cjs');
 const owner=require('../server/owner-defaults/crow.cjs');
 const safety=require('../server/crow/safety-rules.cjs');
@@ -51,7 +51,8 @@ test('parity: the skills engine recomposes exactly the same text on every Crow s
   assert.equal(r.text,LEGACY,s);assert.equal(r.engine,'on');
   assert.deepEqual(r.fallbacks,[],s+': no fallback needed');assert.deepEqual(r.denied,[]);
   assert.deepEqual(r.manifest.map(m=>m.name+':'+m.source),['songwriting:skill','suno-prompting:skill']);
-  for(const m of r.manifest){assert.equal(m.version,'1.0');assert.match(m.sha256,/^[0-9a-f]{64}$/)}
+  assert.deepEqual(r.manifest.map(m=>m.version),['1.1','1.0']);
+  for(const m of r.manifest){assert.match(m.sha256,/^[0-9a-f]{64}$/);assert.match(m.contentSha256,/^[0-9a-f]{64}$/)}
  }
 });
 test('rollback: PAPERWORLD_SKILLS_ENGINE=off serves the pre-step-3 composition, same bytes',()=>{
@@ -66,7 +67,12 @@ test('legacy fallback: a missing skills folder (technical failure) still gives t
  const r=createCrowContext({root:path.join(tmp(),'none'),env:{},warn:(...a)=>warns.push(a.join(' '))})('delegation');
  assert.equal(r.text,LEGACY);
  assert.deepEqual(r.fallbacks.map(f=>f.name+':'+f.why),['songwriting:not_loaded','suno-prompting:not_loaded']);
- assert.deepEqual(r.manifest.map(m=>m.source+':'+m.sha256),['legacy-fallback:null','legacy-fallback:null']);
+ // Each fallback carries the real fingerprint of the text that reached the model, never null...
+ for(const m of r.manifest){assert.equal(m.source,'legacy-fallback');assert.match(m.sha256,/^[0-9a-f]{64}$/);assert.equal(m.contentSha256,m.sha256)}
+ // ...equal to the content fingerprint of the real skill when the texts are the same.
+ const real=crowContext('delegation').manifest;
+ assert.deepEqual(r.manifest.map(m=>m.contentSha256),real.map(m=>m.contentSha256));
+ assert.deepEqual(r.manifest.map(m=>m.contentSha256),['songwriting','suno-prompting'].map(n=>contentSha(fallback.SEGMENTS[n])));
  assert.ok(warns.some(w=>/crow legacy fallback/.test(w)));
 });
 test('legacy fallback: an invalid SKILL.md or broken segments fall back, the valid skill is still used',()=>{
@@ -107,11 +113,39 @@ test('a fallback can NEVER bypass a policy denial',()=>{
  // 5. Unknown surfaces: nothing.
  for(const s of ['constructor','email',undefined])noSkillLines(crowContext(s).text,String(s));
 });
-test('project knowledge and owner defaults stay with Crow: other and private Directors get nothing',()=>{
- for(const id of ['listening-director','pokemon-director','shop-director','wellbeing-director','markets-director','ghost']){
-  const r=crowContext('chat',{directorId:id});
-  assert.equal(r.text,'',id);
+test('Crow\'s context goes to Crow only, with the engine ON and with the rollback OFF (identity checked first)',()=>{
+ const {DIRECTORS}=require('../server/skills/skill-registry.cjs');
+ const others=[...Object.keys(DIRECTORS).filter(id=>id!=='studio-director'),'matt','ghost','',null,'constructor','__proto__'];
+ assert.equal(others.length,11);
+ for(const env of [{},{PAPERWORLD_SKILLS_ENGINE:'off'},{PAPERWORLD_SKILLS_ENGINE:'OFF'},{PAPERWORLD_SKILLS_ENGINE:'on'}]){
+  const ctx=createCrowContext({env,warn:quiet});
+  for(const id of others)for(const s of ['chat','delegation','thursday-song','daily-idea','weekly-shop']){
+   const r=ctx(s,{directorId:id});
+   assert.equal(r.text,'',JSON.stringify(env)+' '+id+' '+s);
+   assert.deepEqual(r.manifest,[]);assert.deepEqual(r.denied.map(d=>d.reason),['not_crow']);
+  }
+  assert.equal(ctx('chat').text,LEGACY,'Crow still gets it: '+JSON.stringify(env));
  }
+ // A registry that (wrongly) puts another Director in the studio project changes nothing.
+ const fake={director:id=>({project:'studio',private:false,capabilities:[],surfaces:{}}),assigned:()=>['songwriting','suno-prompting']};
+ for(const env of [{},{PAPERWORLD_SKILLS_ENGINE:'off'}])
+  assert.equal(createCrowContext({registry:fake,env,warn:quiet})('chat',{directorId:'listening-director'}).text,'');
+});
+test('rollback OFF records the exact legacy text fingerprints for the ledger',()=>{
+ const r=createCrowContext({env:{PAPERWORLD_SKILLS_ENGINE:'off'},warn:quiet})('chat');
+ assert.deepEqual(r.manifest.map(m=>m.name+':'+m.source),['songwriting:legacy-off','suno-prompting:legacy-off']);
+ assert.deepEqual(r.manifest.map(m=>m.contentSha256),crowContext('chat').manifest.map(m=>m.contentSha256));
+});
+test('Render build includes .github/skills (whole repo, no root dir or ignore rules) and the code finds it',()=>{
+ const yaml=fs.readFileSync('render.yaml','utf8');
+ assert.doesNotMatch(yaml,/rootDir|buildFilter|ignoredPaths/,'Render builds from the repository root');
+ assert.match(yaml,/startCommand: node server\/render-matt\.cjs/);
+ assert.ok(!fs.existsSync('.renderignore'),'no Render ignore file');
+ const ignored=fs.readFileSync('.gitignore','utf8').split('\n').map(s=>s.trim());
+ assert.ok(!ignored.some(l=>/^\/?\.github|skills/.test(l)),'.github/skills is tracked');
+ assert.equal(SKILLS_ROOT,path.join(__dirname,'..','.github','skills'));
+ const tracked=require('node:child_process').execSync('git ls-files .github/skills',{encoding:'utf8'}).trim().split('\n').sort();
+ assert.deepEqual(tracked,['.github/skills/songwriting/SKILL.md','.github/skills/suno-prompting/SKILL.md']);
 });
 test('the fallback copy and descriptors are identical to the real skills (no silent drift)',()=>{
  const cat=loadCatalog(SKILLS_ROOT);
@@ -130,6 +164,13 @@ test('separation: the skills hold general know-how only (no canon, no owner pref
   assert.doesNotMatch(raw,markers,n);
   for(const l of Object.values(fallback.SEGMENTS[n]).flat())assert.doesNotMatch(l,markers,n+' fallback');
  }
+ // Owner decisions (review of #337): these lines are owner defaults / project knowledge.
+ const sw=fs.readFileSync(path.join(SKILLS_ROOT,'songwriting','SKILL.md'),'utf8');
+ assert.doesNotMatch(sw,/acoustic folk|English lyrics by default/);
+ assert.deepEqual(Object.keys(fallback.SEGMENTS.songwriting),['guide-02-03','guide-18','guide-56']);
+ assert.ok(owner.SEGMENTS['guide-12-13']&&owner.SEGMENTS['guide-53-54']);
+ assert.equal(safety.SEGMENTS['bible-79-83'].length,5);assert.equal(knowledge.SEGMENTS['bible-84-85'].length,2);
+ assert.match(knowledge.SEGMENTS['bible-84-85'].join(' '),/back catalog/);
  // Canon lives in project knowledge, preferences in owner defaults.
  assert.equal(knowledge.PROJECT,'studio');
  assert.ok(Object.values(knowledge.SEGMENTS).flat().some(l=>/Xibalba Records/.test(l)));
