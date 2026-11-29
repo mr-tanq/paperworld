@@ -10,6 +10,7 @@ function createRouter({registry,catalog}){
  if(!registry||!catalog||!(catalog.skills instanceof Map))throw Error('router_needs_registry_and_catalog');
  function select({directorId,surface,hints,context}={}){
   const assigned=registry.assigned(directorId,surface);
+  if(!Array.isArray(assigned))throw Error('registry_assigned_not_array');
   let candidates=assigned,ignoredHints=[];
   if(hints!==undefined){
    const h=Array.isArray(hints)?hints.filter(x=>typeof x==='string'):[];

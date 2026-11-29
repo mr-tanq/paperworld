@@ -76,9 +76,17 @@ function validateMetadata(meta){
  if(surfaces.some(s=>!/^[a-z][a-z0-9-]{1,30}$/.test(s)))fail('bad_surface');
  return Object.freeze({version:m.version,requires:Object.freeze(requires),data,project,model,surfaces:Object.freeze(surfaces)});
 }
+// The skills root itself must be a real directory (not a symlink), for both
+// loadSkill and loadCatalog.
+function checkRoot(root){
+ let st;try{st=fs.lstatSync(root)}catch(_){fail('bad_skills_root')}
+ if(st.isSymbolicLink()||!st.isDirectory())fail('bad_skills_root');
+}
+const utf8=(bytes)=>{const t=bytes.toString('utf8');if(Buffer.from(t,'utf8').compare(bytes)!==0)fail('not_utf8');return t};
 function loadSkill(root,name){
  if(typeof name!=='string'||name.length>LIMITS.name||!NAME.test(name))fail('bad_skill_name');
  if(RESERVED.test(name))fail('reserved_skill_name');
+ checkRoot(root);
  const rootReal=fs.realpathSync(root);
  const dir=path.join(rootReal,name);
  const st=fs.lstatSync(dir);
@@ -89,8 +97,7 @@ function loadSkill(root,name){
  if(!files.includes('SKILL.md'))fail('skill_md_missing');
  if(files.length-1>LIMITS.references)fail('too_many_references');
  const raw=readRegular(path.join(dir,'SKILL.md'),LIMITS.skillFile);
- const text=raw.toString('utf8');
- if(Buffer.from(text,'utf8').compare(raw)!==0)fail('not_utf8');
+ const text=utf8(raw);
  const {data,body}=parseFrontmatter(text);
  for(const req of ['name','description'])if(typeof data[req]!=='string')fail('missing_'+req);
  if(data.name!==name)fail('name_must_match_directory');
@@ -118,7 +125,7 @@ function loadSkill(root,name){
   if(!within(fs.realpathSync(dir),fs.realpathSync(file)))fail('outside_root');
   const bytes=readRegular(file,LIMITS.reference);
   total+=bytes.length;if(total>LIMITS.total)fail('skill_too_large');
-  references.push(Object.freeze({path:rel,text:bytes.toString('utf8')}));
+  references.push(Object.freeze({path:rel,text:utf8(bytes)}));
   add(rel,bytes);
  }
  return Object.freeze({name,description:data.description,license:data.license||null,
@@ -132,8 +139,7 @@ function loadSkill(root,name){
 function loadCatalog(root){
  const skills=new Map(),errors=[];
  if(!fs.existsSync(root))return Object.freeze({skills,errors:Object.freeze(errors)});
- const st=fs.lstatSync(root);
- if(st.isSymbolicLink()||!st.isDirectory())fail('bad_skills_root');
+ checkRoot(root);
  for(const ent of fs.readdirSync(root,{withFileTypes:true}).sort((a,b)=>a.name<b.name?-1:1)){
   try{
    if(!ent.isDirectory()&&!ent.isSymbolicLink())fail('unexpected_file_in_root');
