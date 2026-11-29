@@ -12,6 +12,8 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
 const {parseSong,sunoBlockedWords}=require('../js/crow-studio-draft.js');
 // Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
 const {crowContext}=require('./crow/crow-context.cjs');
+// Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
+const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {forJames,SPEND_CAP_EUR}=require('./james-shop-guide.cjs');
 const research=require('./james-research.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
@@ -78,7 +80,8 @@ function parseIdea(text){
  return idea.title&&idea.why&&idea.task?idea:null;
 }
 function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,
- ownerId=process.env.PAPERWORLD_OWNER_ID,tokenFor,clock=Date.now}={}){
+ ownerId=process.env.PAPERWORLD_OWNER_ID,tokenFor,clock=Date.now,outcomeLedger=null}={}){
+ const runs=outcomeLedger||createOutcomeLedger({fetcher,secret,clock});
  async function db(p,method='GET',body,prefer){
   const r=await fetcher(BASE+'/rest/v1/'+p,{method,redirect:'error',signal:AbortSignal.timeout(10000),
    headers:{apikey:secret,...(String(secret).startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),
@@ -97,7 +100,8 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    'PATCH',{used_at:new Date(clock()).toISOString()},'return=representation');
   return Array.isArray(rows)&&rows.length===1;
  }
- async function ask(prompt,githubToken){
+ // onSession(session, model): lets the ledger watch the real SDK usage events.
+ async function ask(prompt,githubToken,onSession=null){
   const dir=await fs.mkdtemp(path.join(os.tmpdir(),'paperworld-idea-'));let client,session;
   try{
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,mode:'empty',baseDirectory:dir});
@@ -110,6 +114,7 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    if(!models.length)throw Error('no_verified_price_model');
    preferSmart(models);
    session=await client.createSession(createSafeSessionConfig({model:models[0].id,gitHubToken:githubToken,probeMinimal:true}));
+   try{onSession?.(session,models[0].id)}catch(_){}
    return (await session.sendAndWait({prompt}))?.data?.content||'';
   }finally{try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}
    try{await fs.rm(dir,{recursive:true,force:true})}catch(_){}}
@@ -126,10 +131,24 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
    .map(r=>'- '+clean(r.title,140)+': '+clean(r.body,300)).join('\n');
   const past=((await db('paperworld_agent_messages?select=content&thread_id=eq.'+crow.id+'&role=eq.agent&order=created_at.desc&limit=40'))||[])
    .map(r=>parseSong(String(r.content||''))?.title).filter(Boolean).slice(0,15).map(t=>'- '+clean(t,80)).join('\n');
-  const reply=String(await ask(songPrompt(notes,past),githubToken)||'').trim();
+  const prompt=songPrompt(notes,past);
+  // Same deterministic composition as inside songPrompt: its manifest for the ledger.
+  const crowRun=crowContext('thursday-song');
+  let run=null;
+  let reply;
+  try{
+   reply=String(await ask(prompt,githubToken,(session,model)=>{
+    run=runs.start({ownerId,directorId:'studio-director',surface:'thursday-song',requestKey:id,crow:crowRun,model,prompt});
+    run.watch(session);
+   })||'').trim();
+  }catch(e){run?.finish('failed',{errorCode:'model_reply'});throw e}
   const song=parseSong(reply);
+  // Verified result = a deterministic check of the output (complete package, no Suno-blocked word).
+  const blocked=song?sunoBlockedWords(song).length>0:false;
+  if(run)await run.finish(reply?'succeeded':'failed',{errorCode:reply?null:'empty_reply',
+   verified:{ok:!!song&&!blocked,reason:!song?'song_incomplete':blocked?'song_blocked_word':'song_package_ok'}});
   if(!song)return {state:'song_incomplete'};
-  if(sunoBlockedWords(song).length)return {state:'song_blocked_word'};
+  if(blocked)return {state:'song_blocked_word'};
   await db('paperworld_agent_messages','POST',{id,thread_id:crow.id,owner_id:ownerId,role:'agent',content:reply.slice(0,12000)},
    'resolution=ignore-duplicates,return=minimal');
   await db('paperworld_agent_messages','POST',{id:uuidFrom('paperworld-crow-song-note:'+id),thread_id:matt.id,owner_id:ownerId,role:'agent',
