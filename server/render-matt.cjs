@@ -29,6 +29,7 @@ const {createListeningProposalApi}=require('./listening-proposal-api.cjs');
 const {createCopilotClient}=require('./copilot-client-loader.cjs');
 const {makeInitiativeProposals}=require('./initiative-proposals.cjs');
 const {makeJamesShopBuilder}=require('./james-shop-builder.cjs');
+const {makeNativeSkillsSpike}=require('./skills/native-spike.cjs');
 function response(res,status,body){
  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
   'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
@@ -52,13 +53,14 @@ function createRenderMattServer({oauth=createGithubOAuth({
  crowSunoPreviewFactory=()=>createCrowSunoPreviewApi(),
  sunoStatusFactory=()=>createSunoConnectionStatus(),
  sunoOAuthFactory=()=>createSunoOAuthClient(),
- proposalApiFactory=({oauth,memory,store})=>createListeningProposalApi({oauth,memory,store})}={}){
+ proposalApiFactory=({oauth,memory,store})=>createListeningProposalApi({oauth,memory,store}),
+ nativeSpikeFactory=({oauth})=>makeNativeSkillsSpike({oauth,clientFactory:createCopilotClient})}={}){
  let live,directorChat,delegation,worker,pokemonWorker,history,proposalApi,crowSunoPreview,sunoStatus,sunoOAuth;
  let teamLedger,learningProposalApi;
  let sourceFactWorker;
  let proposalMemory,approvalStore;
  let pokemonProposalStore,pokemonProposalApi;
- let autonomousMissionApi,routineOwnerApi,systemHealth;
+ let autonomousMissionApi,routineOwnerApi,systemHealth,nativeSpike;
  let chatCredential;
  const getChatCredential=()=>{
   if(!chatCredential)chatCredential=typeof oauth?.getLinkedToken==='function'?
@@ -76,6 +78,7 @@ function createRenderMattServer({oauth=createGithubOAuth({
   return approvalStore;
  }
  function getRoutineOwnerApi(){if(!routineOwnerApi)routineOwnerApi=routineOwnerApiFactory();return routineOwnerApi}
+ function getNativeSpike(){if(!nativeSpike)nativeSpike=nativeSpikeFactory({oauth:getChatCredential()});return nativeSpike}
  function getSystemHealth(){if(!systemHealth)systemHealth=systemHealthFactory();return systemHealth}
  function getAutonomousMissionApi(){
   if(!autonomousMissionApi)autonomousMissionApi=makeAutonomousMissionApi();
@@ -288,6 +291,26 @@ function createRenderMattServer({oauth=createGithubOAuth({
      'X-Content-Type-Options':'nosniff','Vary':'Origin'});
     res.end(JSON.stringify(result.body));return;
    }catch(_){return response(res,503,{error:'pokemon_proposal_api_unavailable'})}
+  }
+  // Skills Engine step 5: native SDK skills spike. OFF by default (404 unless
+  // PAPERWORLD_NATIVE_SKILLS_SPIKE is set); owner only; see skills/native-spike.cjs.
+  if(req.url==='/skills/native-spike'){
+   if(req.method==='OPTIONS'&&req.headers.origin===APP_ORIGIN){
+    res.writeHead(204,{'Access-Control-Allow-Origin':APP_ORIGIN,
+     'Access-Control-Allow-Methods':'POST, OPTIONS',
+     'Access-Control-Allow-Headers':'authorization,content-type',
+     'Vary':'Origin','Access-Control-Max-Age':'600'});res.end();return;
+   }
+   if(req.method!=='POST')return response(res,405,{error:'method_not_allowed'});
+   let body='';
+   try{
+    for await(const chunk of req){body+=chunk;if(body.length>512)return response(res,413,{error:'invalid_body'})}
+    const result=await getNativeSpike().handle({headers:req.headers,body});
+    res.writeHead(result.status,{'Content-Type':'application/json; charset=utf-8',
+     'Access-Control-Allow-Origin':APP_ORIGIN,'Cache-Control':'no-store',
+     'Vary':'Origin','X-Content-Type-Options':'nosniff'});
+    res.end(JSON.stringify(result.body));return;
+   }catch(_){return response(res,503,{error:'native_spike_unavailable'})}
   }
   // Owner-only, read-only system health (no AI, no writes).
   if(req.url==='/health/system'){
