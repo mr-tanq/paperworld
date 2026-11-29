@@ -1629,6 +1629,8 @@
  }
  function bubble(role,text,when,message=null){
   const item=make('article','world-chat-message '+(role==='human'?'world-dialogue-human':'world-dialogue-agent'));
+  // V1.1: a stored agent message can receive owner feedback if the ledger linked it to a run.
+  if(role!=='human'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message?.id||''))item.dataset.messageId=message.id;
   // Human text is rendered verbatim. AI replies use the safe Markdown subset
   // (DOM nodes only, never HTML) so lists, links and code stay readable.
   const normalized=role==='human'?text:String(text||'').replace(/\\n/g,'\n');
@@ -1749,9 +1751,11 @@
    messages.append(bubble(m.role,m.text,m.time,{
     id:m.id,text:m.text,rememberable:i===eligible&&openId!=='matt'
    }));
-  if(openId==='matt')for(const reply of mattReplies)messages.append(bubble('agent',reply.content,reply.time));
+  if(openId==='matt')for(const reply of mattReplies)messages.append(bubble('agent',reply.content,reply.time,{id:reply.id}));
   else for(const reply of directorReplies.get(openId)||[])
-   messages.append(bubble('agent',reply.content,reply.time));
+   messages.append(bubble('agent',reply.content,reply.time,{id:reply.id}));
+  // Feedback controls only under messages with a linked run (generic; today Crow's).
+  void window.PaperworldSkillFeedback?.hydrate?.(messages,cloud());
   if(!entries.length&&!(openId==='matt'?mattReplies.length:(directorReplies.get(openId)||[]).length)){
    messages.append(system(openId==='matt'?
    'Πες μου τι έχεις στο μυαλό σου. Θα βρούμε μαζί πώς να προχωρήσουμε.':

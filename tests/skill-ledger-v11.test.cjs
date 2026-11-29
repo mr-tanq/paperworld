@@ -96,7 +96,11 @@ test('independence: no prompt path reads feedback; Director Memory untouched; th
   if(e.isDirectory()){walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skill_run_feedback|skill_run_latest_feedback/.test(fs.readFileSync(p,'utf8')))offenders.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(offenders,[],'PR 1: nothing reads feedback yet, and no prompt ever will');
+ // PR 4: only the app's cloud client records feedback (RPC) and reads the latest choice.
+ // No server code, no prompt path and no Edge Function touches it.
+ assert.deepEqual(offenders.sort(),['js/cloud.js','js/skill-feedback.js'],'only the app records feedback; no prompt path reads it');
+ const cloud=fs.readFileSync('js/cloud.js','utf8');
+ assert.doesNotMatch(cloud.slice(cloud.indexOf('async function skillRunsForMessages'),cloud.indexOf('// Matt Routine Loop: owner-authorized')),/select=[^']*\bnote\b/,'the app never reads notes back into a list');
  const sql=fs.readFileSync('sql/paperworld_skill_ledger_v3.sql','utf8');
  const code=sql.split('\n').filter(l=>!/^\s*--/.test(l)).join('\n');
  assert.doesNotMatch(code,/director_memory/i,'approved Director Memory is independent');
