@@ -182,7 +182,7 @@ test('validator: same loader plus a supplementary personal-pattern scan; prints 
  assert.deepEqual(scanText('Version 1.2, 5 steps, chorus x2.'),[]);
  const root=tmp();makeSkill(root,'leaky',{body:'Contact someone@example.com\n'});
  const r=validate(root);
- assert.equal(r.count,1);assert.deepEqual(r.problems,['leaky: personal_pattern:email@1 (SKILL.md body)']);
+ assert.equal(r.count,1);assert.deepEqual(r.problems,['leaky: personal_pattern:email@7 (SKILL.md)']);
  assert.ok(!r.problems.join('').includes('example.com'),'no content in the output');
 });
 
@@ -302,4 +302,78 @@ test('V1 step 2 is not wired in: empty production registry, no production file r
  walk('server');walk('js');
  assert.deepEqual(offenders,[]);
  assert.equal(validate(path.join('.github','skills')).problems.length,0,'repository skills (none yet) validate');
+});
+
+// ---------- step 2 review hardening (regressions) ----------
+test('hardening: private Directors (Dave, Mike) get no skill through delegation, whatever the registry says',()=>{
+ const {get}=world();
+ for(const id of ['wellbeing-director','markets-director']){
+  // The real registry refuses such an assignment...
+  assert.equal(code(()=>createRegistry({[id]:{surfaces:{delegation:['song-craft']}}})),'private_no_delegation:'+id);
+  // ...and the policy refuses it even from a (buggy or hand-made) registry that allows it.
+  const loose={director:()=>({project:DIRECTORS[id],private:true,capabilities:[],surfaces:{}}),assigned:()=>['song-craft','money-notes']};
+  for(const n of ['song-craft','money-notes'])
+   assert.equal(decide({registry:loose,directorId:id,surface:'delegation',skill:get(n)}).reason,'private_no_delegation',id+' '+n);
+  const r=createRouter({registry:loose,catalog:world().catalog}).select({directorId:id,surface:'delegation'});
+  assert.deepEqual(r.skills,[]);
+ }
+ const {registry}=world();
+ assert.equal(decide({registry,directorId:'markets-director',surface:'chat',skill:get('money-notes')}).allowed,true,'their own chat still works');
+});
+test('hardening: the privacy scan covers the whole SKILL.md (description, frontmatter, metadata), not only the body',()=>{
+ const cases={
+  description:'---\nname: leak\ndescription: Ask someone@example.com first.\nmetadata:\n  version: "1.0"\n---\nB\n',
+  metadata:'---\nname: leak\ndescription: d\nmetadata:\n  version: "1.0"\n  owner-note: "+30 691 234 5678"\n---\nB\n',
+  license:'---\nname: leak\ndescription: d\nlicense: NL91ABNA0417164300\nmetadata:\n  version: "1.0"\n---\nB\n',
+  compatibility:'---\nname: leak\ndescription: d\ncompatibility: card 4111 1111 1111 1111\nmetadata:\n  version: "1.0"\n---\nB\n'
+ };
+ for(const [k,t] of Object.entries(cases)){
+  const root=tmp();fs.mkdirSync(path.join(root,'leak'));fs.writeFileSync(path.join(root,'leak','SKILL.md'),t);
+  const r=validate(root);
+  assert.equal(r.count,1,k+' loads');assert.equal(r.problems.length,1,k);
+  assert.match(r.problems[0],/^leak: personal_pattern:(email|phone|iban|card)@\d+ \(SKILL\.md\)$/,k);
+ }
+});
+test('hardening: reference files get the same UTF-8 check as SKILL.md',()=>{
+ const root=tmp(),d=makeSkill(root,'bad-ref',{body:'See [r](references/r.md).\n',refs:{'r.md':'ok'}});
+ fs.writeFileSync(path.join(d,'references','r.md'),Buffer.from([0x61,0xff,0xfe,0x62]));
+ assert.equal(code(()=>loadSkill(root,'bad-ref')),'not_utf8');
+ assert.deepEqual(loadCatalog(root).errors.map(e=>e.code),['not_utf8']);
+});
+test('hardening: loadSkill() checks the root like loadCatalog() (symlinked or missing root refused)',()=>{
+ const real=tmp();makeSkill(real,'inside');
+ const holder=tmp(),link=path.join(holder,'skills');fs.symlinkSync(real,link);
+ assert.equal(code(()=>loadSkill(link,'inside')),'bad_skills_root');
+ assert.equal(code(()=>loadCatalog(link)),'bad_skills_root');
+ assert.equal(code(()=>loadSkill(path.join(holder,'none'),'inside')),'bad_skills_root');
+ const file=path.join(holder,'f');fs.writeFileSync(file,'x');
+ assert.equal(code(()=>loadSkill(file,'inside')),'bad_skills_root');
+ assert.equal(loadSkill(real,'inside').name,'inside');
+});
+test('hardening: the policy refuses unknown or malformed metadata categories (even on hand-made skill objects)',()=>{
+ const {registry,get}=world();
+ const base=get('song-craft');
+ const forged=pw=>({...base,paperworld:{...base.paperworld,...pw}});
+ const d=s=>decide({registry,directorId:'studio-director',surface:'chat',skill:s}).reason;
+ assert.equal(d(forged({data:'secret'})),'unknown_data_class');
+ assert.equal(d(forged({data:undefined})),'unknown_data_class');
+ assert.equal(d(forged({model:'huge'})),'unknown_model_tier');
+ assert.equal(d(forged({requires:'owner-approval'})),'bad_skill_metadata');
+ assert.equal(d(forged({surfaces:null})),'bad_skill_metadata');
+ assert.equal(d(forged({data:'project',project:null})),'bad_skill_metadata');
+ assert.equal(d(forged({project:'studio'})),'bad_skill_metadata');
+ assert.equal(d(base),null);
+});
+test('hardening: invalid surface identifiers are handled safely by registry, policy and router',()=>{
+ const {catalog,registry,get}=world();const router=createRouter({registry,catalog});
+ for(const s of ['constructor','__proto__','toString','hasOwnProperty','CHAT','',undefined,null,42,['chat'],{}]){
+  const a=registry.assigned('studio-director',s);
+  assert.ok(Array.isArray(a)&&a.length===0,String(s));
+  assert.equal(decide({registry,directorId:'studio-director',surface:s,skill:get('song-craft')}).reason,'unknown_surface',String(s));
+  const r=router.select({directorId:'studio-director',surface:s});
+  assert.deepEqual([r.skills.length,r.denied.length],[0,0],String(s));
+ }
+ for(const id of ['constructor','__proto__','toString'])assert.deepEqual([...registry.assigned(id,'chat')],[],id);
+ assert.equal(code(()=>createRegistry({'studio-director':{surfaces:{constructor:['a']}}})),'unknown_surface:constructor');
+ assert.equal(code(()=>createRouter({registry:{assigned:()=>'x',director:()=>null},catalog}).select({directorId:'x',surface:'chat'})),'registry_assigned_not_array');
 });

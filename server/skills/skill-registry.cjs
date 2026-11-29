@@ -26,6 +26,8 @@ function createRegistry(definition){
   const surfaces={};
   for(const [surface,names] of Object.entries(entry.surfaces||{})){
    if(!SURFACES.includes(surface))fail('unknown_surface:'+surface);
+   // Private Directors (Dave, Mike) are never reached through Matt's delegation.
+   if(PRIVATE_PROJECTS.includes(DIRECTORS[id])&&surface==='delegation')fail('private_no_delegation:'+id);
    if(!Array.isArray(names)||names.some(n=>typeof n!=='string'||!NAME.test(n))||new Set(names).size!==names.length)
     fail('bad_assignment:'+id+'/'+surface);
    surfaces[surface]=Object.freeze([...names]);
@@ -39,7 +41,9 @@ function createRegistry(definition){
  const frozen=Object.freeze(out);
  return Object.freeze({
   director:id=>Object.hasOwn(frozen,id)?frozen[id]:null,
-  assigned:(id,surface)=>Object.hasOwn(frozen,id)?(frozen[id].surfaces[surface]||[]):[],
+  // Only known surfaces, only own properties: 'constructor' or '__proto__' give [].
+  assigned:(id,surface)=>(typeof surface==='string'&&SURFACES.includes(surface)&&Object.hasOwn(frozen,id)&&
+   Object.hasOwn(frozen[id].surfaces,surface))?frozen[id].surfaces[surface]:Object.freeze([]),
   directors:()=>Object.keys(frozen)
  });
 }

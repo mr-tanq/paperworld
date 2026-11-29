@@ -6,7 +6,7 @@
  * IBAN, card-like numbers). The scan is a safety net, not a privacy guarantee:
  * skills must be written without personal data in the first place.
  * Prints skill names, codes and line numbers only, never file content. */
-const path=require('node:path');
+const fs=require('node:fs'),path=require('node:path');
 const {loadCatalog}=require('../server/skills/skill-loader.cjs');
 const PATTERNS=Object.freeze([
  ['email',/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/],
@@ -23,7 +23,11 @@ function validate(root){
  const catalog=loadCatalog(root),problems=[];
  for(const e of catalog.errors)problems.push(e.entry+': '+e.code);
  for(const s of catalog.skills.values()){
-  for(const h of scanText(s.body))problems.push(s.name+': personal_pattern:'+h+' (SKILL.md body)');
+  // The WHOLE SKILL.md: frontmatter (name, description, license, compatibility,
+  // metadata, allowed-tools) and body. The loader has already checked it is a
+  // regular, non-symlinked UTF-8 file inside the root.
+  const raw=fs.readFileSync(path.join(root,s.name,'SKILL.md'),'utf8');
+  for(const h of scanText(raw))problems.push(s.name+': personal_pattern:'+h+' (SKILL.md)');
   for(const r of s.references)for(const h of scanText(r.text))problems.push(s.name+': personal_pattern:'+h+' ('+r.path+')');
  }
  return {count:catalog.skills.size,problems};

@@ -650,3 +650,15 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - A new step runs the validator and the golden `--check`.
 - **No new dependency:** a YAML library would accept far more syntax (anchors, tags, merges) than we want. The ~90-line restricted parser is smaller to review and refuses everything else.
 - The 24 golden prompts are unchanged. No production behavior change, no AI call, no charge, no deploy.
+
+## 2026-11-29 — Skills Engine V1, step 2 hardening (after the owner + ChatGPT review of #335)
+- **Policy:** an explicit `private_no_delegation`: the private Directors Dave (Wellbeing) and Mike (Markets) take no skill through Matt's delegation, **independent of the registry**. The registry also refuses such an assignment (defense in depth).
+- **Policy:** unknown or malformed metadata categories are refused, even on a hand-made skill object that did not come from the loader:
+  - `unknown_data_class`
+  - `unknown_model_tier`
+  - `bad_skill_metadata` (requires/surfaces must be string arrays; project rules)
+- **Policy:** an unknown surface is refused (`unknown_surface`).
+- **Registry bug fixed:** `assigned(id,'constructor')` returned an inherited function instead of a list. Now only known surfaces and own properties are used; anything else gives `[]`. The router also throws if a registry returns a non-array.
+- **Loader:** reference files get the same UTF-8 check as SKILL.md. `loadSkill()` checks the root itself like `loadCatalog()`: a symlinked, missing or non-directory root gives `bad_skills_root`.
+- **Validator:** the supplementary privacy scan covers the whole SKILL.md (name, description, license, compatibility, metadata, allowed-tools and body), not only the body and references.
+- **Regression tests:** 6 new tests in `tests/skills-engine.test.cjs` (30 in total). No production change; the registry is still empty.
