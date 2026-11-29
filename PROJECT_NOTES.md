@@ -545,3 +545,69 @@ The integration suite proves the state machine against real PostgreSQL 17 and te
 - Owner wish (after the village reaches 100%, not part of Phases 1–5): a more relaxed "personal assistant" Director that checks email (read-only first, private like Wellbeing).
 - Owner idea (some months out): a Director that runs a future 3D printer. Scope later.
 - One PR per phase, with tests; enabled live only after it works.
+
+## 2026-11-29 — Paperworld Skills Engine: agreed architecture (owner + ChatGPT review)
+Decided after two design rounds (analysis and V1 plan). Nothing below changes production behavior yet; it is built step by step, one PR each, each approved before the next.
+
+**Layers (kept separate):**
+- **Personality:** voice, style, role.
+- **Memory:** owner/project facts, preferences, decisions. Supabase, private, owner-approved.
+- **Project Knowledge:** knowledge of one project, e.g. The Lost Wanderer canon. Not reusable, so it is **not a Skill**.
+- **Skills:** reusable know-how without personal data, in the open Agent Skills format under `.github/skills/`.
+- **Tools:** deterministic code with effects.
+- **Permissions:** code + DB, never in prompts.
+- **Workflows:** cron, Task Engine, studio.
+
+**Decisions:**
+- **Canonical directory:** `.github/skills/` (the Copilot runtime's own project convention, found in its 1.0.33 schema).
+- **Metadata:** follows the spec at agentskills.io (required `name`, `description`; optional `license`, `compatibility`, `metadata`, experimental `allowed-tools`). The restricted YAML parser must reject unsupported syntax and duplicate keys. `allowed-tools` is ignored by our loader and never passed to the SDK.
+- **Skill selection in V1 is deterministic**, by surface: chat, daily idea, Thursday song, Matt delegation. No extra AI calls, no tools opened. The router interface accepts AI `hints` later, and hints can only filter, never add.
+- **Permissions:** a Skill may *declare* requirements, never *grant* them. Effective permission = Director permissions ∩ Skill requirements ∩ owner approvals ∩ project privacy ∩ budget ∩ tool policy. Assigning a Skill never raises a Director's rights.
+- **Native SDK preloading** (`customAgents[].skills`) is a separate spike, **off by default**. Before any real AI call: confirm cost and zero-overage, then get the owner's explicit approval. It passes only if there is no unapproved Skill load, no permission change, no tool execution, no other project's context and no effect on other Directors. If it fails, we keep our own loader.
+- **Outcome Ledger:**
+  - One run id per AI execution, listing every Skill and version used. Usage is counted once per run, never per Skill. Real model calls are recorded when SDK events allow.
+  - Missing usage is `null`/unknown, never 0. Writes are idempotent (retries and duplicate events don't double count).
+  - Three separate fields: technical success, verified result, owner acceptance.
+- **Integrity:** a Skill's version hash covers every file used at run time (SKILL.md + references). Changing a reference changes the effective version.
+- **Privacy:**
+  - The personal-pattern validator is a supplementary check, not a guarantee.
+  - Golden prompts, fixtures, CI logs and reports must not create new public copies of sensitive content, so we use hashes + synthetic inputs.
+  - Private evals and examples stay in Supabase (RLS, per project) and never go through public CI logs.
+  - **No new personal data or private example enters the repo.**
+- **Rollback:** an env var on Render (`PAPERWORLD_SKILLS_ENGINE=off`) takes effect **after a redeploy**, so it is not an instant runtime switch. Accepted for V1, no new control system. Then `git revert` + deploy.
+- **Phases:**
+  - V1 Skills Foundation (Crow pilot only).
+  - V1.1 Skill Passport, owner feedback, Sunday Town Hall digest.
+  - V2 Continuous Skill Improvement (feedback → classification → proposed diff → private evals → owner approval → version → rollback), private evals, migration of the other Directors.
+  - V3 Director Factory.
+  - Later phases are not built early, but V1 must not block them.
+- **Crow pilot:** probably 2 real Skills (songwriting craft, Suno prompting) + 1 Project Knowledge module (The Lost Wanderer canon) + owner defaults (not a Skill). The owner reviews the line-by-line classification before merge.
+
+**Existing personal/private content already in the public repo (kept for parity, to be moved to private storage later):**
+- `server/crow-project-bible.cjs`: the owner's creative history, draft titles, accepted/rejected concepts.
+- `server/crow-songwriting-guide.cjs`: the owner's songwriting preferences (self-described "owner-established workflow").
+- `server/crow-reference-dossier.cjs`: album/era/song catalogue of The Lost Wanderer.
+- Checked and general-only: `dave-coaching-guide.cjs` (public sources, no health records), `mike-markets-guide.cjs` (rules only; holdings live in Supabase), `james-shop-guide.cjs`. No e-mail addresses found in tracked text files.
+
+## 2026-11-29 — Skills Engine V1, step 1: golden prompts and baseline tests
+- **New `tests/golden/prompt-capture.cjs`:** runs the real server code with fakes and synthetic inputs, and captures the exact prompt of **24 cases**:
+  - Crow in direct chat (general, song, era reference, Greek);
+  - every other Director in direct chat;
+  - Matt delegation to Crow and to Luna (all 3 turns);
+  - daily ideas (with and without earlier ideas);
+  - Crow's Thursday song;
+  - James's weekly prompt.
+- **`tests/fixtures/skills-golden-prompts.json`:** stores **sha256 + length only**, plus per-line hashes of Crow's guide (58 lines) and bible (86 lines) for the later split's coverage check. No prompt text is committed.
+- **`scripts/skills-golden.cjs`:** `--check`, `--write` (only for an approved prompt change), and `--show <case>`, which is local only and refuses to run when `CI` is set. On a mismatch it prints only case ids.
+- **New `tests/skills-golden-prompts.test.cjs`, in CI:**
+  - exact parity, coverage of all paths, determinism;
+  - synthetic inputs really reach memory, history and notes;
+  - line fingerprints;
+  - fixture privacy (hashes and numbers only, no e-mail).
+
+  The workflow now runs on any `server/**` change.
+- **Found, kept unchanged for parity:**
+  - `currentBriefPriority()` emits a literal backslash-n (`\n` as two characters) instead of newlines. It is a pre-existing bug and will be fixed only as a deliberate, owner-approved prompt change.
+  - The guide repeats one template line twice (legitimate). The split must keep both.
+  - Crow's prompts are large: about 16k characters per chat or delegation turn, about 13k for the Thursday song. That matters for cost and for the Skills design.
+- No production behavior change, no AI call, no network, no new service, no merge, no deploy. `npm test`: 986/986.
