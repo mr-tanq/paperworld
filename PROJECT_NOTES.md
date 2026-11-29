@@ -958,3 +958,23 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **Checked on a phone-size screenshot (Pixel 7) with synthetic data:** no horizontal overflow, no console errors.
 - **Tests:** `tests/skill-passport-ui.test.cjs` (4). `npm test` passes 1080/1080, and the 24 golden prompts are unchanged.
 - No server, SQL or AI change. After merge GitHub Pages updates it; it needs the PR 2 API already on Render.
+
+## 2026-11-29 — Skills Engine V1.1, PR 4: owner feedback on each result
+- **New `js/skill-feedback.js`.** Under every stored agent message that the Outcome Ledger has **linked to a finished run**, the owner sees «👍 Χρήσιμο» / «👎 Θέλει δουλειά». It is generic: the ledger decides which messages qualify, so today only Crow's replies get it, and there is no Crow-only code.
+  - «Θέλει δουλειά» offers optional reasons from the same fixed list as the database: δεν ακολούθησε το brief, λάθος ύφος/ήχος, αδύναμοι στίχοι, μη πλήρες πακέτο, πολύ μεγάλο, άλλο.
+  - The private note is optional, up to 280 characters, with a counter, and labelled «μόνο εσύ τη βλέπεις».
+  - Changing your mind is allowed. The control shows «Αποθηκεύτηκε · N αλλαγές», and the database keeps the full history, with the latest choice as the truth.
+- **Writes and reads:**
+  - It writes **only** through the RPC `paperworld_skill_run_feedback`, using the signed-in session.
+  - It reads only `run_id`, the linked message id, and the latest verdict, reasons and change count from `paperworld_skill_run_facts_v1`. That covers linked, finished runs, at most 50 messages at a time, under RLS. **Notes are never read back.**
+  - A brand-new reply is linked a moment after it is stored, so the client looks once more after 4 s.
+- **It only records.** The form says «Καταγράφεται μόνο. Δεν αλλάζει αυτόματα τον Director, τις skills ή τη μνήμη». The module never calls a model, never touches Director Memory, and no prompt path or server code reads feedback (tested).
+- **Checked in a browser at phone size (Pixel 7)** with a synthetic run:
+  - one control appears, only on the message with a linked run;
+  - a needs-work with 2 reasons and a note, then a change to useful, sent 2 correct RPC payloads and showed «2 αλλαγές»;
+  - no overflow, no errors.
+- **Tests:**
+  - `tests/skill-feedback-ui.test.cjs` (3);
+  - the PR 1 independence test now allows only `js/cloud.js` and `js/skill-feedback.js` to mention feedback;
+  - `npm test` passes, and the 24 golden prompts are unchanged.
+- No server, SQL or AI change; GitHub Pages updates the app after merge. This needs SQL v3, which is already installed.

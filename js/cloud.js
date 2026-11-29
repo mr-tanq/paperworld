@@ -545,6 +545,25 @@
    if(data.directorId!==directorId||data.rules?.noScores!==true||data.rules?.unknownIsNull!==true)throw Error('Unverified passport');
    return data;
   }
+  // Skills Engine V1.1: which of these messages have a linked, finished run
+  // (RLS: only the owner's own). Ids + latest choice only, never notes.
+  const SKILL_UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+  async function skillRunsForMessages(messageIds){
+   const ids=[...new Set((messageIds||[]).filter(id=>SKILL_UUID.test(id)))].slice(0,50);
+   if(!ids.length)return [];
+   const rows=await withAuth('/rest/v1/paperworld_skill_run_facts_v1?select=run_id,result_message_id,latest_verdict,latest_reasons,feedback_changes'+
+    '&result_link_status=eq.linked&effective_status=in.(succeeded,failed)&result_message_id=in.('+ids.join(',')+')');
+   return (Array.isArray(rows)?rows:[]).filter(r=>SKILL_UUID.test(r?.run_id||'')&&ids.includes(r.result_message_id));
+  }
+  // Owner feedback on one result: recorded through the database RPC only.
+  async function skillRunFeedback({runId,verdict,reasons=[],note=null}={}){
+   if(!SKILL_UUID.test(runId||'')||!['useful','needs_work'].includes(verdict))throw Error('Bad feedback');
+   if(note!==null&&(typeof note!=='string'||note.length>280))throw Error('Bad note');
+   const r=await withAuth('/rest/v1/rpc/paperworld_skill_run_feedback',{method:'POST',
+    data:{p_run:runId,p_verdict:verdict,p_reasons:Array.isArray(reasons)?reasons:[],p_note:note}});
+   if(r?.state!==verdict)throw Error(String(r?.state||'feedback_failed'));
+   return r;
+  }
   // Matt Routine Loop: owner-authorized preview and explicit zero-spend controls.
   async function routineAction(action,details={}){
    if(!['preview','create','list','enable','pause','update'].includes(action))
@@ -1099,7 +1118,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillRunsForMessages,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,
