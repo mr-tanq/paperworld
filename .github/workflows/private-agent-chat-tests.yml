@@ -370,6 +370,7 @@ jobs:
       - name: Passport from Settings + feedback controls on a phone viewport
         run: node tests/browser/skills-v11.browser.cjs
 
+  director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)
     runs-on: ubuntu-latest
     timeout-minutes: 10
