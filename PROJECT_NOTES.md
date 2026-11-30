@@ -1264,3 +1264,25 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **Tests:** `tests/skill-proposal-engine.test.cjs` has 14 tests, all on synthetic data: closed by default, a complete proposal, the row against the v4 table, every threshold (including a tampered analysis), only skill weaknesses, cooldowns and frequency, candidate checks, privacy of the text, the expectation below the baseline, the reply comparison, Crow only, the diff, inert, and the script.
 - The isolation tests now allow the offline engine (not wired). `npm test` passes 1165/1165, and the golden prompts and skills are unchanged.
 - **Not in this PR:** saving a proposal in the database, the Town Hall card and the "approve" action that opens a draft PR. Those are PR 6, after activation approval.
+- **Review fixes for #356** (ChatGPT). Still offline: no AI, no database writes, no activation.
+  1. **Both activation conditions are enforced inside `buildProposal`:** the caller passes `env`, and `PAPERWORLD_SKILL_PROPOSALS=on` **and** `enabled:true` are both required. Either alone gives `proposals_disabled` with the missing condition. The script passes `process.env`.
+  2. **Integrity of the evidence:**
+     - runs ≥ independent requests ≥ rated ≥ needs work ≥ attributed, and useful + needs work = rated;
+     - weeks and briefs are at most the requests;
+     - the model, surface (chat, delegation, Thursday), version and hash are valid;
+     - per reason: attributed + shared + unexplained = needs work for that reason; it is at most the total needs work; briefs are at most attributed; unknown reasons are refused.
+     - **Offline JSON is not verified production data.** The result says `verification:'unverified_offline'` and the row has `analysis_ids:[]`. `storageReadiness()` blocks storage (`not_server_verified`, `no_real_analysis_ids`) until the server recomputes the evidence from the owner-scoped Ledger and links real analysis ids.
+  3. **Privacy:**
+     - **every added line of the diff** is checked: personal data, hashes, ids, links, private-source wording, owner or project text;
+     - all publishable Developer fields are checked;
+     - **the whole public text is scanned again**: only the three known hashes are allowed, and no ids, links or personal data.
+     - **Two separate documents:** `privateDocument` for the owner (Town Hall; full aggregate evidence, model, surface, risks) and `publicDraft` for a PR (general know-how and summary numbers only, headed "ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί"). The proposal records `publication:{requiresHumanReview:true, reviewed:false, published:false}`.
+  4. **Expected improvement is measured as a share:** the share of the same reason over comparable rated independent requests (`reason_share_of_comparable_rated_independent_requests`).
+     - The baseline is count, of and share; `targetShareAtMost` must be below the baseline share.
+     - It is measured on the new version, with **the same model and surface**, and only with enough coverage (≥20 requests, ≥10 rated, ≥50% rated, complete data).
+  5. **Static checks are not a complete evaluation:**
+     - `evaluation.complete:false`, with `done` and an explicit `pending` list of `deterministic_reply_comparison` and `owner_blind_ab`;
+     - the status is `partial:*`;
+     - `releaseReadiness()` is always blocked offline (pending steps, incomplete evaluation, not server-verified, human review, owner approval).
+  6. **A possible cause, not causality:** `causality:'possible_cause_not_proven'` on the weakness, the evidence and the row. The documents say «Πιθανή αδυναμία» and «Πιθανή αιτία (υπόθεση, όχι αποδεδειγμένη)», and that the ratings show a correlation, not the cause.
+  - **Tests:** `tests/skill-proposal-engine.test.cjs` now has 18 tests: activation conditions, integrity, privacy of the diff and the public text, separate documents, the share-based expectation, pending evaluation and release, and causality wording. `npm test` passes 1169/1169.

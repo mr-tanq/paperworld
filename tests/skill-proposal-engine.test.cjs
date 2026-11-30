@@ -31,13 +31,19 @@ function analysis({bad=6,reasons=['weak_lyrics'],since='2026-10-01T00:00:00Z'}={
  // The shape the Skill Evolution view returns (director/skill are request context there).
  const {director_id,skill_name,...view}=a;return {...view,dataComplete:true};
 }
-const base=(o={})=>({enabled:true,directorId:'studio-director',skill:'songwriting',now:NOW,analysis:analysis(),proposals:[],candidateRoot:candidate(),
+const ON={PAPERWORLD_SKILL_PROPOSALS:'on'};
+const base=(o={})=>({env:ON,enabled:true,directorId:'studio-director',skill:'songwriting',now:NOW,analysis:analysis(),proposals:[],candidateRoot:candidate(),
  weakness:{reason:'weak_lyrics',hypothesis:'Οι στίχοι γίνονται μακροσκελείς και γενικόλογοι· ένα σαφές όριο στους στίχους ανά κουπλέ θα τους σφίξει.'},
- expected:{targetAtMost:2,text:'Λιγότερες αξιολογήσεις «Αδύναμοι στίχοι» στην επόμενη συλλογή, χωρίς περισσότερα «Μη πλήρες πακέτο».'},
+ expected:{targetShareAtMost:0.15,text:'Λιγότερες αξιολογήσεις «Αδύναμοι στίχοι» στην επόμενη συλλογή, χωρίς περισσότερα «Μη πλήρες πακέτο».'},
  risks:[{risk:'Πιο σύντομα κουπλέ μπορεί να κόψουν την αφήγηση.',mitigation:'Το όριο αφορά γραμμές, όχι ιδέες· η A/B θα το δείξει.'}],...o});
 test('closed by default: nothing runs without the switch AND an explicit enabled:true',()=>{
- assert.deepEqual(E.buildProposal({...base(),enabled:undefined}),{ok:false,problems:['proposals_disabled']});
- assert.deepEqual(E.buildProposal({}),{ok:false,problems:['proposals_disabled']});
+ // BOTH conditions: the switch AND an explicit enabled:true. Either alone is refused.
+ assert.deepEqual(E.buildProposal({...base(),enabled:undefined}),{ok:false,problems:['proposals_disabled','proposals_disabled:not_enabled_by_caller']});
+ assert.deepEqual(E.buildProposal({...base(),env:{}}),{ok:false,problems:['proposals_disabled','proposals_disabled:switch_off']});
+ assert.deepEqual(E.buildProposal({...base(),env:undefined}),{ok:false,problems:['proposals_disabled','proposals_disabled:switch_off']});
+ assert.deepEqual(E.buildProposal({...base(),env:{PAPERWORLD_SKILL_PROPOSALS:'yes'}}).problems.slice(0,2),['proposals_disabled','proposals_disabled:switch_off']);
+ assert.deepEqual(E.buildProposal({}),{ok:false,problems:['proposals_disabled','proposals_disabled:switch_off','proposals_disabled:not_enabled_by_caller']});
+ assert.equal(E.buildProposal(base()).ok,true,'both together: allowed');
  assert.equal(E.isEnabled({}),false);assert.equal(E.isEnabled({PAPERWORLD_SKILL_PROPOSALS:'true'}),false);assert.equal(E.isEnabled({PAPERWORLD_SKILL_PROPOSALS:'on'}),true);
  const env={...process.env};delete env.PAPERWORLD_SKILL_PROPOSALS;
  const r=spawnSync(process.execPath,['scripts/skill-proposal.cjs','x.json'],{env,encoding:'utf8'});
@@ -54,13 +60,14 @@ test('a complete Developer-authored proposal: weakness + evidence, active versio
  assert.equal(p.candidate.version,'1.2');assert.notEqual(p.candidate.contentSha256,ACTIVE_SHA);assert.equal(p.candidate.segment,'guide-18');
  assert.match(p.candidate.diff,/^--- songwriting v1\.1 \(guide-18\)\n\+\+\+ songwriting v1\.2 \(guide-18\)\n/);
  assert.match(p.candidate.diff,/\n\+Keep each verse to at most eight sung lines/);assert.equal(p.candidate.lines,1);
- assert.equal(p.evaluation.candidateChecks,'passed');assert.equal(p.evaluation.status,'static_checks_only');assert.equal(p.evaluation.next,'owner_blind_ab');
- assert.deepEqual({k:p.expected.kind,b:p.expected.baseline,t:p.expected.targetAtMost},{k:'hypothesis',b:{count:6,of:16},t:2});
+ assert.equal(p.evaluation.complete,false);assert.equal(p.evaluation.status,'partial:static_checks_only');
+ assert.deepEqual(p.evaluation.pending,['deterministic_reply_comparison','owner_blind_ab']);
+ assert.deepEqual({k:p.expected.kind,b:p.expected.baseline,t:p.expected.targetShareAtMost},{k:'hypothesis',b:{count:6,of:16,share:0.375},t:0.15});
  assert.equal(p.risks.length,E.STANDARD_RISKS.length+1,'standard risks always included');
  assert.deepEqual(p.rollback.historyEvent,{event:'rolled_back',version:'1.1',content_sha256:ACTIVE_SHA,previous_version:'1.2',previous_content_sha256:p.candidate.contentSha256});
  // The document: aggregate numbers only — no fingerprints, request keys, run ids or notes.
- assert.match(r.document,/«Αδύναμοι στίχοι» σε 6 από 16 αξιολογημένα αιτήματα/);assert.match(r.document,/```diff/);
- assert.doesNotMatch(r.document+JSON.stringify(r.row),/c{56}|d{56}|00000000-0000-4000|brief_fingerprint|request_key|σημείωσ/i);
+ assert.match(r.privateDocument,/«Αδύναμοι στίχοι» σε 6 από 16 αξιολογημένα αιτήματα/);assert.match(r.privateDocument,/```diff/);
+ assert.doesNotMatch(r.privateDocument+r.publicDraft+JSON.stringify(r.row),/c{56}|d{56}|00000000-0000-4000|brief_fingerprint|request_key|σημείωσ/i);
 });
 test('the row fits the v4 proposals table: skill layer, skill weakness, draft, aggregate evidence',()=>{
  const {row}=E.buildProposal(base());
@@ -130,16 +137,21 @@ test('privacy of the Developer\'s text (it goes into a public PR): no personal d
  assert.ok(E.buildProposal(base({risks:[{risk:'ok risk',mitigation:''}]})).problems.includes('mitigation1:missing'));
  assert.ok(E.buildProposal(base({risks:Array.from({length:7},()=>({risk:'r',mitigation:'m'}))})).problems.includes('risks:invalid'));
 });
-test('expected improvement is a hypothesis below the real baseline count',()=>{
+test('expected improvement: the reason\'s SHARE over comparable rated independent requests, same model and surface, enough coverage',()=>{
  const P=expected=>E.buildProposal(base({expected})).problems;
- assert.ok(P({targetAtMost:6,text:'Ίδιο.'}).includes('expected:not_below_baseline'));
- assert.ok(P({targetAtMost:-1,text:'x'}).includes('expected:not_below_baseline'));
- assert.ok(P({targetAtMost:2.5,text:'x'}).includes('expected:not_below_baseline'));
- assert.ok(P({targetAtMost:2,text:''}).includes('expected:missing'));
+ for(const t of [0.375,0.5,-0.1,NaN,'0.1',undefined])assert.ok(P({targetShareAtMost:t,text:'Λιγότερα.'}).includes('expected:share_not_below_baseline'),String(t));
+ assert.ok(P({targetAtMost:2,text:'x'}).includes('expected:share_not_below_baseline'),'counts are not the measure');
+ assert.ok(P({targetShareAtMost:0.1,text:''}).includes('expected:missing'));
+ const x=E.buildProposal(base()).proposal.expected;
+ assert.equal(x.metric,'reason_share_of_comparable_rated_independent_requests');
+ assert.deepEqual(x.comparableOn.model+'|'+x.comparableOn.surface,'model-a|chat');assert.equal(x.comparableOn.version,'1.2');
+ assert.deepEqual(x.coverage,{minIndependentRequests:20,minRated:10,minRatedShare:0.5,dataComplete:true});
+ assert.match(E.buildProposal(base()).privateDocument,/Σήμερα 6 από 16 \(38%\)\. Στόχος: το πολύ 15%, μετρημένο μόνο με επαρκή κάλυψη/);
 });
 test('with synthetic replies the deterministic comparison must be eligible; a regression or persistent failure blocks',()=>{
  const ok=E.buildProposal(base({replies:{old:REPLIES,new:REPLIES}}));
- assert.equal(ok.ok,true);assert.equal(ok.proposal.evaluation.status,'deterministic_checks_passed');
+ assert.equal(ok.ok,true);assert.equal(ok.proposal.evaluation.status,'partial:deterministic_checks_passed');
+ assert.deepEqual(ok.proposal.evaluation.pending,['owner_blind_ab'],'still pending: the owner\'s blind A/B');assert.equal(ok.proposal.evaluation.complete,false);
  assert.equal(ok.proposal.evaluation.replyComparison.release,'eligible_for_release');
  const broken={...REPLIES,'en-night-ferry':REPLIES['en-night-ferry'].replace(/\n\[End\]$/,'')};
  assert.ok(E.buildProposal(base({replies:{old:REPLIES,new:broken}})).problems.includes('evaluation:regression'));
@@ -172,5 +184,68 @@ test('the Developer script works offline only when switched on, and prints the d
   proposals:[],weakness:b.weakness,expected:b.expected,risks:b.risks}));
  // The script uses the real clock: the synthetic analysis is still a candidate (active since October).
  const r=spawnSync(process.execPath,['scripts/skill-proposal.cjs',path.join(d,'spec.json')],{env:{...process.env,PAPERWORLD_SKILL_PROPOSALS:'on'},encoding:'utf8'});
- assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/# Πρόταση βελτίωσης: songwriting v1\.1 → v1\.2/);assert.match(r.stdout,/<!-- row -->\n\{/);
+ assert.equal(r.status,0,r.stderr);assert.match(r.stdout,/<!-- private: owner only, never published -->\n# Πρόταση \(ιδιωτική, μόνο για σένα\): songwriting v1\.1 → v1\.2/);
+ assert.match(r.stdout,/<!-- public draft: human review required before publishing -->\n> ΠΡΟΣΧΕΔΙΟ/);assert.match(r.stdout,/<!-- row \(not storable: unverified offline\) -->\n\{/);
+});
+
+// ---------- review fixes (#356) ----------
+test('evidence integrity: impossible or inconsistent numbers are refused; offline JSON is never verified production data',()=>{
+ const a=analysis();const rcw=a.reasonCounts.weak_lyrics;
+ const P=o=>E.buildProposal(base({analysis:{...a,...o}})).problems;
+ for(const [o,code] of [[{independentRequests:a.runs+1},'integrity:requests_exceed_runs'],[{rated:a.independentRequests+1,useful:a.useful+a.independentRequests+1-a.rated},'integrity:rated_exceeds_requests'],
+  [{needsWork:a.rated+1},'integrity:needs_work_exceeds_rated'],[{useful:a.useful+1},'integrity:useful_plus_needs_work_not_rated'],
+  [{distinctWeeks:a.independentRequests+1},'integrity:weeks_exceed_requests'],[{model:'bad model!'},'integrity:model_invalid'],[{model:undefined},'integrity:model_invalid'],
+  [{surface:'daily-idea'},'integrity:surface_invalid'],[{content_sha256:'xyz'},'integrity:version_or_hash_invalid'],[{runs:-1},'integrity:runs_invalid'],
+  [{rated:1.5},'integrity:rated_invalid'],[{reasonCounts:null},'integrity:reason_counts_invalid'],
+  [{reasonCounts:{weak_lyrics:{...rcw,attributed:rcw.attributed+1}}},'integrity:reason_parts_not_needs_work'],
+  [{reasonCounts:{weak_lyrics:{...rcw,needsWork:a.needsWork+1,unexplained:rcw.unexplained+a.needsWork+1-rcw.needsWork}}},'integrity:reason_exceeds_needs_work'],
+  [{reasonCounts:{weak_lyrics:{...rcw,distinctBriefs:rcw.attributed+1}}},'integrity:reason_briefs_invalid'],
+  [{reasonCounts:{weak_lyrics:rcw,made_up:{...rcw}}},'integrity:reason_unknown']])
+  assert.ok(P(o).includes(code),code+' '+JSON.stringify(P(o)));
+ const r=E.buildProposal(base());
+ assert.deepEqual(r.proposal.verification,{status:'unverified_offline',analysisIds:[],requiredBeforeStorage:['server_side_recompute_from_owner_ledger','link_real_analysis_ids']});
+ assert.deepEqual(r.row.analysis_ids,[]);assert.equal(r.row.evidence.verification,'unverified_offline');
+ assert.deepEqual(E.storageReadiness(r.proposal),{storable:false,blockers:['not_server_verified','no_real_analysis_ids']});
+ // Even a caller claiming "server_verified" needs real analysis ids.
+ assert.deepEqual(E.storageReadiness({verification:{status:'server_verified',analysisIds:['not-a-uuid']}}).blockers,['no_real_analysis_ids']);
+ assert.equal(E.storageReadiness({verification:{status:'server_verified',analysisIds:['11111111-1111-4111-8111-111111111111']}}).storable,true,'the future path, after a server recompute');
+});
+test('privacy of the diff itself and of the whole public text; private and public documents are separate; human review required',()=>{
+ const bump=t=>t.replace('version: "1.1"','version: "1.2"');
+ const D=line=>E.buildProposal(base({candidateRoot:candidate(t=>bump(t).replace(GUIDE18,GUIDE18+'\n'+line))})).problems;
+ assert.ok(D('Mention the owner said to prefer short songs.').some(p=>/diff_line1:private_source_reference/.test(p)));
+ assert.ok(D('See www.example.com for reference.').includes('diff_line1:link'));
+ assert.ok(D('Reference abcdefab-abcd-4abc-8abc-abcdefabcdef here.').includes('diff_line1:identifier'));
+ const ownerLine=Object.values(require('../server/owner-defaults/crow.cjs').SEGMENTS).flat().find(l=>l.trim().length>=20).trim();
+ assert.ok(D(ownerLine).some(p=>/project_or_owner_text|copies_other_layer/.test(p)));
+ const r=E.buildProposal(base());
+ // Private: full aggregate evidence for the owner. Public draft: general know-how + summary numbers only.
+ assert.match(r.privateDocument,/ιδιωτική, μόνο για σένα/);assert.match(r.privateDocument,/μοντέλο model-a, chat/);assert.match(r.privateDocument,/22 ανεξάρτητα αιτήματα/);
+ assert.match(r.publicDraft,/^> ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί\. Δεν έχει δημοσιευτεί\./);
+ assert.doesNotMatch(r.publicDraft,/model-a|chat\b|ανεξάρτητα αιτήματα|εκτελέσεις|εβδομάδες|ημέρες|Κίνδυνοι/,'no model, surface, counts beyond the summary, timing or private risks');
+ assert.deepEqual(r.proposal.publication,{requiresHumanReview:true,reviewed:false,published:false});
+ const hashes=[...r.publicDraft.matchAll(/[0-9a-f]{64}/g)].map(m=>m[0]);
+ assert.deepEqual([...new Set(hashes)].sort(),[r.proposal.active.contentSha256,r.proposal.candidate.contentSha256,r.proposal.candidate.diffSha256].sort(),'only the three known hashes');
+});
+test('static checks are not a complete evaluation: pending steps listed, release impossible',()=>{
+ const p=E.buildProposal(base()).proposal;
+ assert.equal(p.evaluation.complete,false);assert.deepEqual(p.evaluation.done,['candidate_static_checks']);
+ assert.deepEqual(p.evaluation.pending,['deterministic_reply_comparison','owner_blind_ab']);
+ assert.deepEqual(E.releaseReadiness(p),{allowed:false,blockers:['evaluation_pending:deterministic_reply_comparison','evaluation_pending:owner_blind_ab',
+  'evaluation_incomplete','not_server_verified','human_review_required','owner_approval_required']});
+ // Even "everything done" is never a release from here: the owner approves elsewhere.
+ assert.deepEqual(E.releaseReadiness({evaluation:{complete:true,pending:[]},verification:{status:'server_verified'},publication:{reviewed:true}}).blockers,['owner_approval_required']);
+ assert.equal(E.releaseReadiness(null).allowed,false);
+ const r=E.buildProposal(base());
+ assert.match(r.privateDocument,/## Αξιολόγηση \(δεν είναι ολοκληρωμένη\)\nΈγινε: candidate_static_checks\.\nΕκκρεμεί: deterministic_reply_comparison, owner_blind_ab\./);
+ assert.match(r.publicDraft,/Αξιολόγηση: μη ολοκληρωμένη \(εκκρεμεί: deterministic_reply_comparison, owner_blind_ab\)/);
+});
+test('the evidence describes a POSSIBLE cause, never proven causality',()=>{
+ const r=E.buildProposal(base());
+ assert.equal(r.proposal.weakness.causality,'possible_cause_not_proven');assert.equal(r.proposal.evidence.causality,'possible_cause_not_proven');
+ assert.equal(r.row.evidence.causality,'possible_cause_not_proven');
+ assert.match(r.privateDocument,/## Πιθανή αδυναμία/);assert.match(r.privateDocument,/Πιθανή αιτία \(υπόθεση, όχι αποδεδειγμένη\)/);
+ assert.match(r.privateDocument,/δείχνουν συσχέτιση με αυτή τη skill· δεν αποδεικνύουν ότι αυτή είναι η αιτία/);
+ assert.match(r.publicDraft,/Πιθανή αδυναμία \(υπόθεση, όχι αποδεδειγμένη αιτία\)/);
+ assert.doesNotMatch(r.privateDocument+r.publicDraft,/αποδεικνύει|προκαλεί|η αιτία είναι|^## Αδυναμία/m);
 });
