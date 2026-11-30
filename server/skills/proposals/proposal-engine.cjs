@@ -124,7 +124,7 @@ function integrityProblems(a,reason){
  *  risks          [{risk, mitigation}] in addition to the standard ones;
  *  replies        optional {old, new} synthetic replies for compareOutputs. */
 function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],now=Date.now(),candidateRoot,skill,activeRoot=SKILLS_ROOT,
- weakness,expected,risks=[],replies=null}={}){
+ weakness,expected,risks=[],replies=null,serverRecomputed=false}={}){
  const off=[];if(!isEnabled(env))off.push('proposals_disabled:switch_off');if(enabled!==true)off.push('proposals_disabled:not_enabled_by_caller');
  if(off.length)return {ok:false,problems:['proposals_disabled',...off]};
  const problems=[];const P=c=>{if(!problems.includes(c))problems.push(c)};
@@ -203,8 +203,12 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
   note:'Οι έλεγχοι είναι ντετερμινιστικοί (μορφή και κανόνες)· δεν αποδεικνύουν ποιότητα. Η αξιολόγηση δεν είναι ολοκληρωμένη: εκκρεμεί η τυφλή A/B, με ξεχωριστή άδεια κόστους.'};
  const allRisks=[...STANDARD_RISKS,...risks.map(r=>({risk:r.risk.trim(),mitigation:r.mitigation.trim()}))];
  const proposal={engineVersion:ENGINE_VERSION,author:'developer',directorId,skill,week,status:'draft',
-  verification:{status:'unverified_offline',analysisIds:[],
-   requiredBeforeStorage:['server_side_recompute_from_owner_ledger','link_real_analysis_ids']},
+  // serverRecomputed: set ONLY by the server submit path, which recomputed the
+  // analysis itself from the owner-scoped Ledger; the database then links the
+  // real analysis id in the same transaction (proposal-submit.cjs + SQL v6).
+  verification:serverRecomputed===true
+   ?{status:'server_recomputed',analysisIds:[],requiredBeforeStorage:['link_real_analysis_ids']}
+   :{status:'unverified_offline',analysisIds:[],requiredBeforeStorage:['server_side_recompute_from_owner_ledger','link_real_analysis_ids']},
   weakness:{reason,label:REASON_LABEL[reason],hypothesis:weakness.hypothesis.trim(),category:'skill_weakness',attribution:'attributed',
    causality:'possible_cause_not_proven'},
   evidence,active:{version:cand.old.version,contentSha256:cand.old.contentSha256,activeDays:analysis.activeDays},
@@ -223,6 +227,21 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  for(const x of publicTextProblems(publicDraft,proposal))P(x);
  if(problems.length)return {ok:false,problems};
  return {ok:true,problems:[],proposal,row:toProposalRow(proposal),privateDocument:toPrivateDocument(proposal),publicDraft};
+}
+/* checkRevisedPublicText(text, {allowedHashes}) — a REVISED public text (after
+ * "changes requested") gets the same scans as the original: the draft header,
+ * personal data, ids, links, private-source wording, owner/project text, and no
+ * hash except the proposal's own (active, candidate, diff). */
+function checkRevisedPublicText(text,{allowedHashes=[]}={}){
+ if(typeof text!=='string'||!text.trim())return ['public_text:missing'];
+ const p=[];
+ if(text.length>8000)p.push('public_text:too_long');
+ if(!/^> ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί\./.test(text))p.push('public_text:draft_header_missing');
+ const allowed=new Set(allowedHashes.map(h=>String(h).toLowerCase()));
+ for(const m of text.matchAll(/[0-9a-f]{64}/gi))if(!allowed.has(m[0].toLowerCase()))p.push('public_text:unexpected_hash');
+ const stripped=text.replace(/[0-9a-f]{64}/gi,'');
+ for(const x of textProblems('public_text',stripped,8000,{kind:'skill'}))if(!x.endsWith(':missing'))p.push(x);
+ return [...new Set(p)];
 }
 function publicTextProblems(text,p){
  const allowed=new Set([p.active.contentSha256,p.candidate.contentSha256,p.candidate.diffSha256]);
@@ -270,7 +289,7 @@ const pct=x=>Math.round(x*100)+'%';
 function toPrivateDocument(p){
  const e=p.evidence,x=p.expected;
  return ['# Πρόταση (ιδιωτική, μόνο για σένα): '+p.skill+' v'+p.active.version+' → v'+p.candidate.version,'',
-  '**Κατάσταση:** πρόχειρο · γραμμένο από τον Developer · μη επαληθευμένα στοιχεία (offline) · δεν έχει εφαρμοστεί τίποτα.','',
+  '**Κατάσταση:** πρόχειρο · γραμμένο από τον Developer · '+(p.verification.status==='server_recomputed'?'στοιχεία επανυπολογισμένα από τον server, από το δικό σου Ledger':'μη επαληθευμένα στοιχεία (offline)')+' · δεν έχει εφαρμοστεί τίποτα.','',
   '## Πιθανή αδυναμία',
   '«'+e.label+'» σε '+e.attributed+' από '+e.rated+' αξιολογημένα αιτήματα ('+e.independentRequests+' ανεξάρτητα αιτήματα, '+e.runs+' εκτελέσεις, '+
    e.distinctWeeks+' εβδομάδες, '+e.distinctBriefs+' διαφορετικά αιτήματα), μοντέλο '+e.model+', '+e.surface+'.',
@@ -299,5 +318,5 @@ function toPublicDocument(p){
   'Αξιολόγηση: μη ολοκληρωμένη (εκκρεμεί: '+p.evaluation.pending.join(', ')+').',
   'Rollback: revert σε v'+p.rollback.toVersion+'.'].join('\n');
 }
-module.exports=Object.freeze({buildProposal,toProposalRow,toPrivateDocument,toPublicDocument,segmentDiff,textProblems,integrityProblems,
+module.exports=Object.freeze({buildProposal,checkRevisedPublicText,toProposalRow,toPrivateDocument,toPublicDocument,segmentDiff,textProblems,integrityProblems,
  storageReadiness,releaseReadiness,isEnabled,STANDARD_RISKS,TEXT_LIMITS,EVALUATION_STEPS,ENGINE_VERSION});

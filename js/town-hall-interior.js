@@ -86,7 +86,7 @@ function paintRoom(ctx,w,h){
 // Warm only the scene for the current time, well after the village has loaded.
 try{if(root.Image&&root.document&&root.setTimeout)root.setTimeout(()=>{const k=(root.PaperworldVillageAmbience?.darkness?.()??0)>=.5?'night':'day';
  const i=new root.Image();i.decoding='async';i.src=SCENE[k]},20000)}catch(_){}
-function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null}={}){
+function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null,proposals=null}={}){
  if(!host)throw Error('host required');
  const doc=host.ownerDocument||root.document;
  const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
@@ -97,11 +97,14 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
  const title=el('strong','','Town Hall · συνάντηση της ομάδας');
  const agenda=el('button','th-btn','Ατζέντα');agenda.type='button';
  const done=el('button','th-btn th-primary','Τέλος συνάντησης');done.type='button';
- bar.append(title,agenda,done);
+ // V2: private skill proposals. Hidden unless the owner has some (off by default).
+ const props=el('button','th-btn th-proposals');props.type='button';props.hidden=true;
+ bar.append(title,props,agenda,done);
+ const sheet=el('div','th-sheet');sheet.hidden=true;sheet.setAttribute('role','dialog');sheet.setAttribute('aria-label','Προτάσεις skills');
  // Tall screens: the room on top, and what everyone says as a clear list below.
  const lines=el('div','th-lines');
  const skillsEl=el('p','th-skills');skillsEl.hidden=true;
- wrap.append(stage,lines,skillsEl,bar);host.append(wrap);
+ wrap.append(stage,lines,skillsEl,bar,sheet);host.append(wrap);
  // Day or night art follows the village's evening light.
  const arts={},scenes={},failed={};
  for(const [store,src] of [[scenes,SCENE],[arts,ART]])for(const key of ['day','night']){
@@ -174,10 +177,27 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   if(typeof skills!=='function')return;
   try{const t=await skills();skillsText=typeof t==='string'?t.slice(0,600):'';if(!wrap.hidden)render()}catch(_){}
  }
+ // Proposal cards (private, owner-only): decisions are database RPCs; nothing merges or deploys.
+ let propsMounted=null;
+ async function loadProposals(){
+  if(!proposals||typeof proposals.load!=='function'){props.hidden=true;return}
+  try{const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
+   props.hidden=!n;props.textContent='Προτάσεις skills ('+n+')'}catch(_){props.hidden=true}
+ }
+ function openSheet(){
+  const M=root.PaperworldSkillProposals;if(!M||!proposals)return;
+  sheet.replaceChildren();
+  const head=el('div','th-sheet-head');const close_=el('button','th-btn','Κλείσιμο');close_.type='button';
+  close_.addEventListener('click',()=>{sheet.hidden=true;void loadProposals()});
+  head.append(el('strong','','Προτάσεις skills · ιδιωτικό'),close_);
+  const body=el('div','th-sheet-body');sheet.append(head,body);sheet.hidden=false;
+  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply});
+ }
+ props.addEventListener('click',openSheet);
  agenda.addEventListener('click',()=>onAgenda?.());
  done.addEventListener('click',()=>{close();onEnd?.()});
  root.addEventListener?.('resize',()=>{if(!wrap.hidden){draw();place()}});
- function open(){wrap.hidden=false;render();draw();place();done.focus?.();void loadSkills()}
+ function open(){wrap.hidden=false;sheet.hidden=true;render();draw();place();done.focus?.();void loadSkills();void loadProposals()}
  function close(){wrap.hidden=true}
  return Object.freeze({open,close,render,isOpen:()=>!wrap.hidden});
 }

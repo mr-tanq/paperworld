@@ -1214,6 +1214,10 @@ function openMeetingRoom(){
   onAgenda:()=>window.PaperworldWorkspace?.open?.('work'),
   // The week's skills (read-only Passport API, owner session, no AI).
   skills:()=>window.PaperworldSkillWeek?.load?.(window.PaperworldCloudUI)||'',
+  // V2: private skill proposal cards (owner-only RPCs; off by default in the database).
+  proposals:{load:()=>window.PaperworldCloudUI?.skillProposals?.('studio-director')||{enabled:false,proposals:[]},
+   decide:a=>window.PaperworldCloudUI.skillProposalDecide(a),publicText:a=>window.PaperworldCloudUI.skillProposalPublicText(a),
+   apply:a=>window.PaperworldCloudUI.skillProposalApply(a)},
   onEnd:leaveTownHall});
  meetingRoom.open();
 }

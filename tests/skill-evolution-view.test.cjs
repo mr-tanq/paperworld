@@ -193,7 +193,7 @@ test('wiring: route, client verification and workspace mount; nothing creates a 
 // ---------- review fixes (#355) ----------
 test('cache bust: the changed scripts and styles have new versions in index.html',()=>{
  const html=fs.readFileSync('index.html','utf8');
- for(const re of [/js\/cloud\.js\?v=[^"]*-evo"/,/js\/cloud-ui\.js\?v=[^"]*-evo"/,/js\/workspace\.js\?v=[^"]*-evo"/,/js\/skill-passport\.js\?v=2-evo"/,/workspace\.css\?v=[^"]*-evo"/])
+ for(const re of [/js\/cloud\.js\?v=[^"]*-evo(-[a-z]+)*"/,/js\/cloud-ui\.js\?v=[^"]*-evo(-[a-z]+)*"/,/js\/workspace\.js\?v=[^"]*-evo"/,/js\/skill-passport\.js\?v=2-evo"/,/workspace\.css\?v=[^"]*-evo"/])
   assert.match(html,re);
  assert.doesNotMatch(html,/js\/skill-passport\.js\?v=1"/);
 });

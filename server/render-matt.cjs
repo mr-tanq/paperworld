@@ -32,6 +32,7 @@ const {makeJamesShopBuilder}=require('./james-shop-builder.cjs');
 const {makeNativeSkillsSpike}=require('./skills/native-spike.cjs');
 const {makeSkillPassport}=require('./skills/skill-passport.cjs');
 const {makeSkillEvolution}=require('./skills/skill-evolution-view.cjs');
+const {makeProposalSubmit}=require('./skills/proposals/proposal-submit.cjs');
 function response(res,status,body){
  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
   'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
@@ -58,13 +59,14 @@ function createRenderMattServer({oauth=createGithubOAuth({
  proposalApiFactory=({oauth,memory,store})=>createListeningProposalApi({oauth,memory,store}),
  nativeSpikeFactory=({oauth})=>makeNativeSkillsSpike({oauth,clientFactory:createCopilotClient}),
  passportFactory=()=>makeSkillPassport(),
- evolutionFactory=()=>makeSkillEvolution()}={}){
+ evolutionFactory=()=>makeSkillEvolution(),
+ proposalSubmitFactory=()=>makeProposalSubmit()}={}){
  let live,directorChat,delegation,worker,pokemonWorker,history,proposalApi,crowSunoPreview,sunoStatus,sunoOAuth;
  let teamLedger,learningProposalApi;
  let sourceFactWorker;
  let proposalMemory,approvalStore;
  let pokemonProposalStore,pokemonProposalApi;
- let autonomousMissionApi,routineOwnerApi,systemHealth,nativeSpike,passport,evolution;
+ let autonomousMissionApi,routineOwnerApi,systemHealth,nativeSpike,passport,evolution,proposalSubmit;
  let chatCredential;
  const getChatCredential=()=>{
   if(!chatCredential)chatCredential=typeof oauth?.getLinkedToken==='function'?
@@ -84,6 +86,7 @@ function createRenderMattServer({oauth=createGithubOAuth({
  function getRoutineOwnerApi(){if(!routineOwnerApi)routineOwnerApi=routineOwnerApiFactory();return routineOwnerApi}
  function getPassport(){if(!passport)passport=passportFactory();return passport}
  function getEvolution(){if(!evolution)evolution=evolutionFactory();return evolution}
+ function getProposalSubmit(){if(!proposalSubmit)proposalSubmit=proposalSubmitFactory();return proposalSubmit}
  function getNativeSpike(){if(!nativeSpike)nativeSpike=nativeSpikeFactory({oauth:getChatCredential()});return nativeSpike}
  function getSystemHealth(){if(!systemHealth)systemHealth=systemHealthFactory();return systemHealth}
  function getAutonomousMissionApi(){
@@ -338,6 +341,28 @@ function createRenderMattServer({oauth=createGithubOAuth({
    }catch(_){
     try{console.warn('[skill-evolution] route',stage)}catch(__){}
     return reply(503,{error:'evolution_unavailable',stage});
+   }
+  }
+  // Skills Engine V2 PR 6: submit a Developer-authored proposal. DISABLED by default (404 unless
+  // PAPERWORLD_SKILL_PROPOSALS=on, and the database flag must be on too); server-verified; no AI, no PR, no merge.
+  if(req.url==='/skills/proposals/submit'||req.url==='/skills/proposals/revise-public-text'){
+   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
+     'Access-Control-Allow-Origin':APP_ORIGIN,'Cache-Control':'no-store',
+     'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body))};
+   if(req.method==='OPTIONS'&&req.headers.origin===APP_ORIGIN){
+    res.writeHead(204,{'Access-Control-Allow-Origin':APP_ORIGIN,'Access-Control-Allow-Methods':'POST, OPTIONS',
+     'Access-Control-Allow-Headers':'authorization,content-type','Vary':'Origin','Access-Control-Max-Age':'600'});res.end();return;
+   }
+   if(req.method!=='POST')return reply(405,{error:'method_not_allowed'});
+   let body='',stage='read_body';
+   try{
+    for await(const chunk of req){body+=chunk;if(body.length>48*1024)return reply(413,{error:'invalid_body'})}
+    stage='init';const api=getProposalSubmit();
+    stage='handle';const result=req.url==='/skills/proposals/submit'?await api.handle({headers:req.headers,body}):await api.handleRevise({headers:req.headers,body});
+    return reply(result.status,result.body);
+   }catch(_){
+    try{console.warn('[skill-proposal-submit] route',stage)}catch(__){}
+    return reply(503,{error:'submit_unavailable',stage});
    }
   }
   // Skills Engine step 5: native SDK skills spike. OFF by default (404 unless
