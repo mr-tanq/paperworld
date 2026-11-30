@@ -199,6 +199,8 @@ test('no other Director prompt path uses the Crow layers',()=>{
   'server/initiative-proposals.cjs','server/matt-delegation.cjs','server/skills/evals/version-eval.cjs',
   // V2 PR 5: offline proposal engine (closed by default); reads the skill's segments to show the diff, never composes or sends.
   'server/skills/proposals/proposal-engine.cjs',
+  // V2 PR 6: the submit route uses only SKILLS_ROOT (to copy the skills for the candidate); it composes nothing.
+  'server/skills/proposals/proposal-submit.cjs',
   // V2 PR 4: reads only the manifest (active version + content sha) for the Passport; the text is never used or sent.
   'server/skills/skill-evolution-view.cjs']);
  const src=f=>fs.readFileSync(f,'utf8');

@@ -54,3 +54,27 @@
 /* Skills Engine V1.1: the week's skills line, under the room in both layouts. */
 .th-skills{margin:0;padding:8px 14px;font-size:.82rem;line-height:1.4;color:#f3e3c4;background:#160f09;border-top:1px solid rgba(255,255,255,.08)}
 .th-skills[hidden]{display:none}
+/* V2: private skill proposal cards */
+.th-proposals[hidden]{display:none}
+.th-sheet{position:absolute;inset:0;z-index:30;display:flex;flex-direction:column;background:#120c07;color:#f3e3c4}
+.th-sheet[hidden]{display:none}
+.th-sheet-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid rgba(255,255,255,.1)}
+.th-sheet-head strong{flex:1}
+.th-sheet-body{flex:1;overflow:auto;padding:12px 14px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:12px}
+.pw-sp-card{display:flex;flex-direction:column;gap:8px;padding:14px;border-radius:16px;background:#1c140c;border:1px solid rgba(255,255,255,.12)}
+.pw-sp-title{font-size:1rem}.pw-sp-status,.pw-sp-meta{margin:0;font-size:.8rem;color:#c9b493}
+.th-sheet .pw-sp-sec{margin:0;padding:0;background:none;border:0;border-radius:0;box-shadow:none;color:#f3e3c4}
+.th-sheet .pw-sp-sec li,.th-sheet .pw-sp-sec p{color:#f3e3c4}
+.pw-sp-sec h4{margin:4px 0;font-size:.85rem;color:#f0c77e}.pw-sp-sec p{margin:2px 0;font-size:.85rem;line-height:1.4}
+.pw-sp-diff,.pw-sp-public,.pw-sp-private{margin:0;padding:8px;border-radius:10px;background:#0c0804;font-size:.75rem;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;max-height:40vh;overflow:auto}
+.pw-sp-add{color:#9be39b}.pw-sp-del{color:#f19a8f}.pw-sp-head{color:#c9b493}
+.pw-sp-risks{margin:0;padding-left:18px;font-size:.8rem;line-height:1.4}
+.pw-sp-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pw-sp-actions>p{flex-basis:100%}
+.pw-sp-row{display:flex;gap:8px;flex-wrap:wrap}
+.pw-sp-btn{min-height:44px;padding:8px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.2);background:transparent;color:inherit;font:inherit;font-size:.85rem}
+.pw-sp-primary{background:#f0c77e;color:#1b120b;border-color:#f0c77e}
+.pw-sp-armed{outline:2px solid #f19a8f}
+.pw-sp-btn:disabled{opacity:.5}
+.pw-sp-select{min-height:44px;border-radius:12px;background:#0c0804;color:inherit;border:1px solid rgba(255,255,255,.2);padding:0 8px}
+.pw-sp-msg{margin:0;padding:8px 10px;border-radius:10px;background:rgba(240,199,126,.12);font-size:.82rem}

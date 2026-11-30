@@ -556,6 +556,38 @@
    if(data.directorId!==directorId||data.rules?.noScores!==true||data.rules?.noProposals!==true||data.rules?.ownerOnly!==true)throw Error('Unverified evolution view');
    return data;
   }
+  // Skills Engine V2 PR 6: skill proposals for the Town Hall (owner-only, RLS).
+  // Disabled by default: when the database flag is off nothing else is read.
+  const SKILL_PROPOSAL_FIELDS='id,skill_name,week,status,revision,from_version,from_content_sha256,to_version,to_content_sha256,evidence,'+
+   'owner_category,cooldown_until,created_at,paperworld_skill_proposal_details_v1(diff,private_document,public_draft,public_draft_sha256,'+
+   'evaluation,expected,risks,rollback,ab_requested_at,public_text_status,evaluation_complete,apply_status)';
+  async function skillProposals(directorId){
+   if(directorId!=='studio-director')return {enabled:false,proposals:[]};
+   const s=await withAuth('/rest/v1/paperworld_skill_evolution_settings_v1?select=proposals_enabled&limit=1');
+   if(!Array.isArray(s)||s[0]?.proposals_enabled!==true)return {enabled:false,proposals:[]};
+   const rows=await withAuth('/rest/v1/paperworld_skill_proposals_v1?select='+SKILL_PROPOSAL_FIELDS+'&director_id=eq.'+encodeURIComponent(directorId)+
+    '&order=created_at.desc&limit=20');
+   return {enabled:true,proposals:Array.isArray(rows)?rows.filter(r=>SKILL_UUID.test(r?.id||'')):[]};
+  }
+  const rev=v=>{if(!Number.isSafeInteger(v)||v<0)throw Error('Bad revision');return v};
+  // Owner decisions: database RPCs only (ownership, integrity, revision and the append-only history are checked there).
+  async function skillProposalDecide({id,decision,revision,category=null}={}){
+   if(!SKILL_UUID.test(id||'')||!['approve','reject','reclassify','request_ab'].includes(decision))throw Error('Bad decision');
+   const r=await withAuth('/rest/v1/rpc/paperworld_skill_proposal_decide_v2',{method:'POST',
+    data:{p_id:id,p_decision:decision,p_expected_revision:rev(revision),p_category:decision==='reclassify'?category:null}});
+   return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};
+  }
+  async function skillProposalPublicText({id,decision,sha256,revision}={}){
+   if(!SKILL_UUID.test(id||'')||!['approve','changes'].includes(decision)||!/^[0-9a-f]{64}$/.test(sha256||''))throw Error('Bad review');
+   const r=await withAuth('/rest/v1/rpc/paperworld_skill_public_text_decide_v1',{method:'POST',
+    data:{p_id:id,p_decision:decision,p_text_sha256:sha256,p_expected_revision:rev(revision)}});
+   return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};
+  }
+  async function skillProposalApply({id,revision}={}){
+   if(!SKILL_UUID.test(id||''))throw Error('Bad proposal');
+   const r=await withAuth('/rest/v1/rpc/paperworld_skill_apply_approve_v1',{method:'POST',data:{p_id:id,p_expected_revision:rev(revision)}});
+   return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};
+  }
   // Skills Engine V1.1: which of these messages have a linked, finished run
   // (RLS: only the owner's own). Ids + latest choice only, never notes.
   const SKILL_UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -1129,7 +1161,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillRunsForMessages,skillRunFeedback,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillRunsForMessages,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

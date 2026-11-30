@@ -1286,3 +1286,55 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
      - `releaseReadiness()` is always blocked offline (pending steps, incomplete evaluation, not server-verified, human review, owner approval).
   6. **A possible cause, not causality:** `causality:'possible_cause_not_proven'` on the weakness, the evidence and the row. The documents say «Πιθανή αδυναμία» and «Πιθανή αιτία (υπόθεση, όχι αποδεδειγμένη)», and that the ratings show a correlation, not the cause.
   - **Tests:** `tests/skill-proposal-engine.test.cjs` now has 18 tests: activation conditions, integrity, privacy of the diff and the public text, separate documents, the share-based expectation, pending evaluation and release, and causality wording. `npm test` passes 1169/1169.
+
+## 2026-12-03 — Skills Engine V2 PR 6: Town Hall decisions (DISABLED by default)
+- **Off in production** until Phase 0 is complete and the owner approves activation. There are two switches, and both must be on:
+  - `PAPERWORLD_SKILL_PROPOSALS=on` on Render; without it the submit route answers 404;
+  - `paperworld_skill_evolution_settings_v1.proposals_enabled`, which is **false** by default and can be changed only by the service role. While it is off, every v6 RPC answers `disabled` and the app shows no proposals button.
+- **`sql/paperworld_skill_ledger_v6.sql`** (additive, safe to re-run; install after v5):
+  - **Settings table:** one row, `proposals_enabled` false.
+  - **History events:** `reclassified`, `ab_requested`, `public_text_approved`, `public_text_changes_requested` and `apply_approved` are added to the evolution history's event check.
+  - **`proposals.revision`** for optimistic concurrency.
+  - **`paperworld_skill_proposal_details_v1`**, owner-only through RLS. It holds the diff, the private document, the **public draft and its sha256**, the evaluation, expectation, risks and rollback, plus `ab_requested_at`, `public_text_status`, `evaluation_complete` (service role only) and `apply_status`.
+    - `verification` must be `server_verified`.
+    - Triggers make the content **immutable**, both in the details and in the proposal (versions, hashes, evidence, `analysis_ids`, week).
+  - **`paperworld_skill_proposal_submit_v1`** (service role only) is **one transaction**:
+    - it stores the server's recomputed analysis snapshot (a REAL analysis id), the proposal (`presented`, with `analysis_ids` linked), its details and the `proposed` event;
+    - it checks the owner exists, the analysis is a candidate, the proposal matches the snapshot (director, skill, version, hash; new hash differs), the 4-week cooldown, no open proposal, and one per week (unique key);
+    - a failure leaves nothing behind.
+  - **`paperworld_skill_proposal_verified()`**: a proposal is decidable only if its details exist and every analysis id is a candidate snapshot of the same owner, Director, skill, version and hash.
+  - **`paperworld_skill_proposal_decide_v2(id, decision, expected_revision, category)`** (owner):
+    - `approve` approves **the proposal only**, not its application;
+    - `reject` sets a 28-day cooldown;
+    - `reclassify` to preference / missing knowledge / one-off / unknown withdraws it;
+    - `request_ab` is only recorded; a paid A/B needs its own cost approval.
+    - Every call takes `FOR UPDATE` and checks the revision (a stale screen gets `stale`) and the status (`already_decided`). Each decision is appended to the history.
+  - **`paperworld_skill_public_text_decide_v1`**: separate human approval of the **exact public text**, by its sha256 (a different text gets `text_changed`). It works only after the proposal is approved, once.
+  - **`paperworld_skill_apply_approve_v1`**: needs the approved proposal, the approved public text and **`evaluation_complete`** (otherwise `evaluation_incomplete`). It only records `apply_approved`, with next step `a_person_opens_a_draft_pr`. **Nothing merges, deploys or opens a PR.**
+  - The unchecked v4 `paperworld_skill_proposal_decide` is no longer executable by owners.
+- **`server/skills/proposals/proposal-submit.cjs`**, route `POST /skills/proposals/submit`, body `{directorId, skill, model, surface, candidateSkillMd, weakness, expected, risks}`. **No analysis is accepted from the request.**
+  - It **recomputes the evidence server-side** from the owner-scoped Ledger: the Skill Evolution view, with the owner token, RLS and full pagination; data must be complete.
+  - It reads the owner's proposals, and builds with the Proposal Engine (`serverRecomputed`) on a temporary copy of the skills, which is deleted afterwards.
+  - It stores through one service-role RPC, with `p_owner` set to the authenticated user.
+  - It answers with a state and an id only.
+- **Client:**
+  - `cloud.js` reads the flag first and returns nothing when it is off. When on, it reads the proposals with their embedded details (RLS) and calls the three owner RPCs with the revision.
+  - **`js/skill-proposals.js`** shows the private card: evidence («Πιθανή αιτία, όχι αποδεδειγμένη»), diff, evaluation (done / pending), expected improvement, risks and rollback.
+  - **Three separate steps:** 1) the proposal (Εγκρίνω / Όχι / Άλλαξε κατηγορία / Θέλω σύγκριση A/B); 2) the exact public text, before any PR; 3) the application, with no button while the evaluation is incomplete. Every decision takes **two taps**. A stale screen is reloaded with a message.
+  - **Town Hall:** a «Προτάσεις skills (N)» button appears only when there are proposals, and opens a private sheet.
+  - Cache bust: `town-hall.css`, `town-hall-interior.js`, `app.js`, `cloud.js`, `cloud-ui.js`, and the new `skill-proposals.js?v=1`.
+- **Tests:**
+  - The PostgreSQL test runs v6 twice. It covers:
+    - off by default (submit and decide answer `disabled`); owners cannot submit, enable, call the old RPC, set `evaluation_complete` or write history;
+    - an atomic submit with a real analysis id, mismatch, open, cooldown, unverified and immutable content;
+    - another owner sees and decides nothing;
+    - stale, already decided and already requested;
+    - approve ≠ apply; the public text bound to its sha;
+    - apply blocked until the evaluation is complete;
+    - the history order `proposed,ab_requested,approved,public_text_approved,apply_approved`, with no `pr_number`;
+    - reclassify and reject;
+    - switched off again → `disabled`.
+  - `tests/skill-proposal-decisions.test.cjs` (7): both switches, request checks (a client analysis is refused), server recompute with the owner token, one service-role write, temp cleanup, the answers from the database, refused candidates never stored, the card stages, and the wiring (no GitHub, merge, deploy or model).
+  - **Real mobile browser test** `tests/browser/skills-v2-townhall.browser.cjs` (Pixel 7, offline; new CI step): no button while off; the card; A/B request; a stale refusal; the three steps; apply impossible until the evaluation is complete; reclassify; no overflow; no network.
+  - `npm test` passes 1176/1176, and the golden prompts are unchanged.
+- **After merge (ChatGPT):** install SQL v6 (the flag stays **false**) and deploy Render **without** `PAPERWORLD_SKILL_PROPOSALS`. Turning anything on needs Phase 0 plus explicit owner approval.

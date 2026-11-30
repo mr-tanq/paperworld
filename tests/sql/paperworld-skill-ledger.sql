@@ -433,4 +433,149 @@ DO $$ BEGIN
  ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000004','a')->>'state'='not_open','closed evaluation takes no choice';
 END $$;
 RESET ROLE;
+-- ---------- migration v6: Town Hall decisions (disabled by default) ----------
+\ir ../../sql/paperworld_skill_ledger_v6.sql
+\ir ../../sql/paperworld_skill_ledger_v6.sql
+INSERT INTO auth.users VALUES ('33333333-3333-4333-8333-333333333333') ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION pg_temp.an(p_out text,p_sha text DEFAULT repeat('a',64)) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('director_id','studio-director','skill_name','songwriting','skill_version','1.1','content_sha256',p_sha,'model','model-a',
+  'surface','chat','runs',24,'independent_requests',22,'rated',16,'distinct_weeks',2,'distinct_briefs',6,'reason_counts','{"weak_lyrics":{"needsWork":6,"attributed":6,"shared":0,"unexplained":0}}'::jsonb,
+  'thresholds','{"minRated":10}'::jsonb,'outcome',p_out,'analyzer_version','v2.2') $$;
+CREATE OR REPLACE FUNCTION pg_temp.pr(p_week text,p_from text DEFAULT repeat('a',64)) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('director_id','studio-director','skill_name','songwriting','week',p_week,'from_version','1.1','from_content_sha256',p_from,
+  'to_version','1.2','to_content_sha256',repeat('f',64),'diff_sha256',repeat('9',64),'evidence','{"reason":"weak_lyrics","attributed":6,"rated":16}'::jsonb) $$;
+CREATE OR REPLACE FUNCTION pg_temp.det() RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('engine_version','v2','diff','--- a\n+++ b\n+Synthetic line','private_document','Synthetic private card','public_draft','Synthetic public draft',
+  'public_draft_sha256',repeat('7',64),'evaluation','{"complete":false}'::jsonb,'expected','{"kind":"hypothesis"}'::jsonb,'risks','[]'::jsonb,'rollback','{"toVersion":"1.1"}'::jsonb) $$;
+DO $$ BEGIN
+ ASSERT (SELECT proposals_enabled FROM public.paperworld_skill_evolution_settings_v1)=false,'disabled by default';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evolution_settings_v1)=1;
+END $$;
+SET ROLE service_role;
+DO $$ DECLARE r jsonb; BEGIN
+ r:=public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-11-30'),pg_temp.det());
+ ASSERT r->>'state'='disabled','submit refused while disabled';
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_proposals_v1 WHERE owner_id='33333333-3333-4333-8333-333333333333');
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','33333333-3333-4333-8333-333333333333',false);
+DO $$ BEGIN
+ BEGIN PERFORM public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-11-30'),pg_temp.det());
+  RAISE EXCEPTION 'owner could submit'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=true; RAISE EXCEPTION 'owner enabled proposals';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000003','approve'); RAISE EXCEPTION 'unchecked v4 decide still callable';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ ASSERT public.paperworld_skill_proposal_decide_v2('d0000000-0000-4000-8000-000000000003','approve',0)->>'state'='disabled';
+END $$;
+RESET ROLE;
+-- The owner approves activation (here: synthetic); only the service role can flip it.
+SET ROLE service_role;
+UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=true;
+DO $$ DECLARE r jsonb; BEGIN
+ ASSERT public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('insufficient_evidence'),pg_temp.pr('2026-11-30'),pg_temp.det())->>'state'='not_a_candidate';
+ ASSERT public.paperworld_skill_proposal_submit_v1('99999999-9999-4999-8999-999999999999',pg_temp.an('candidate'),pg_temp.pr('2026-11-30'),pg_temp.det())->>'state'='bad_owner';
+ BEGIN PERFORM public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-11-30',repeat('c',64)),pg_temp.det());
+  RAISE EXCEPTION 'mismatched proposal accepted'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_proposal_integrity',SQLERRM; END;
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_analysis_v1 WHERE owner_id='33333333-3333-4333-8333-333333333333'),'the failed submit left nothing (atomic)';
+ r:=public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-11-30'),pg_temp.det());
+ ASSERT r->>'state'='presented',r::text;
+ PERFORM set_config('pw.pid',r->>'id',false);
+ ASSERT (SELECT analysis_ids=array[(r->>'analysis_id')::uuid] AND status='presented' AND revision=0 FROM public.paperworld_skill_proposals_v1 WHERE id=(r->>'id')::uuid),'real analysis id linked';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=(r->>'id')::uuid AND event='proposed')=1;
+ ASSERT public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-11-30'),pg_temp.det())->>'state'='open_proposal';
+ -- What was proposed is immutable.
+ BEGIN UPDATE public.paperworld_skill_proposal_details_v1 SET diff='changed' WHERE proposal_id=(r->>'id')::uuid; RAISE EXCEPTION 'diff edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_proposal_content_immutable'; END;
+ BEGIN UPDATE public.paperworld_skill_proposals_v1 SET evidence='{}' WHERE id=(r->>'id')::uuid; RAISE EXCEPTION 'evidence edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_proposal_content_immutable'; END;
+ -- A proposal without server verification (no details) can never be decided.
+ INSERT INTO public.paperworld_skill_proposals_v1(id,owner_id,director_id,skill_name,week,from_version,from_content_sha256,to_version,to_content_sha256,category,attribution,evidence,status)
+ VALUES ('d0000000-0000-4000-8000-0000000000aa','33333333-3333-4333-8333-333333333333','studio-director','suno-prompting','2026-11-30','1.0',repeat('b',64),'1.1',repeat('e',64),'skill_weakness','attributed','{}','presented');
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ DECLARE v_id uuid:=current_setting('pw.pid')::uuid; BEGIN
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'approve',0)->>'state'='not_found','another owner cannot decide';
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_proposal_details_v1 WHERE proposal_id=v_id),'another owner cannot read the private card';
+END $$;
+SELECT set_config('request.jwt.claim.sub','33333333-3333-4333-8333-333333333333',false);
+DO $$ DECLARE v_id uuid:=current_setting('pw.pid')::uuid;r jsonb; BEGIN
+ ASSERT (SELECT private_document FROM public.paperworld_skill_proposal_details_v1 WHERE proposal_id=v_id)='Synthetic private card','owner reads the private card';
+ ASSERT public.paperworld_skill_proposal_decide_v2('d0000000-0000-4000-8000-0000000000aa','approve',0)->>'state'='unverified';
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'merge',0)->>'state'='bad_decision';
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'approve',7)->>'state'='stale','old revision refused';
+ ASSERT public.paperworld_skill_public_text_decide_v1(v_id,'approve',repeat('7',64),0)->>'state'='proposal_not_approved','public text only after the proposal is approved';
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'request_ab',0)->>'state'='ab_requested';
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'request_ab',1)->>'state'='already_requested';
+ -- Two decisions prepared on the same screen: the second one is stale (never decided twice).
+ r:=public.paperworld_skill_proposal_decide_v2(v_id,'approve',1);ASSERT r->>'state'='approved' AND (r->>'revision')::int=2,r::text;
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'reject',1)->>'state'='stale';
+ ASSERT public.paperworld_skill_proposal_decide_v2(v_id,'reject',2)->>'state'='already_decided';
+ ASSERT (SELECT apply_status FROM public.paperworld_skill_proposal_details_v1 WHERE proposal_id=v_id)='not_approved','approving the proposal does not approve applying it';
+ ASSERT public.paperworld_skill_apply_approve_v1(v_id,2)->>'state'='public_text_not_approved';
+ ASSERT public.paperworld_skill_public_text_decide_v1(v_id,'approve',repeat('8',64),2)->>'state'='text_changed','only the exact text seen';
+ ASSERT public.paperworld_skill_public_text_decide_v1(v_id,'approve',repeat('7',64),2)->>'state'='public_text_approved';
+ ASSERT public.paperworld_skill_public_text_decide_v1(v_id,'changes',repeat('7',64),3)->>'state'='already_decided';
+ ASSERT public.paperworld_skill_apply_approve_v1(v_id,3)->>'state'='evaluation_incomplete','no apply without a complete evaluation';
+ BEGIN UPDATE public.paperworld_skill_proposal_details_v1 SET evaluation_complete=true WHERE proposal_id=v_id; RAISE EXCEPTION 'owner marked evaluation complete';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event) VALUES ('33333333-3333-4333-8333-333333333333','studio-director','songwriting','apply_approved');
+  RAISE EXCEPTION 'owner wrote history'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+UPDATE public.paperworld_skill_proposal_details_v1 SET evaluation_complete=true WHERE proposal_id=current_setting('pw.pid')::uuid;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ DECLARE v_id uuid:=current_setting('pw.pid')::uuid;r jsonb; BEGIN
+ r:=public.paperworld_skill_apply_approve_v1(v_id,3);
+ ASSERT r->>'state'='apply_approved' AND r->>'next'='a_person_opens_a_draft_pr',r::text;
+ ASSERT public.paperworld_skill_apply_approve_v1(v_id,4)->>'state'='already_decided';
+ ASSERT (SELECT string_agg(event,',' ORDER BY seq) FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=v_id)='proposed,ab_requested,approved,public_text_approved,apply_approved',
+  'every decision in the append-only history';
+ ASSERT (SELECT pr_number IS NULL FROM public.paperworld_skill_proposals_v1 WHERE id=v_id),'no pull request is created';
+END $$;
+RESET ROLE;
+-- Reclassify and reject on later weeks; a rejection cools the skill down for 4 weeks.
+SET ROLE service_role;
+-- Clean the unverified synthetic draft (another skill) before the next weeks.
+DELETE FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-0000000000aa';
+DO $$ DECLARE r jsonb; BEGIN
+ r:=public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-12-07'),pg_temp.det());
+ ASSERT r->>'state'='presented',r::text;PERFORM set_config('pw.p2',r->>'id',false);
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p2')::uuid,'reclassify',0,'skill_weakness')->>'state'='bad_category';
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p2')::uuid,'reclassify',0,'owner_preference')->>'state'='reclassified';
+ ASSERT (SELECT status||'|'||owner_category FROM public.paperworld_skill_proposals_v1 WHERE id=current_setting('pw.p2')::uuid)='withdrawn|owner_preference';
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ DECLARE r jsonb; BEGIN
+ r:=public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-12-14'),pg_temp.det());
+ ASSERT r->>'state'='presented',r::text;PERFORM set_config('pw.p3',r->>'id',false);
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p3')::uuid,'reject',0)->>'state'='rejected';
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_proposal_submit_v1('33333333-3333-4333-8333-333333333333',pg_temp.an('candidate'),pg_temp.pr('2026-12-21'),pg_temp.det())->>'state'='cooldown_after_rejection';
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p3')::uuid,'approve',1)->>'state'='disabled','switched off again: nothing decides';
+ ASSERT public.paperworld_skill_apply_approve_v1(current_setting('pw.pid')::uuid,4)->>'state'='disabled';
+END $$;
+RESET ROLE;
 SELECT 'skill ledger sql ok';

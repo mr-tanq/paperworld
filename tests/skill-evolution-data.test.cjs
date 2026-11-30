@@ -67,9 +67,19 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
   if(e.isDirectory()){walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|skill_evolution_v1|skill_proposal_decide|skill_ab_choose/.test(fs.readFileSync(p,'utf8')))hits.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- // V2 PR 4: the Skill Evolution view READS the history (owner token, GET only). Nothing writes.
- assert.deepEqual(hits,[path.join('server','skills','skill-evolution-view.cjs')],'V2 stays in collection mode until the owner approves activation');
- const view=fs.readFileSync(hits[0],'utf8');
+ // V2 PR 4: the Skill Evolution view READS the history (owner token, GET only).
+ // V2 PR 6: the only writers are (a) the proposal submit route (server, behind TWO switches, one service-role RPC)
+ // and (b) the owner's decision RPCs in the app (refused by the database while the flag is off). Nothing else.
+ assert.deepEqual(hits.sort(),[path.join('js','cloud.js'),path.join('server','skills','proposals','proposal-submit.cjs'),
+  path.join('server','skills','skill-evolution-view.cjs')],'V2 stays off until the owner approves activation');
+ const submit=fs.readFileSync(path.join('server','skills','proposals','proposal-submit.cjs'),'utf8');
+ assert.match(submit,/if\(!isEnabled\(env\)\)return \{status:404/);assert.match(submit,/proposals_enabled!==true\)return deny\(403/);
+ assert.equal([...submit.matchAll(/\/rest\/v1\/rpc\//g)].length,1,'one service-role RPC, nothing else written');
+ const app=fs.readFileSync(path.join('js','cloud.js'),'utf8');
+ assert.deepEqual([...new Set([...app.matchAll(/rpc\/(paperworld_skill_[a-z0-9_]+)/g)].map(m=>m[1]))].sort(),
+  ['paperworld_skill_apply_approve_v1','paperworld_skill_proposal_decide_v2','paperworld_skill_public_text_decide_v1','paperworld_skill_run_feedback'],
+  'the app only calls the owner RPCs (the unchecked v4 decide is never called)');
+ const view=fs.readFileSync(path.join('server','skills','skill-evolution-view.cjs'),'utf8');
  assert.doesNotMatch(view,/method:'(POST|PATCH|PUT|DELETE)'|\/rpc\/|skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|service_role|SERVICE_ROLE/);
  assert.equal([...view.matchAll(/method:'GET'/g)].length,1,'one GET reader');
 });
