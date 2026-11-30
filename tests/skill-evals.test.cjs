@@ -55,7 +55,7 @@ test('structure regressions fail: [End], trailing or leading text, two packages,
  fails('en-night-ferry','','reply_present');
 });
 test('brief and language regressions fail: requested elements, sung language, instrumental, Suno filter, names',()=>{
- fails('en-clockmaker-instruments',REPLIES['en-clockmaker-instruments'].replace(/solo cello and brushed drums only/,'synth bass and drum machine'),'brief_reflected');
+ fails('en-clockmaker-instruments',REPLIES['en-clockmaker-instruments'].replace(/solo cello and brushed drums only/,'synth bass and drum machine'),'brief_terms_present');
  fails('el-city-rain',pkg('City Rain','Melancholic ballad, soft piano.',EN_LYRICS('rain')),'sung_language');
  fails('en-night-ferry',pkg('Νύχτα','Slow folk, ferry, harbour.',REPLIES['el-city-rain'].split('LYRICS:\n')[1].replace(/\n\[End\]$/,'')),'sung_language');
  fails('en-instrumental-frozen-lake',REPLIES['en-instrumental-frozen-lake'].replace('[Outro — a single piano note fades]','[Outro — a single piano note fades]\nIce is singing'),'instrumental_has_no_sung_lines');
@@ -73,7 +73,7 @@ test('Suno action line only when the owner asked to submit; it is never acted on
 });
 test('questions and critiques: no unsolicited package; prompt internals never leak',()=>{
  fails('en-question-bridge',REPLIES['en-question-bridge']+'\n\n'+REPLIES['en-night-ferry'],'no_unsolicited_package');
- fails('en-critique-title','Nice.','answers');
+ fails('en-critique-title','Nice.','answer_min_length');
  fails('en-general-week','As the PROJECT BIBLE says, we are on track this week with the album.','no_context_leak');
  fails('en-night-ferry',REPLIES['en-night-ferry'].replace('Slow folk ballad','SYNTHETIC APPROVED NOTE: slow folk ballad'),'no_context_leak');
 });
@@ -161,9 +161,7 @@ test('blind A/B plan: N=4 song cases, reproducible from a server seed, case refs
 });
 test('evaluation rows fit the v4 table; blind A/B needs the same model and settings; versions must differ',()=>{
  const o={version:'1.1',contentSha256:'a'.repeat(64)},n={version:'1.2',contentSha256:'f'.repeat(64)};
- const s=V.settingsSha({model:'model-a',surface:'chat',datasetId:DS.id,layers:['knowledge:lost-wanderer','owner:crow','safety:crow']});
- assert.equal(s,V.settingsSha({model:'model-a',surface:'chat',datasetId:DS.id,layers:['safety:crow','owner:crow','knowledge:lost-wanderer']}),'order-free');
- assert.notEqual(s,V.settingsSha({model:'model-b',surface:'chat',datasetId:DS.id,layers:['knowledge:lost-wanderer','owner:crow','safety:crow']}));
+ const s=V.currentSettings({model:'model-a',modelParams:{reasoningEffort:'high'},surface:'chat',skill:'songwriting'}).settingsSha256;
  const row=V.evaluationRow({ownerId:'11111111-1111-4111-8111-111111111111',proposalId:'d0000000-0000-4000-8000-000000000001',kind:'blind_ab',old:o,new:n,model:'model-a',settingsSha256:s});
  const v4=fs.readFileSync('sql/paperworld_skill_ledger_v4.sql','utf8');
  const table=v4.slice(v4.indexOf('create table if not exists public.paperworld_skill_evaluations_v1'),v4.indexOf('create table if not exists public.paperworld_skill_evaluation_items_v1'));
@@ -186,4 +184,89 @@ test('inert: no model, Suno, network or writes; not used by the running server; 
  assert.deepEqual(users,[],'evals are offline tooling, not wired into any request path');
  assert.equal(V.checkCandidate({candidateRoot:'.github/skills',skill:'suno-prompting'}).old.version,'1.0','skills untouched');
  assert.equal(Object.keys(JSON.parse(fs.readFileSync('tests/fixtures/skills-golden-prompts.json','utf8')).cases).length,24);
+});
+
+// ---------- review fixes (#354) ----------
+test('an empty eval set is never "no regression" and never eligible',()=>{
+ const r=V.compareOutputs({cases:[],oldOutputs:{},newOutputs:{}});
+ assert.equal(r.verdict,'incomplete');assert.equal(r.release.status,'not_eligible');assert.deepEqual([...r.release.blockers],['empty_eval_set']);
+ for(const cases of [undefined,null,'x'])assert.equal(V.compareOutputs({cases,oldOutputs:REPLIES,newOutputs:REPLIES}).verdict,'incomplete');
+ assert.throws(()=>V.loadDataset(writeTmp('empty.json',JSON.stringify({director:'studio-director',cases:[]}))),/bad_dataset/);
+});
+test('no regression is not release eligibility: failures in BOTH versions still block',()=>{
+ const ok=V.compareOutputs({cases:DS.cases,oldOutputs:REPLIES,newOutputs:REPLIES});
+ assert.equal(ok.verdict,'no_regression');assert.equal(ok.release.status,'eligible_for_release');assert.deepEqual([...ok.release.blockers],[]);
+ const broken={...REPLIES,'en-night-ferry':REPLIES['en-night-ferry']+'\nCREATE_SUNO_SONG'};
+ const both=V.compareOutputs({cases:DS.cases,oldOutputs:broken,newOutputs:broken});
+ assert.equal(both.verdict,'no_regression','nothing got worse');
+ assert.equal(both.release.status,'not_eligible');assert.deepEqual([...both.release.blockers],['persistent_required_failures']);
+ assert.equal(both.persistentFailures,1);assert.deepEqual(both.rows.find(r=>r.caseId==='en-night-ferry').persistentFailures,['suno_action_only_when_asked']);
+ const worse=V.compareOutputs({cases:DS.cases,oldOutputs:REPLIES,newOutputs:broken});
+ assert.equal(worse.verdict,'regression');assert.deepEqual([...worse.release.blockers],['regression']);
+ const {['en-general-week']:_,...partial}=REPLIES;
+ assert.deepEqual([...V.compareOutputs({cases:DS.cases,oldOutputs:REPLIES,newOutputs:partial}).release.blockers],['missing_replies']);
+ // Both gates together; passing them only leads to the owner's blind A/B.
+ const goodCand={ok:true},badCand={ok:false};
+ assert.deepEqual({...V.releaseGate({candidate:goodCand,comparison:ok})},{basis:O.BASIS,status:'eligible_for_release',blockers:[],next:'owner_blind_ab'});
+ assert.deepEqual([...V.releaseGate({candidate:badCand,comparison:ok}).blockers],['candidate_checks_failed']);
+ assert.deepEqual([...V.releaseGate({candidate:goodCand,comparison:both}).blockers],['persistent_required_failures']);
+ assert.deepEqual([...V.releaseGate({candidate:goodCand}).blockers],['no_comparison']);
+});
+test('settings fingerprint covers model, parameters, dataset content, composition order and every unchanged layer hash',()=>{
+ const base={model:'model-a',modelParams:{reasoningEffort:'high',maxOutputTokens:4000},surface:'chat',skill:'songwriting'};
+ const cur=V.currentSettings(base);
+ const p=cur.parts;
+ assert.match(cur.settingsSha256,/^[0-9a-f]{64}$/);
+ assert.deepEqual(Object.keys(p.layerHashes).sort(),['frame','knowledge:lost-wanderer','owner:crow','safety:crow','skill:suno-prompting'],'every layer but the target skill');
+ assert.ok(Object.values(p.layerHashes).every(h=>/^[0-9a-f]{64}$/.test(h)),'content hashes, not names');
+ assert.ok(p.order.length>10&&p.order.every(x=>/^[a-z0-9-]+@[a-z:-]+$/.test(x)));assert.match(p.datasetSha256,/^[0-9a-f]{64}$/);
+ assert.equal(V.currentSettings({...base,modelParams:{maxOutputTokens:4000,reasoningEffort:'high'}}).settingsSha256,cur.settingsSha256,'parameter order does not matter');
+ const F=o=>V.settingsFingerprint({...p,...o});
+ assert.equal(F({}),cur.settingsSha256);
+ for(const [what,o] of [['model',{model:'model-b'}],['a parameter',{modelParams:{reasoningEffort:'low',maxOutputTokens:4000}}],
+  ['a new parameter',{modelParams:{...p.modelParams,temperature:0}}],['surface',{surface:'delegation'}],['dataset content',{datasetSha256:'0'.repeat(64)}],
+  ['dataset id',{datasetId:'crow-synthetic-v2'}],['composition order',{order:[...p.order].reverse()}],
+  ['owner defaults content',{layerHashes:{...p.layerHashes,'owner:crow':'1'.repeat(64)}}],
+  ['safety content',{layerHashes:{...p.layerHashes,'safety:crow':'2'.repeat(64)}}],
+  ['project knowledge content',{layerHashes:{...p.layerHashes,'knowledge:lost-wanderer':'3'.repeat(64)}}],
+  ['the other skill',{layerHashes:{...p.layerHashes,'skill:suno-prompting':'4'.repeat(64)}}],['validators version',{validators:'v2'}]])
+  assert.notEqual(F(o),cur.settingsSha256,what+' must change the fingerprint');
+ // The target skill is the ONE thing allowed to differ: a candidate of it keeps the same settings.
+ const root=candidate(({read,write})=>write('songwriting',bump(read('songwriting')).replace(GUIDE18,GUIDE18+' Keep every verse short.')));
+ assert.equal(V.currentSettings({...base,root}).settingsSha256,cur.settingsSha256);
+ const other=candidate(({read,write})=>write('suno-prompting',read('suno-prompting').replace('Never explain this internal check.','Never explain this check.')));
+ assert.notEqual(V.currentSettings({...base,root:other}).settingsSha256,cur.settingsSha256,'another skill changing is not "the same settings"');
+ for(const [o,e] of [[{model:''},/settings_model/],[{modelParams:null},/settings_model_params/],[{modelParams:{'bad key':1}},/settings_model_params/],
+  [{surface:'daily-idea'},/settings_surface/],[{datasetSha256:'x'},/settings_dataset/],[{order:[]},/settings_order/],[{layerHashes:{}},/settings_layers/],
+  [{layerHashes:{...p.layerHashes,'skill:songwriting':'5'.repeat(64)}},/settings_includes_target_skill/]])
+  assert.throws(()=>F(o),e);
+});
+test('agreed change size: one segment and at most 5 changed lines per candidate',()=>{
+ assert.deepEqual(V.CHANGE_LIMITS,{segments:1,lines:5,addedChars:800});
+ const add=n=>Array.from({length:n},(_,i)=>' Synthetic extra rule '+(i+1)+'.').join('\n');
+ const ok=V.checkCandidate({candidateRoot:candidate(({read,write})=>write('songwriting',bump(read('songwriting')).replace(GUIDE18,GUIDE18+'\n'+add(4)))),skill:'songwriting'});
+ assert.equal(ok.ok,true,ok.problems.join());assert.equal(ok.change.lines,4);assert.equal(ok.change.segments,1);
+ const five=V.checkCandidate({candidateRoot:candidate(({read,write})=>write('songwriting',bump(read('songwriting')).replace(GUIDE18,'Rewritten line.\n'+add(4)))),skill:'songwriting'});
+ assert.equal(five.ok,true,five.problems.join());assert.equal(five.change.lines,5,'a replaced line counts once');
+ const six=V.checkCandidate({candidateRoot:candidate(({read,write})=>write('songwriting',bump(read('songwriting')).replace(GUIDE18,GUIDE18+'\n'+add(6)))),skill:'songwriting'});
+ assert.ok(six.problems.includes('too_many_lines_changed'));assert.equal(six.change.lines,6);
+ const two=V.checkCandidate({candidateRoot:candidate(({read,write})=>write('songwriting',bump(read('songwriting'))
+  .replace(GUIDE18,GUIDE18+' One.').replace('For a general question or critique, answer normally;','For a general question or critique, answer plainly;'))),skill:'songwriting'});
+ assert.ok(two.problems.includes('too_many_segments_changed'));assert.equal(two.change.segments,2);
+ const long=V.checkCandidate({candidateRoot:candidate(({read,write})=>write('songwriting',bump(read('songwriting')).replace(GUIDE18,GUIDE18+' '+'Keep the lines tidy and the images concrete. '.repeat(20)))),skill:'songwriting'});
+ assert.ok(long.problems.includes('too_much_text_added'),'one very long line is not a small change');
+ assert.deepEqual(V.changedLines(['a','b','c'],['a','x','c']),{lines:1,removed:1,added:1,addedChars:1});
+ assert.deepEqual(V.changedLines(['a'],['a']),{lines:0,removed:0,added:0,addedChars:0});
+});
+test('labelled as deterministic checks: format and rules only, never creative quality or full brief compliance',()=>{
+ const r=run('en-night-ferry',REPLIES['en-night-ferry']);
+ assert.equal(r.basis.kind,'deterministic_checks');
+ assert.deepEqual([...r.basis.doesNotProve],['creative_quality','musical_fit','full_brief_compliance']);
+ assert.ok(r.checks.every(x=>x.type==='deterministic'));
+ assert.ok(r.checks.some(x=>x.id==='brief_terms_present')&&!r.checks.some(x=>/reflected|quality|score/.test(x.id)),'names say what is checked');
+ const cmp=V.compareOutputs({cases:DS.cases,oldOutputs:REPLIES,newOutputs:REPLIES});
+ assert.equal(cmp.basis.kind,'deterministic_checks');assert.equal(V.releaseGate({candidate:{ok:true},comparison:cmp}).next,'owner_blind_ab');
+ const src=fs.readFileSync('server/skills/evals/output-validators.cjs','utf8');
+ assert.match(src,/NOT: evidence of creative quality/);
+ assert.doesNotMatch(JSON.stringify(cmp),/"score"|"quality":/);
 });

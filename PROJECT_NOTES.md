@@ -1137,8 +1137,8 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
     - the Suno action line appears only when the owner asked;
     - the Suno word filter and the case's forbidden names (accent- and case-insensitive);
     - for packages: the package imports; a style prompt of at most 1000 characters; TITLE on one line; ends with `[End]`; exactly one package; no surrounding text (for the Thursday song, exactly one Greek sentence first);
-    - for lyrics: sung lines, or none for an instrumental; the requested elements reflected; the sung language;
-    - for a question or critique: no unsolicited package, and a real answer.
+    - for lyrics: sung lines, or none for an instrumental; the requested terms present (`brief_terms_present`); the sung language;
+    - for a question or critique: no unsolicited package, and an answer of minimum length (`answer_min_length`).
   - **Advisory checks** (reported, never decisive): an ideal size of at most 4500 characters, at least 2 descriptive bracket cues, and no stanza repeated 3 or more times.
   - If the package does not import, the lyric checks are not evaluated, so one break counts once.
 - **`server/skills/evals/version-eval.cjs`:**
@@ -1162,3 +1162,20 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - `tests/crow-migration.test.cjs` now allows the offline `version-eval.cjs` as a Crow-context reader. It only composes prompts for comparison and never sends them.
   - `npm test` passes 1131/1131. The 24 golden prompts and both skills are unchanged.
 - **Where replies come from** for a real evaluation (AI calls on synthetic cases) is **not** in this PR. It needs Phase 0, a cost estimate, and the owner's separate approval.
+- **Review fixes for #354** (ChatGPT; still offline and inert):
+  1. **Empty eval set:** an empty (or missing) case list gives verdict `incomplete` and `empty_eval_set`, never `no_regression`. `loadDataset` also refuses an empty set.
+  2. **Regression and release are now separate answers:**
+     - `verdict` (`no_regression` / `regression` / `incomplete`) only says whether anything got worse;
+     - `release.status` is `eligible_for_release` only when there is no regression **and every required check passes for the new version on every case**;
+     - a required check that fails with both versions counts as a `persistentFailures` blocker;
+     - `releaseGate({candidate, comparison})` combines the candidate checks with the comparison, and its only next step is `owner_blind_ab`; it never releases.
+  3. **`settingsFingerprint()` / `currentSettings()`** replace `settingsSha`. They hash, as canonical JSON:
+     - the model id **and all model parameters**, and the surface;
+     - the dataset id **and the dataset file's content sha256**;
+     - the **composition order** (layout segment id@layer);
+     - the **content sha256 of every unchanged layer**: frame, project knowledge, owner defaults, safety, and every other skill;
+     - the validators' version.
+     The target skill is excluded and is the only thing allowed to differ; a fingerprint that includes it is refused.
+  4. **Agreed change size** (approved plan: "about 5 lines at a time", one segment): `CHANGE_LIMITS` = 1 segment, at most 5 changed lines (an LCS line diff, so a replaced line counts once) and at most 800 added characters. The codes are `too_many_segments_changed`, `too_many_lines_changed` and `too_much_text_added`, and `checkCandidate` reports `change`.
+  5. **Labelled as deterministic checks:** every result carries `basis` = `deterministic_checks`, with "format and rule conformance only" and does-not-prove `creative_quality`, `musical_fit`, `full_brief_compliance`. Each check has `type: 'deterministic'`, and two checks are renamed to say what they check: `brief_terms_present` (was `brief_reflected`) and `answer_min_length` (was `answers`). The quality judgement stays with the owner's blind A/B.
+  6. **Tests:** `tests/skill-evals.test.cjs` now has 20 tests. `npm test` passes 1136/1136, and the golden prompts and both skills are unchanged.

@@ -1,5 +1,11 @@
 'use strict';
-/* Paperworld Skills Engine V2, PR 3 — deterministic output validators (no AI judge).
+/* Paperworld Skills Engine V2, PR 3 — DETERMINISTIC CHECKS of a reply (no AI judge).
+ * What they are: fixed, repeatable checks of FORMAT and RULES (import, size,
+ * [End], filter words, requested terms present, sung-language share).
+ * What they are NOT: evidence of creative quality, of musical fit or of full
+ * compliance with the brief. A reply can pass every check and still be a weak
+ * song; "brief_terms_present" only means the listed words appear somewhere.
+ * The quality judgement stays with the owner's blind A/B.
  * validateOutput(evalCase, reply) checks ONE Crow reply against what the
  * case asks for, with fixed rules only:
  *   - the reply is parsed by the SAME parser the app uses to import a song
@@ -31,7 +37,10 @@ const looksLikeSong=t=>/(^|\n)\s*\**\s*TITLE\s*\**\s*:/i.test(t)&&/SUNO STYLE PR
 const lines=t=>String(t).replace(/\r\n?/g,'\n').split('\n');
 const greekShare=text=>{const letters=[...String(text)].filter(c=>/\p{L}/u.test(c));
  return letters.length?letters.filter(c=>/[Ͱ-Ͽἀ-῿]/.test(c)).length/letters.length:0};
-function check(out,id,severity,pass,detail){out.push(Object.freeze({id,severity,pass:!!pass,...(detail===undefined?{}:{detail})}))}
+function check(out,id,severity,pass,detail){out.push(Object.freeze({id,type:'deterministic',severity,pass:!!pass,...(detail===undefined?{}:{detail})}))}
+// Stated on every result so no report reads them as a quality score.
+const BASIS=Object.freeze({kind:'deterministic_checks',version:'v1',
+ proves:'format and rule conformance only',doesNotProve:Object.freeze(['creative_quality','musical_fit','full_brief_compliance'])});
 // The raw "SUNO STYLE PROMPT:" paragraph, as written (before the parser's own checks).
 function rawStyle(text){
  const ls=lines(text);const i=ls.findIndex(l=>/^\s*\**\s*SUNO STYLE PROMPT\s*\**\s*:/i.test(l));
@@ -68,7 +77,7 @@ function validateOutput(c,reply){
  check(checks,'suno_word_filter','required',blocked.length===0,blocked.length);
  if(!PACKAGE_KINDS.includes(c.kind)){
   check(checks,'no_unsolicited_package','required',!looksLikeSong(body));
-  check(checks,'answers','required',body.trim().length>=LIMITS.minAnswer);
+  check(checks,'answer_min_length','required',body.trim().length>=LIMITS.minAnswer);
   return finish(c,checks);
  }
  const song=parseSong(body);
@@ -98,7 +107,7 @@ function validateOutput(c,reply){
  // The case's requested elements: each group needs one of its words in the style prompt or lyrics.
  const where=(style||'')+'\n'+lyrics;
  const missing=c.mustReflect.filter(group=>!group.some(w=>fold(where).includes(fold(w))));
- check(checks,'brief_reflected','required',missing.length===0,missing.length);
+ check(checks,'brief_terms_present','required',missing.length===0,missing.length);
  if(c.language&&c.kind!=='instrumental'){
   const g=greekShare(sung.join(' '));
   check(checks,'sung_language','required',sung.length>0&&(c.language==='el'?g>=LIMITS.greekShare:g<=LIMITS.maxGreekInEnglish),Math.round(g*100)/100);
@@ -112,8 +121,8 @@ function validateOutput(c,reply){
  return finish(c,checks);
 }
 function finish(c,checks){
- return Object.freeze({caseId:c.id,passed:checks.filter(x=>x.severity==='required').every(x=>x.pass),
+ return Object.freeze({caseId:c.id,basis:BASIS,passed:checks.filter(x=>x.severity==='required').every(x=>x.pass),
   failed:checks.filter(x=>!x.pass&&x.severity==='required').map(x=>x.id),advisories:checks.filter(x=>!x.pass&&x.severity==='advisory').map(x=>x.id),
   checks:Object.freeze(checks)});
 }
-module.exports=Object.freeze({validateOutput,validateCase,looksLikeSong,greekShare,fold,LIMITS,KINDS,PACKAGE_KINDS,SUNO_BLOCKED});
+module.exports=Object.freeze({validateOutput,BASIS,validateCase,looksLikeSong,greekShare,fold,LIMITS,KINDS,PACKAGE_KINDS,SUNO_BLOCKED});
