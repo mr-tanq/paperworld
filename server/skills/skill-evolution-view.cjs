@@ -9,10 +9,14 @@
  * model, changes no skill. Only Crow (studio-director) is in the V2 pilot.
  * Complete or clearly incomplete:
  *  - runs are read with keyset pagination (started_at, run_id), oldest first,
- *    up to MAX_RUN_PAGES pages; history by seq. If a cap is reached the answer
- *    says data.complete=false, every analysis is marked dataComplete:false and
- *    no "candidate" is shown (it is reported as unknown_attribution /
- *    data_incomplete): counts are then lower bounds, never estimates.
+ *    up to MAX_RUN_PAGES pages; history by seq. A read is complete ONLY when a
+ *    page comes back EMPTY: a short page is never trusted as the end, because
+ *    the server may cap rows below the limit we ask for (PostgREST max-rows).
+ *  - If a cap is reached the answer says data.complete=false and every
+ *    analysis is shown as outcome "undetermined" (view only, never stored):
+ *    absolute counts are lower bounds ("at least"), shares are UNKNOWN (a
+ *    share of partial data is not a lower bound), nothing is called missing,
+ *    and there is no conclusion (no candidate, no "no change needed").
  * active_since provenance (never guessed), per skill:
  *  1. evolution_history: the latest activation event (baseline / deployed /
  *     rolled_back) when its version AND content sha256 equal the active ones;
@@ -66,6 +70,16 @@ function activeSince({skill,version,contentSha256,history,historyComplete,rows,r
  }
  return since?{at:since,source:'first_observed_run',lowerBound:true}:{at:null,source:'unknown'};
 }
+// Partial data: absolute counts are lower bounds; shares and conclusions are unknown.
+function partial(x){
+ const P=x.progress||{};
+ const lb=p=>({have:p?.have??null,need:p?.need??null,lowerBound:true,met:Number.isFinite(p?.have)&&p.have>=p.need});
+ const progress={independentRequests:lb(P.independentRequests),rated:lb(P.rated),weeks:lb(P.weeks),
+  ratedShare:{have:null,rated:null,of:null,need:P.ratedShare?.need??null,unknown:true}};
+ const reasonCounts=Object.fromEntries(Object.entries(x.reasonCounts||{}).map(([k,c])=>[k,{...c,distinctBriefs:null,lowerBound:true}]));
+ return {...x,dataComplete:false,outcome:'undetermined',why:['data_incomplete'],candidateReasons:[],progress,missing:[],
+  undetermined:Object.keys(progress).filter(k=>!progress[k].met),distinctBriefs:null,reasonCounts};
+}
 function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activeFor=ACTIVE,pageSize=PAGE,maxRunPages=MAX_RUN_PAGES,warn=(...a)=>console.warn(...a)}={}){
  guard=guard||createSupabaseGuard({baseUrl:BASE,publicKey:PUBLISHABLE,fetcher});
  const deny=(status,error,stage)=>{if(status>=500)try{warn('[skill-evolution]',stage||'-',error)}catch(_){}
@@ -86,8 +100,9 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
     '&order=started_at.asc,run_id.asc&limit='+pageSize;
    if(cursor)q+='&or='+encodeURIComponent('(started_at.gt."'+cursor.t+'",and(started_at.eq."'+cursor.t+'",run_id.gt.'+cursor.id+'))');
    const got=await get(bearer,q);
+   if(got.length>pageSize)throw Error('page_over_limit');
+   if(!got.length)return {rows,complete:true,pages:page+1};// only an empty page proves the end
    rows.push(...got);
-   if(got.length<pageSize)return {rows,complete:true,pages:page+1};
    const last=got[got.length-1];
    if(!TS.test(last?.started_at||'')||!UUID.test(last?.run_id||''))throw Error('bad_cursor');
    cursor={t:last.started_at,id:last.run_id};
@@ -99,8 +114,9 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   for(let page=0;page<MAX_HISTORY_PAGES;page++){
    const got=await get(bearer,'paperworld_skill_evolution_v1?select='+HISTORY_FIELDS+'&director_id=eq.'+encodeURIComponent(directorId)+
     '&seq=gt.'+after+'&order=seq.asc&limit='+PAGE);
+   if(got.length>PAGE)throw Error('page_over_limit');
+   if(!got.length)return {rows,complete:true};// only an empty page proves the end
    rows.push(...got);
-   if(got.length<PAGE)return {rows,complete:true};
    after=Number(got[got.length-1].seq);if(!Number.isSafeInteger(after))throw Error('bad_cursor');
   }
   return {rows,complete:false};
@@ -126,13 +142,10 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   const fromSkill=active.filter(a=>a.source==='skill'&&VERSION.test(a.skill_version||'')&&SHA.test(a.content_sha256||''));
   const since=Object.fromEntries(fromSkill.map(a=>[a.skill_name,activeSince({skill:a.skill_name,version:a.skill_version,contentSha256:a.content_sha256,
    history:history.rows,historyComplete:history.complete,rows:runs.rows,runsComplete:runs.complete})]));
-  const res=analyse({rows:runs.rows,now,active:fromSkill.filter(a=>since[a.skill_name].at).map(a=>({director_id:directorId,skill_name:a.skill_name,
+  // Every active version is passed: "active" and "since when" are separate facts.
+  const res=analyse({rows:runs.rows,now,active:fromSkill.map(a=>({director_id:directorId,skill_name:a.skill_name,
    skill_version:a.skill_version,content_sha256:a.content_sha256,active_since:since[a.skill_name].at}))});
-  const analyses=res.analyses.map(x=>{
-   // Partial data: counts are lower bounds and nothing is presented as a candidate.
-   if(runs.complete)return {...x,dataComplete:true};
-   return {...x,dataComplete:false,...(x.outcome==='candidate'?{outcome:'unknown_attribution',candidateReasons:[],why:['data_incomplete']}:{})};
-  });
+  const analyses=res.analyses.map(x=>runs.complete?{...x,dataComplete:true}:partial(x));
   const skills=active.map(a=>({name:a.skill_name,active:{version:a.skill_version||null,contentSha256:a.content_sha256||null,source:a.source,
     since:since[a.skill_name]||{at:null,source:a.source==='skill'?'unknown':'not_from_skill_file'}},
    analyses:analyses.filter(x=>x.skill_name===a.skill_name).map(({director_id,skill_name,...x})=>x),

@@ -54,5 +54,5 @@ test('wiring: read-only page for every Director, from Settings and each project;
  assert.doesNotMatch(ui,/skill_run_feedback|fetch\(|localStorage|method:/,'the screen only renders what the API gives; no writes');
  const html=fs.readFileSync('index.html','utf8');
  assert.ok(html.indexOf('js/skill-passport.js')<html.indexOf('js/workspace.js'),'loaded before the workspace');
- assert.match(html,/workspace\.css\?v=[^"]*passport"/);
+ assert.match(html,/workspace\.css\?v=[^"]*passport(-evo)?"/);
 });

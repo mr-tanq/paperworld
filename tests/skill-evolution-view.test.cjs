@@ -19,7 +19,7 @@ function run({day=0,verdict=null,reasons=[],version='1.1',sha=SHA_A,skills=['son
   brief_fingerprint:hex(i,'c'),request_key_sha256:hex(i,'d'),requested_model:'model-a',models:['model-a'],...o};
 }
 // A small PostgREST stand-in: keyset (or=) on runs, seq=gt on history; owner token required.
-function fakeDb({runs=[],history=[],failRuns=false,failHistory=false}={}){
+function fakeDb({runs=[],history=[],failRuns=false,failHistory=false,serverMax=Infinity,overLimit=false}={}){
  const calls=[];
  const sorted=[...runs].sort((a,b)=>a.started_at<b.started_at?-1:a.started_at>b.started_at?1:a.run_id<b.run_id?-1:1);
  const fetcher=async(url,o)=>{
@@ -32,12 +32,13 @@ function fakeDb({runs=[],history=[],failRuns=false,failHistory=false}={}){
    if(or){const m=or.match(/^\(started_at\.gt\."([^"]+)",and\(started_at\.eq\."([^"]+)",run_id\.gt\.([0-9a-f-]{36})\)\)$/);assert.ok(m,'keyset cursor');
     rows=rows.filter(r=>r.started_at>m[1]||(r.started_at===m[2]&&r.run_id>m[3]))}
    assert.equal(u.searchParams.get('order'),'started_at.asc,run_id.asc');
-   return json(rows.slice(0,limit));
+   // A server may cap rows BELOW the requested limit (PostgREST max-rows).
+   return json(overLimit?rows.slice(0,limit+1):rows.slice(0,Math.min(limit,serverMax)));
   }
   if(u.pathname.endsWith('/paperworld_skill_evolution_v1')){
    if(failHistory)return {ok:false,status:404,json:async()=>({})};
    const after=Number((u.searchParams.get('seq')||'gt.0').slice(3));
-   return json(history.filter(h=>h.seq>after).slice(0,limit));
+   return json(history.filter(h=>h.seq>after).slice(0,Math.min(limit,serverMax)));
   }
   throw Error('unexpected '+u.pathname);
  };
@@ -67,8 +68,8 @@ test('Crow is the only pilot; Dave and Mike are excluded; others are not in V2 y
 test('full keyset pagination: every run is read, oldest first, across pages',async()=>{
  const runs=Array.from({length:PAGE*2+37},(_,i)=>run({day:i%30,verdict:i%2?'useful':null}));
  const db=fakeDb({runs});const r=await ask(api(db));
- assert.equal(r.body.data.runsRead,runs.length);assert.equal(r.body.data.complete,true);assert.equal(r.body.data.pages,3);
- assert.equal(db.calls.filter(c=>c.url.includes('run_facts')).length,3);
+ assert.equal(r.body.data.runsRead,runs.length);assert.equal(r.body.data.complete,true);assert.equal(r.body.data.pages,4,'3 pages of data + the empty page that proves the end');
+ assert.equal(db.calls.filter(c=>c.url.includes('run_facts')).length,4);
  const a=r.body.skills[0].analyses[0];assert.equal(a.runs,runs.length);assert.equal(a.dataComplete,true);
 });
 test('a page cap gives a clear incomplete answer: lower bounds, no candidate',async()=>{
@@ -108,7 +109,7 @@ test('connected to the Signal Analyzer: progress, missing thresholds, exclusions
  const history=[{seq:1,skill_name:'songwriting',event:'baseline',version:'1.1',content_sha256:SHA_A,at:'2026-09-01T00:00:00Z'}];
  const r=await ask(api(fakeDb({runs,history})));
  const b=r.body;
- assert.equal(b.enabled,true);assert.equal(b.analyzerVersion,'v2.1');assert.equal(b.thresholds.minIndependentRequests,20);
+ assert.equal(b.enabled,true);assert.equal(b.analyzerVersion,'v2.2');assert.equal(b.thresholds.minIndependentRequests,20);
  assert.equal(b.eligibleRuns,8);assert.equal(b.excludedRuns,5);
  assert.equal(b.excluded.failed,1);assert.equal(b.excluded.resultNotLinked,1);assert.equal(b.excluded.usageMismatch,1);
  assert.equal(b.excluded.legacyFallback,1);assert.equal(b.excluded.noRequestKey,1);
@@ -136,7 +137,8 @@ test('every outcome reaches the Passport: insufficient, no change, unknown attri
  // Without a reliable active_since there is never a candidate.
  const noSince=(await ask(api(fakeDb({runs:grow(6,['weak_lyrics']),history:[{...H[0],content_sha256:SHA_OLD}]})))).body.skills[0];
  assert.equal(noSince.active.since.source,'history_mismatch');assert.equal(noSince.analyses[0].outcome,'unknown_attribution');
- assert.deepEqual(noSince.analyses[0].why,['active_version_unknown']);
+ assert.deepEqual(noSince.analyses[0].why,['active_since_unknown']);assert.equal(noSince.analyses[0].active,true,'still the active version');
+ assert.equal(noSince.analyses[0].activeSinceKnown,false);
 });
 test('read failures: the ledger fails closed (503); a missing history is reported, never invented',async()=>{
  assert.equal((await ask(api(fakeDb({runs:[run()],failRuns:true})))).status,503);
@@ -186,4 +188,69 @@ test('wiring: route, client verification and workspace mount; nothing creates a 
  assert.match(src('js/workspace.js'),/loadEvolution:typeof ui\.skillEvolution==='function'/);
  const view=src('server/skills/skill-evolution-view.cjs');
  assert.doesNotMatch(view,/createSession|sendAndWait|copilot|proposalGate|skill_proposals_v1|\/rpc\//i);
+});
+
+// ---------- review fixes (#355) ----------
+test('cache bust: the changed scripts and styles have new versions in index.html',()=>{
+ const html=fs.readFileSync('index.html','utf8');
+ for(const re of [/js\/cloud\.js\?v=[^"]*-evo"/,/js\/cloud-ui\.js\?v=[^"]*-evo"/,/js\/workspace\.js\?v=[^"]*-evo"/,/js\/skill-passport\.js\?v=2-evo"/,/workspace\.css\?v=[^"]*-evo"/])
+  assert.match(html,re);
+ assert.doesNotMatch(html,/js\/skill-passport\.js\?v=1"/);
+});
+test('"active" and "since when" are separate: an unknown date is not an old version',async()=>{
+ const runs=Array.from({length:6},(_,i)=>run({day:i}));
+ const mismatch=[{seq:1,skill_name:'songwriting',event:'deployed',version:'1.1',content_sha256:SHA_OLD,previous_version:'1.0',previous_content_sha256:SHA_OLD,at:'2026-09-01T00:00:00Z'}];
+ const r=await ask(api(fakeDb({runs,history:mismatch})));
+ const a=r.body.skills[0].analyses[0];
+ assert.equal(a.active,true);assert.equal(a.activeSinceKnown,false);assert.equal(a.activeDays,null);
+ const old=await ask(api(fakeDb({runs:[...runs,run({day:8,version:'1.0',sha:SHA_OLD})],history:[{seq:1,skill_name:'songwriting',event:'baseline',version:'1.1',content_sha256:SHA_A,at:'2026-09-01T00:00:00Z'}]})));
+ const byVersion=Object.fromEntries(old.body.skills[0].analyses.map(x=>[x.skill_version,x]));
+ assert.equal(byVersion['1.1'].active,true);assert.equal(byVersion['1.1'].activeSinceKnown,true);
+ assert.equal(byVersion['1.0'].active,false);assert.equal(byVersion['1.0'].activeSinceKnown,false);
+ // In the Passport: «παλιότερη» only for a really old version.
+ const v=SP.toEvolutionView(r.body).skills[0].analyses[0];
+ assert.equal(v.old,false);assert.equal(v.sinceUnknown,true);
+ const ov=Object.fromEntries(SP.toEvolutionView(old.body).skills[0].analyses.map(x=>[x.label.slice(0,4),x]));
+ assert.equal(ov['v1.0'].old,true);assert.equal(ov['v1.1'].old,false);assert.equal(ov['v1.1'].sinceUnknown,false);
+ assert.equal(SP.toEvolutionView({...r.body,skills:[{...r.body.skills[0],analyses:[{...r.body.skills[0].analyses[0],outcome:'unknown_attribution',why:['active_since_unknown']}]}]}).skills[0].analyses[0].why[0],
+  'ενεργή έκδοση, αλλά δεν είναι γνωστό από πότε τρέχει');
+});
+test('incomplete data: counts are "at least", shares unknown, no conclusion (not even "no change needed")',async()=>{
+ const H=[{seq:1,skill_name:'songwriting',event:'baseline',version:'1.1',content_sha256:SHA_A,at:'2026-09-01T00:00:00Z'}];
+ const fine=[...Array.from({length:20},(_,i)=>run({day:i*2,verdict:i<12?'useful':null})),run({day:50})];
+ assert.equal((await ask(api(fakeDb({runs:fine,history:H})))).body.skills[0].analyses[0].outcome,'no_change_needed','sanity: complete data');
+ const r=await ask(api(fakeDb({runs:fine,history:H}),{pageSize:10,maxRunPages:2}));
+ assert.equal(r.body.data.complete,false);
+ const a=r.body.skills[0].analyses[0];
+ assert.equal(a.outcome,'undetermined');assert.deepEqual(a.why,['data_incomplete']);assert.deepEqual(a.candidateReasons,[]);assert.deepEqual(a.missing,[]);
+ assert.deepEqual(a.progress.ratedShare,{have:null,rated:null,of:null,need:0.5,unknown:true},'a share of partial data is not a lower bound');
+ assert.equal(a.progress.independentRequests.lowerBound,true);assert.equal(a.progress.independentRequests.have,20);assert.equal(a.progress.independentRequests.met,true);
+ assert.ok(a.undetermined.includes('ratedShare'));assert.equal(a.distinctBriefs,null);
+ const v=SP.toEvolutionView(r.body).skills[0].analyses[0];
+ assert.equal(v.status,'Χωρίς συμπέρασμα: ελλιπή δεδομένα');
+ assert.deepEqual(v.progress.map(p=>p.value),['τουλάχιστον 20 από 20','τουλάχιστον 12 από 10','άγνωστο (ελλιπή δεδομένα)','τουλάχιστον 6 από 2']);
+ assert.ok(v.progress.every(p=>!p.missing),'nothing called missing on partial data');
+ assert.match(v.counts,/^τουλάχιστον 20 εκτελέσεις/);
+ assert.doesNotMatch(JSON.stringify(v),/%\)|Δεν χρειάζεται αλλαγή|Υποψήφιο/,'no share and no conclusion shown');
+});
+test('pagination detects a smaller server-side row limit: never a short page treated as the end',async()=>{
+ const runs=Array.from({length:750},(_,i)=>run({day:i%40}));
+ // The server returns at most 300 rows although 1000 are asked for.
+ const db=fakeDb({runs,serverMax:300});
+ const r=await ask(api(db));
+ assert.equal(r.body.data.runsRead,750,'every row read');assert.equal(r.body.data.complete,true);assert.equal(r.body.data.pages,4);
+ assert.equal(r.body.skills[0].analyses[0].runs,750);
+ // With a page cap the same short pages are reported as incomplete, not complete.
+ const capped=await ask(api(fakeDb({runs,serverMax:300}),{maxRunPages:2}));
+ assert.equal(capped.body.data.complete,false);assert.equal(capped.body.data.runsRead,600);
+ // History too: all events across short pages.
+ const history=Array.from({length:25},(_,i)=>({seq:i+1,skill_name:'songwriting',event:i%2?'proposed':'no_change_needed',version:'1.1',content_sha256:SHA_A,at:'2026-09-01T00:00:00Z'}));
+ const h=await ask(api(fakeDb({runs:[run()],history,serverMax:7})));
+ assert.equal(h.body.data.historyComplete,true);assert.equal(h.body.skills[0].history.length,25);
+ // A page LARGER than asked is not trusted (fails closed).
+ assert.equal((await ask(api(fakeDb({runs,overLimit:true}),{pageSize:100}))).status,503);
+ // The end is proven by an empty page: exactly one page of data still needs the second call.
+ const one=fakeDb({runs:Array.from({length:10},()=>run())});
+ const rr=await ask(api(one,{pageSize:10}));
+ assert.equal(rr.body.data.complete,true);assert.equal(one.calls.filter(c=>c.url.includes('run_facts')).length,2);
 });

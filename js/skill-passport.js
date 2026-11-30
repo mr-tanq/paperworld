@@ -75,11 +75,12 @@ function toView(p){
 }
 // ---------- V2: skill evolution (collection progress, exclusions, history) ----------
 const OUTCOME={insufficient_evidence:'Συλλογή στοιχείων: δεν αρκούν ακόμα',no_change_needed:'Δεν χρειάζεται αλλαγή',
- unknown_attribution:'Άγνωστη αιτία',candidate:'Υποψήφιο για μελέτη (όχι πρόταση)'};
+ unknown_attribution:'Άγνωστη αιτία',candidate:'Υποψήφιο για μελέτη (όχι πρόταση)',
+ undetermined:'Χωρίς συμπέρασμα: ελλιπή δεδομένα'};
 const WHY={shared_with_other_skills:'το ίδιο πρόβλημα μπορεί να το εξηγεί και άλλη skill',not_explained_by_skill:'ο λόγος δεν αφορά αυτή τη skill',
  other_only:'μόνο «άλλο» ως λόγος',no_reason:'χωρίς λόγο',possible_owner_preference:'μάλλον θέμα προτίμησης (ύφος), όχι αδυναμία της skill',
  briefs_unknown:'δεν είναι γνωστό αν ήταν διαφορετικά αιτήματα',too_few_distinct_briefs:'λίγα διαφορετικά αιτήματα',scattered_reasons:'διάσπαρτοι λόγοι',
- not_active_version:'παλιότερη έκδοση',active_version_unknown:'άγνωστο από πότε τρέχει η έκδοση',active_less_than_7_days:'η έκδοση τρέχει λιγότερο από 7 ημέρες',
+ not_active_version:'παλιότερη έκδοση',active_version_unknown:'άγνωστη η ενεργή έκδοση',active_since_unknown:'ενεργή έκδοση, αλλά δεν είναι γνωστό από πότε τρέχει',active_less_than_7_days:'η έκδοση τρέχει λιγότερο από 7 ημέρες',
  data_incomplete:'ελλιπή δεδομένα'};
 const EXCLUDED={failed:'απέτυχαν',stale:'κόλλησαν',running:'δεν τελείωσαν',engineOff:'χωρίς skills engine',legacyFallback:'με legacy fallback',
  legacySkill:'skill όχι από το SKILL.md',resultNotLinked:'χωρίς συνδεδεμένο αποτέλεσμα',usageMismatch:'ασυμφωνία κόστους',usageIncomplete:'κόστος μη καταγεγραμμένο',
@@ -94,10 +95,12 @@ const EVENT={baseline:'Αρχική έκδοση',proposed:'Πρόταση',appr
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
  incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
 const PROGRESS=[['independentRequests','Ανεξάρτητα αιτήματα'],['rated','Με δική σου αξιολόγηση'],['ratedShare','Ποσοστό αξιολογημένων'],['weeks','Εβδομάδες με δεδομένα']];
+// Partial data: counts are "at least"; a share is unknown (never a lower bound).
 function progressText(key,p){
  if(!p)return DASH;
+ if(p.unknown)return 'άγνωστο (ελλιπή δεδομένα)';
  if(key==='ratedShare')return fmt(p.rated)+' από '+fmt(p.of)+' (χρειάζεται τουλάχιστον '+Math.round(p.need*100)+'%)';
- return fmt(p.have)+' από '+fmt(p.need);
+ return (p.lowerBound?'τουλάχιστον ':'')+fmt(p.have)+' από '+fmt(p.need);
 }
 function toEvolutionView(e){
  if(!e||typeof e!=='object')return {state:'error'};
@@ -114,10 +117,12 @@ function toEvolutionView(e){
    version:s.active?.version?'v'+s.active.version:DASH,sha:s.active?.contentSha256?String(s.active.contentSha256).slice(0,8):DASH,
    since:{date:since.at||null,label:SINCE[since.source]||SINCE.unknown,lowerBound:since.lowerBound===true},
    analyses:(s.analyses||[]).map(a=>({label:'v'+a.skill_version+' · '+String(a.content_sha256||'').slice(0,8)+' · '+a.model+' · '+(SURFACE[a.surface]||a.surface),
-    active:a.active===true,outcome:a.outcome,status:OUTCOME[a.outcome]||a.outcome,complete:a.dataComplete!==false,
+    // "Active" and "since when" are separate facts: an unknown date is not an old version.
+    active:a.active===true,old:a.active===false,sinceUnknown:a.active===true&&a.activeSinceKnown===false,
+    outcome:a.outcome,status:OUTCOME[a.outcome]||a.outcome,complete:a.dataComplete!==false,
     progress:PROGRESS.map(([k,label])=>({label,value:progressText(k,a.progress?.[k]),missing:(a.missing||[]).includes(k)})),
     why:(a.why||[]).map(w=>WHY[w]||w),reasons:(a.candidateReasons||[]).map(r=>REASON[r]||r),
-    counts:fmt(a.runs)+' εκτελέσεις · '+fmt(a.independentRequests)+' αιτήματα · '+fmt(a.useful)+' χρήσιμα · '+fmt(a.needsWork)+' θέλουν δουλειά'})),
+    counts:(a.dataComplete===false?'τουλάχιστον ':'')+fmt(a.runs)+' εκτελέσεις · '+fmt(a.independentRequests)+' αιτήματα · '+fmt(a.useful)+' χρήσιμα · '+fmt(a.needsWork)+' θέλουν δουλειά'})),
    history:(s.history||[]).map(h=>({label:(EVENT[h.event]||h.event)+(h.version?' · v'+h.version:'')+(h.contentSha256?' · '+String(h.contentSha256).slice(0,8):'')+
     (h.previousVersion?' (από v'+h.previousVersion+')':'')+(h.prNumber?' · PR #'+h.prNumber:''),date:h.at||null}))};
  });
@@ -159,15 +164,15 @@ function evolutionSection(evo){
  if(v.state==='private'){box.append(el('p','pw-section-hint','Ιδιωτικός Director: μένει εκτός της εξέλιξης skills.'));return box}
  if(v.state==='not_pilot'){box.append(el('p','pw-section-hint','Δεν συμμετέχει ακόμα. Ο Crow είναι ο μόνος pilot.'));return box}
  if(v.state!=='ok'){box.append(el('p','pw-error','Μη αναμενόμενη απάντηση.'));return box}
- if(!v.complete)box.append(el('p','pw-pp-warn','Ελλιπή δεδομένα: διαβάστηκαν '+v.runsRead+' εκτελέσεις. Οι αριθμοί είναι κατώτατοι και δεν εμφανίζεται «υποψήφιο».'));
+ if(!v.complete)box.append(el('p','pw-pp-warn','Ελλιπή δεδομένα: διαβάστηκαν '+v.runsRead+' εκτελέσεις. Οι αριθμοί είναι κατώτατοι («τουλάχιστον»), τα ποσοστά άγνωστα και δεν βγαίνει κανένα συμπέρασμα.'));
  for(const s of v.skills){
   const card=el('article','pw-pp-evo-skill');
   const head=el('div','pw-pp-head');head.append(el('span','pw-pp-icon',s.icon),el('strong','pw-pp-name',s.title),el('span','pw-pp-version',s.version));
   card.append(head,el('p','pw-pp-meta','Ενεργή έκδοση '+s.version+' · αποτύπωμα '+s.sha+' · σε χρήση '+(s.since.date?(s.since.lowerBound?'τουλάχιστον από ':'από ')+day(s.since.date)+' ('+s.since.label+')':s.since.label)));
   if(!s.analyses.length)card.append(el('p','pw-section-hint','Καμία εκτέλεση που να μετράει ακόμα.'));
   for(const a of s.analyses){
-   const g=el('div','pw-pp-evo-group'+(a.active?'':' pw-pp-evo-old'));g.dataset.outcome=a.outcome;
-   g.append(el('p','pw-pp-meta',a.label+(a.active?'':' · παλιότερη')),el('p','pw-pp-status pw-pp-status-'+a.outcome,a.status));
+   const g=el('div','pw-pp-evo-group'+(a.old?' pw-pp-evo-old':''));g.dataset.outcome=a.outcome;
+   g.append(el('p','pw-pp-meta',a.label+(a.old?' · παλιότερη':a.sinceUnknown?' · ενεργή, άγνωστο από πότε':'')),el('p','pw-pp-status pw-pp-status-'+a.outcome,a.status));
    const list=el('dl','pw-pp-rows');
    for(const r of a.progress){const line=el('div','pw-pp-row');line.append(el('dt','',r.label),el('dd',r.missing?'pw-pp-missing':'',r.value+(r.missing?' · λείπει':'')));list.append(line)}
    g.append(list,el('p','pw-pp-meta',a.counts));

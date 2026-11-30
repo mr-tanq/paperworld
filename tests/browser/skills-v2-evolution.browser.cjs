@@ -25,7 +25,8 @@ const EVOLUTION={directorId:'studio-director',enabled:true,analyzerVersion:'v2.1
  excluded:{failed:1,stale:0,resultNotLinked:1,usageMismatch:1,legacyFallback:0},
  skills:[{name:'songwriting',active:{version:'1.1',contentSha256:SHA,source:'skill',since:{at:'2026-10-02T09:00:00Z',source:'evolution_history',event:'baseline'}},
    analyses:[group({}),group({skill_version:'1.0',content_sha256:OLD,active:false,outcome:'unknown_attribution',why:['not_active_version'],missing:[]}),
-    group({surface:'delegation',outcome:'no_change_needed',missing:[]})].map(g=>({outcome:'insufficient_evidence',...g})),
+    group({surface:'delegation',outcome:'no_change_needed',missing:[]}),
+    group({surface:'thursday-song',activeSinceKnown:false,outcome:'unknown_attribution',why:['active_since_unknown'],missing:[]})].map(g=>({outcome:'insufficient_evidence',activeSinceKnown:true,...g})),
    history:[{seq:1,event:'baseline',version:'1.1',contentSha256:SHA,at:'2026-10-02T09:00:00Z'}]},
   {name:'suno-prompting',active:{version:'1.0',contentSha256:'b'.repeat(64),source:'skill',since:{at:'2026-10-05T09:00:00Z',source:'first_observed_run',lowerBound:true}},
    analyses:[group({skill_version:'1.0',content_sha256:'b'.repeat(64),outcome:'candidate',candidateReasons:['incomplete_package'],missing:[],runs:24,independentRequests:22,useful:9,needsWork:7,
@@ -62,9 +63,13 @@ const EVOLUTION={directorId:'studio-director',enabled:true,analyzerVersion:'v2.1
  assert.ok(await first.getByText('3 από 8 (χρειάζεται τουλάχιστον 50%) · λείπει').isVisible());
  assert.ok(await first.getByText('2 από 2',{exact:true}).isVisible());
  // The four states.
- for(const label of ['Συλλογή στοιχείων: δεν αρκούν ακόμα','Άγνωστη αιτία','Δεν χρειάζεται αλλαγή','Υποψήφιο για μελέτη (όχι πρόταση)'])
-  assert.equal(await evo.getByText(label,{exact:true}).count(),1,label);
+ for(const [label,n] of [['Συλλογή στοιχείων: δεν αρκούν ακόμα',1],['Άγνωστη αιτία',2],['Δεν χρειάζεται αλλαγή',1],['Υποψήφιο για μελέτη (όχι πρόταση)',1]])
+  assert.equal(await evo.getByText(label,{exact:true}).count(),n,label);
  assert.ok(await evo.getByText(/Γιατί: παλιότερη έκδοση/).isVisible());
+ // An active version with an unknown start date is NOT shown as an old one.
+ assert.equal(await evo.getByText(/ · παλιότερη$/).count(),1,'only the real old version');
+ assert.ok(await evo.getByText(/τραγούδι Πέμπτης · ενεργή, άγνωστο από πότε$/).isVisible());
+ assert.ok(await evo.getByText('Γιατί: ενεργή έκδοση, αλλά δεν είναι γνωστό από πότε τρέχει').isVisible());
  assert.ok(await evo.getByText(/Επαναλαμβανόμενος λόγος: «Μη πλήρες πακέτο»\. Μόνο ένδειξη· καμία πρόταση δεν δημιουργείται\./).isVisible());
  // active_since provenance.
  assert.ok(await evo.getByText(/σε χρήση από .*\(από το ιστορικό εξέλιξης\)/).isVisible());
@@ -95,9 +100,19 @@ const EVOLUTION={directorId:'studio-director',enabled:true,analyzerVersion:'v2.1
  await page.getByRole('tab',{name:'Luna'}).click();
  await page.getByText('Δεν συμμετέχει ακόμα. Ο Crow είναι ο μόνος pilot.').waitFor();
  // ---- Incomplete data is stated, never hidden ----
- await page.evaluate(()=>{window.__evo={...window.__evo,data:{...window.__evo.data,complete:false,runsRead:20000}}});
+ await page.evaluate(()=>{const g={skill_version:'1.1',content_sha256:'a'.repeat(64),model:'claude-sonnet-5.5',surface:'chat',active:true,activeSinceKnown:true,
+   dataComplete:false,outcome:'undetermined',why:['data_incomplete'],candidateReasons:[],missing:[],undetermined:['ratedShare'],runs:20000,independentRequests:19000,useful:9000,needsWork:100,
+   progress:{independentRequests:{have:19000,need:20,lowerBound:true,met:true},rated:{have:9100,need:10,lowerBound:true,met:true},
+    ratedShare:{have:null,rated:null,of:null,need:0.5,unknown:true},weeks:{have:30,need:2,lowerBound:true,met:true}}};
+  window.__evo={...window.__evo,data:{...window.__evo.data,complete:false,runsRead:20000},skills:[{...window.__evo.skills[0],analyses:[g]}]}});
  await page.getByRole('tab',{name:'Crow'}).click();
- await page.getByText(/Ελλιπή δεδομένα: διαβάστηκαν 20\.000 εκτελέσεις\. Οι αριθμοί είναι κατώτατοι και δεν εμφανίζεται «υποψήφιο»\./).waitFor();
+ await page.getByText(/Ελλιπή δεδομένα: διαβάστηκαν 20\.000 εκτελέσεις\. Οι αριθμοί είναι κατώτατοι \(«τουλάχιστον»\), τα ποσοστά άγνωστα και δεν βγαίνει κανένα συμπέρασμα\./).waitFor();
+ const part=page.locator('.pw-pp-evo-group').first();
+ assert.ok(await part.getByText('Χωρίς συμπέρασμα: ελλιπή δεδομένα',{exact:true}).isVisible());
+ assert.ok(await part.getByText('τουλάχιστον 19.000 από 20',{exact:true}).isVisible());
+ assert.ok(await part.getByText('άγνωστο (ελλιπή δεδομένα)',{exact:true}).isVisible());
+ assert.doesNotMatch(await part.textContent(),/%|λείπει|Δεν χρειάζεται αλλαγή/,'no share, nothing "missing", no conclusion');
+ if(SHOTS)await page.screenshot({path:path.join(SHOTS,'evolution-incomplete-mobile.png'),fullPage:true});
  // ---- A failing evolution read does not break the Passport ----
  await page.evaluate(()=>{const c=window.PaperworldCloudUI;window.PaperworldCloudUI={...c,skillEvolution:async()=>{throw Error('down')}}});
  await page.evaluate(()=>window.PaperworldWorkspace.close?.());

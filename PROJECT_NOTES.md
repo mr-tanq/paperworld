@@ -1222,3 +1222,18 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - The isolation tests allow only this read-only view as the analyzer user, Crow-manifest reader and history reader. They check GET only, no RPC, no proposals, and no service role.
   - `npm test` passes 1147/1147, and the golden prompts are unchanged.
 - **After merge:** deploy Render (new endpoint); GitHub Pages updates on its own. There is no SQL.
+- **Review fixes for #355** (ChatGPT). Still read-only, with no SQL, no AI and no proposals:
+  1. **Cache bust** in `index.html`: `cloud.js`, `cloud-ui.js`, `workspace.js` and `workspace.css` get `…-evo`, and `skill-passport.js` becomes `?v=2-evo`.
+  2. **"Active" and "since when" are now separate facts.**
+     - The view passes **every** active version to the analyzer, including those with an unknown `active_since`.
+     - The analyzer (now `v2.2`) keeps `active:true` and adds `activeSinceKnown:false`. The reason given is `active_since_unknown`, not "old version", and there is still no candidate. `proposalGate` also blocks with `active_since_unknown`.
+     - The Passport shows «παλιότερη» only for a version that is really not active. A version that is active but whose start date is unknown shows «ενεργή, άγνωστο από πότε».
+  3. **Incomplete data:** every analysis becomes `undetermined`, shown as «Χωρίς συμπέρασμα: ελλιπή δεδομένα». This is a display state only and is never stored.
+     - Absolute counts carry `lowerBound`/`met` and are shown as «τουλάχιστον X από Y».
+     - **Shares are unknown** (`ratedShare.unknown`), because a share of partial data is not a lower bound.
+     - Nothing is called «λείπει» (`missing:[]`, `undetermined:[…]`), `distinctBriefs` is null, and there is no candidate and no «δεν χρειάζεται αλλαγή».
+  4. **Pagination detects a smaller server-side row limit** (PostgREST max-rows).
+     - A read is complete **only when a page comes back empty**; a short page is never treated as the end.
+     - A page larger than requested fails closed (503).
+     - The same rule applies to the history read.
+  - **Tests:** `tests/skill-evolution-view.test.cjs` now has 15 tests: cache bust, active vs date, incomplete data, and a 300-row server limit (all 750 rows read; capped → incomplete; history in pages of 7; an over-limit page → 503; the end proven by an empty page). The analyzer test covers an unknown date; the mobile browser test covers «ενεργή, άγνωστο από πότε» and the incomplete display. `npm test` passes 1151/1151.
