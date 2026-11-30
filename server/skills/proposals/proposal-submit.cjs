@@ -22,7 +22,7 @@
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),crypto=require('node:crypto');
 const {createSupabaseGuard}=require('../../supabase-identity-guard.cjs');
 const {makeSkillEvolution}=require('../skill-evolution-view.cjs');
-const {buildProposal,isEnabled}=require('./proposal-engine.cjs');
+const {buildProposal,checkRevisedPublicText,isEnabled}=require('./proposal-engine.cjs');
 const {SKILLS_ROOT}=require('../../crow/crow-context.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLISHABLE='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
@@ -90,6 +90,8 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
   const pAnalysis={director_id:data.directorId,skill_name:data.skill,skill_version:a.skill_version,content_sha256:a.content_sha256,model:a.model,
    surface:a.surface,runs:a.runs,independent_requests:a.independentRequests,rated:a.rated,distinct_weeks:a.distinctWeeks,distinct_briefs:a.distinctBriefs,
    reason_counts:a.reasonCounts,thresholds:evo.body.thresholds,outcome:a.outcome,analyzer_version:evo.body.analyzerVersion};
+  // The stored hashes must be the hashes of the stored text (the database checks again).
+  if(built.row.diff_sha256!==sha(p.candidate.diff))return deny(500,'hash_mismatch','diff_hash');
   const pDetails={engine_version:p.engineVersion,diff:p.candidate.diff,private_document:built.privateDocument,public_draft:built.publicDraft,
    public_draft_sha256:sha(built.publicDraft),evaluation:p.evaluation,expected:p.expected,risks:p.risks,rollback:p.rollback};
   let out;
@@ -103,6 +105,41 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
   if(out?.state!=='presented')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
   return {status:200,body:{state:'presented',id:out.id}};
  }
- return Object.freeze({handle});
+ /* POST /skills/proposals/revise-public-text {proposalId, publicText}
+  * After the owner asked for changes to the public text: a revised version,
+  * privacy-checked here, stored as a NEW version that needs a NEW approval.
+  * Same two switches; the proposal is read with the OWNER token (RLS). */
+ async function handleRevise(input){try{return await revise(input)}catch(_){return deny(503,'revise_failed','unexpected')}}
+ async function revise({headers={},body}={}){
+  if(!isEnabled(env))return {status:404,body:{error:'proposals_disabled'}};
+  if(headers.origin!==ORIGIN)return deny(403,'origin_denied');
+  const bearer=headers.authorization||'';
+  if(!/^Bearer [A-Za-z0-9_.-]{12,4096}$/.test(bearer))return deny(401,'unauthorized');
+  if(typeof body!=='string'||Buffer.byteLength(body)>16*1024)return deny(413,'invalid_body');
+  let data;try{data=JSON.parse(body)}catch(_){return deny(400,'invalid_json')}
+  if(!data||Object.keys(data).sort().join(',')!=='proposalId,publicText'||!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(data.proposalId||'')||
+   typeof data.publicText!=='string')return deny(400,'bad_request');
+  if(typeof secret!=='string'||!(secret.startsWith('sb_secret_')||secret.startsWith('eyJ')))return deny(503,'not_configured','secret');
+  let who;try{who=await guard.authenticate(bearer.slice(7))}catch(_){return deny(401,'unauthorized','identity')}
+  if(!who?.ownerId)return deny(401,'unauthorized','identity');
+  let settings;try{settings=await ownerGet(bearer,'paperworld_skill_evolution_settings_v1?select=proposals_enabled&limit=1')}catch(_){return deny(503,'settings_unavailable','settings')}
+  if(settings[0]?.proposals_enabled!==true)return deny(403,'proposals_disabled');
+  let rows;try{rows=await ownerGet(bearer,'paperworld_skill_proposals_v1?select=id,from_content_sha256,to_content_sha256,diff_sha256&id=eq.'+data.proposalId+'&limit=1')}
+  catch(_){return deny(503,'proposals_unavailable','proposals_read')}
+  if(!rows.length)return deny(404,'not_found');
+  const problems=checkRevisedPublicText(data.publicText,{allowedHashes:[rows[0].from_content_sha256,rows[0].to_content_sha256,rows[0].diff_sha256].filter(Boolean)});
+  if(problems.length)return {status:422,body:{error:'public_text_refused',problems:problems.slice(0,20)}};
+  let out;
+  try{
+   const r=await fetcher(BASE+'/rest/v1/rpc/paperworld_skill_public_text_revise_v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),'Content-Type':'application/json',Accept:'application/json'},
+    body:JSON.stringify({p_owner:who.ownerId,p_id:data.proposalId,p_text:data.publicText})});
+   if(!r?.ok)return deny(503,'store_failed','store');
+   out=await r.json();
+  }catch(_){return deny(503,'store_failed','store')}
+  if(out?.state!=='revised')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
+  return {status:200,body:{state:'revised',textVersion:out.textVersion}};
+ }
+ return Object.freeze({handle,handleRevise});
 }
 module.exports=Object.freeze({makeProposalSubmit,MAX_SKILL,KEYS});

@@ -116,10 +116,12 @@ test('a refused candidate (privacy, size, other layers) never reaches the databa
 const ROW=(o={},d={})=>({id:'d0000000-0000-4000-8000-000000000123',skill_name:'songwriting',week:'2026-11-30',status:'presented',revision:0,from_version:'1.1',
  from_content_sha256:ACTIVE_SHA,to_version:'1.2',to_content_sha256:'f'.repeat(64),evidence:{reason:'weak_lyrics',attributed:6,rated:16,independentRequests:22,distinctWeeks:2},
  paperworld_skill_proposal_details_v1:{diff:'--- songwriting v1.1 (guide-18)\n+++ songwriting v1.2 (guide-18)\n '+GUIDE18+'\n+Keep each verse short.',
-  private_document:'Synthetic private card',public_draft:'> ΠΡΟΣΧΕΔΙΟ\nSynthetic public draft',public_draft_sha256:'7'.repeat(64),
+  private_document:'Synthetic private card',
   evaluation:{complete:false,done:['candidate_static_checks'],pending:['deterministic_reply_comparison','owner_blind_ab']},
   expected:{baseline:{count:6,of:16,share:0.375},targetShareAtMost:0.15},risks:[{risk:'R',mitigation:'M'}],rollback:{toVersion:'1.1',toContentSha256:ACTIVE_SHA},
-  ab_requested_at:null,public_text_status:'pending_review',evaluation_complete:false,apply_status:'not_approved',...d},...o});
+  ab_requested_at:null,apply_status:'not_approved',...d},
+ paperworld_skill_public_text_versions_v1:[{version:1,public_text:'> ΠΡΟΣΧΕΔΙΟ\nSynthetic public draft',public_text_sha256:'7'.repeat(64),status:'pending_review'}],...o});
+const V2=(status,extra=[])=>({paperworld_skill_public_text_versions_v1:[{version:1,public_text:'v1',public_text_sha256:'1'.repeat(64),status},...extra]});
 test('cards: off means no cards; each stage shows the right step, never a quality score',()=>{
  assert.deepEqual(SP.toCards({enabled:false,proposals:[ROW()]}),[]);assert.deepEqual(SP.toCards(null),[]);
  const c=SP.toCards({enabled:true,proposals:[ROW()]})[0];
@@ -130,18 +132,22 @@ test('cards: off means no cards; each stage shows the right step, never a qualit
  assert.match(c.expected,/Σήμερα 6 από 16 \(38%\)\. Στόχος: το πολύ 15%/);
  assert.match(c.rollback,/^Επιστροφή σε v1\.1/);
  const st=(o,d)=>SP.toCards({enabled:true,proposals:[ROW(o,d)]})[0].stage;
- assert.equal(st({status:'approved'}),'public_text');assert.equal(st({status:'approved'},{public_text_status:'approved'}),'apply');
- assert.equal(st({status:'approved'},{public_text_status:'changes_requested'}),'changes_requested');
- assert.equal(st({status:'approved'},{public_text_status:'approved',evaluation_complete:true,apply_status:'approved'}),'applied');
+ assert.equal(st({status:'approved'}),'public_text');assert.equal(st({status:'approved',...V2('approved')}),'apply');
+ assert.equal(st({status:'approved',...V2('changes_requested')}),'changes_requested');
+ // A revised text is a NEW version: the latest one is under review again.
+ const rev=SP.toCards({enabled:true,proposals:[ROW({status:'approved',...V2('changes_requested',[{version:2,public_text:'v2',public_text_sha256:'2'.repeat(64),status:'pending_review'}])})]})[0];
+ assert.equal(rev.stage,'public_text');assert.equal(rev.textVersion,2);assert.equal(rev.publicSha,'2'.repeat(64));assert.equal(rev.publicDraft,'v2');
+ assert.equal(st({status:'approved',...V2('approved')},{apply_status:'approved'}),'applied');
+ assert.equal(SP.toCards({enabled:true,proposals:[{...ROW(),paperworld_skill_public_text_versions_v1:[]}]})[0].stage,'unverified');
  assert.equal(st({status:'rejected'}),'closed');assert.equal(st({status:'withdrawn'}),'closed');
  assert.equal(SP.toCards({enabled:true,proposals:[{...ROW(),paperworld_skill_proposal_details_v1:null}]})[0].stage,'unverified');
  assert.doesNotMatch(JSON.stringify(SP.toCards({enabled:true,proposals:[ROW()]})),/\bscore\b|\bXP\b|πόντ/i);
- for(const s of ['stale','already_decided','evaluation_incomplete','apply_approved','ab_requested','disabled'])assert.ok(SP.RESULT[s],s);
+ for(const s of ['stale','already_decided','evaluation_not_connected','withdrawn','apply_approved','ab_requested','disabled'])assert.ok(SP.RESULT[s],s);
  assert.match(SP.RESULT.apply_approved,/τίποτα δεν γίνεται merge ή deploy αυτόματα/);assert.match(SP.RESULT.ab_requested,/ξεχωριστή άδεια κόστους/);
 });
 test('wiring: disabled by default everywhere; no GitHub, merge, deploy or model in the mechanism',()=>{
  const src=f=>fs.readFileSync(f,'utf8');
- assert.match(src('server/render-matt.cjs'),/if\(req\.url==='\/skills\/proposals\/submit'\)/);
+ assert.match(src('server/render-matt.cjs'),/if\(req\.url==='\/skills\/proposals\/submit'\|\|req\.url==='\/skills\/proposals\/revise-public-text'\)/);
  assert.match(src('sql/paperworld_skill_ledger_v6.sql'),/proposals_enabled boolean not null default false/);
  assert.match(src('js/cloud.js'),/if\(!Array\.isArray\(s\)\|\|s\[0\]\?\.proposals_enabled!==true\)return \{enabled:false,proposals:\[\]\}/);
  for(const f of ['server/skills/proposals/proposal-submit.cjs','js/skill-proposals.js','sql/paperworld_skill_ledger_v6.sql']){
@@ -151,4 +157,71 @@ test('wiring: disabled by default everywhere; no GitHub, merge, deploy or model 
  }
  assert.match(src('js/town-hall-interior.js'),/props\.hidden=!n/,'the Town Hall button only appears when there are proposals');
  assert.match(src('index.html'),/js\/skill-proposals\.js\?v=1/);
+});
+
+// ---------- review fixes (#357) ----------
+test('stored hashes are the hashes of the stored content; the evidence equals the recomputed snapshot',async()=>{
+ const {api,calls}=setup();await send(api);
+ const b=JSON.parse(calls.find(c=>c.path.endsWith('/rpc/paperworld_skill_proposal_submit_v1')).body);
+ const h=t=>crypto.createHash('sha256').update(t,'utf8').digest('hex');
+ assert.equal(b.p_proposal.diff_sha256,h(b.p_details.diff));assert.equal(b.p_details.public_draft_sha256,h(b.p_details.public_draft));
+ const e=b.p_proposal.evidence,a=b.p_analysis;
+ assert.deepEqual([e.rated,e.independentRequests,e.runs,e.distinctWeeks,e.model,e.surface,e.attributed,e.distinctBriefs],
+  [a.rated,a.independent_requests,a.runs,a.distinct_weeks,a.model,a.surface,a.reason_counts[e.reason].attributed,a.reason_counts[e.reason].distinctBriefs]);
+ // The SQL v6 submit recomputes both hashes itself and compares every evidence field with the snapshot.
+ const sql=fs.readFileSync('sql/paperworld_skill_ledger_v6.sql','utf8');
+ for(const re of [/\(p_proposal->>'diff_sha256'\) is distinct from public\.paperworld_sha256_text\(p_details->>'diff'\)/,
+  /\(p_details->>'public_draft_sha256'\) is distinct from public\.paperworld_sha256_text\(p_details->>'public_draft'\)/,
+  /\(e->>'rated'\) is distinct from \(p_analysis->>'rated'\)/,/\(e->>'attributed'\) is distinct from \(p_analysis->'reason_counts'->rsn->>'attributed'\)/])assert.match(sql,re);
+});
+test('weeks and cooldowns are Europe/Amsterdam in SQL; activation is fail-closed; apply is impossible until real evaluations exist',()=>{
+ const sql=fs.readFileSync('sql/paperworld_skill_ledger_v6.sql','utf8');
+ const code=sql.split('\n').filter(l=>!/^\s*--/.test(l)).join('\n');
+ assert.match(code,/date_trunc\('week',pg_catalog\.now\(\) at time zone 'Europe\/Amsterdam'\)/);
+ assert.match(code,/cooldown_until=public\.paperworld_amsterdam_today\(\)\+28/);assert.doesNotMatch(code,/current_date|now\(\)\+interval/);
+ assert.match(code,/coalesce\(\(select s\.proposals_enabled from public\.paperworld_skill_evolution_settings_v1 s where s\.id\),false\)/);
+ assert.doesNotMatch(code,/if not \(select proposals_enabled/,'no NULL-passes-through guard');
+ const guards=[...code.matchAll(/create or replace function public\.(paperworld_skill_[a-z0-9_]+)\(/g)].map(m=>m[1])
+  .filter(n=>/submit|decide|revise|apply|ab_choose/.test(n));
+ for(const n of guards){const body=code.slice(code.indexOf('function public.'+n+'('));assert.match(body.slice(0,900),/if not public\.paperworld_skill_proposals_enabled\(\) then return '\{"state":"disabled"\}'/,n)}
+ const apply=code.slice(code.indexOf('function public.paperworld_skill_apply_approve_v1('),code.indexOf('revoke all on function public.paperworld_skill_apply_approve_v1'));
+ assert.match(apply,/return '\{"state":"evaluation_not_connected"\}'::jsonb;\nend/);assert.doesNotMatch(apply,/update |insert /,'apply writes nothing');
+ assert.doesNotMatch(code,/evaluation_complete/,'no boolean "evaluation complete" anywhere');
+ assert.match(code,/pg_advisory_xact_lock\(pg_catalog\.hashtextextended\('paperworld_skill_proposal:'\|\|p_owner::text\|\|':'\|\|coalesce\(dir,''\)\|\|':'\|\|coalesce\(sk,''\),0\)\)/,
+  'lock per owner/Director/skill (not model, surface or week)');
+ // Every refusal returns before the first insert.
+ const sub=code.slice(code.indexOf('function public.paperworld_skill_proposal_submit_v1('),code.indexOf('revoke all on function public.paperworld_skill_proposal_submit_v1'));
+ const firstWrite=sub.search(/\ninsert into |\ndelete from |\n if found then delete/);
+ for(const st of ['not_a_candidate','bad_week','integrity','cooldown_after_rejection','open_proposal','already_proposed_this_week'])
+  assert.ok(sub.indexOf('"state":"'+st+'"')>0&&sub.indexOf('"state":"'+st+'"')<firstWrite,st+' before any write');
+});
+test('"changes requested" is not a dead end: a privacy-checked revised text becomes a new version (same switches)',async()=>{
+ const PID='d0000000-0000-4000-8000-000000000123';
+ const T='> ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί. Δεν έχει δημοσιευτεί.\n# Skill songwriting: v1.1 → v1.2\nΣυντομότερα κουπλέ.\nΑπό `'+ACTIVE_SHA+'`.';
+ function rv({env={PAPERWORLD_SKILL_PROPOSALS:'on'},dbFlag=true,found=true,rpcState='revised'}={}){
+  const calls=[];
+  const fetcher=async(url,o)=>{const u=new URL(url);calls.push({path:u.pathname,method:o.method,apikey:o.headers.apikey,auth:o.headers.Authorization,body:o.body});
+   const json=b=>({ok:true,status:200,json:async()=>b});
+   if(u.pathname.endsWith('/paperworld_skill_evolution_settings_v1'))return json([{proposals_enabled:dbFlag}]);
+   if(u.pathname.endsWith('/paperworld_skill_proposals_v1'))return json(found?[{id:PID,from_content_sha256:ACTIVE_SHA,to_content_sha256:'f'.repeat(64),diff_sha256:'9'.repeat(64)}]:[]);
+   if(u.pathname.endsWith('/rpc/paperworld_skill_public_text_revise_v1'))return json({state:rpcState,textVersion:2});
+   throw Error('unexpected '+u.pathname)};
+  return {calls,api:makeProposalSubmit({fetcher,env,secret:'sb_secret_SYNTHETIC',warn:()=>{},guard:{authenticate:async()=>({ownerId:OWNER})},evolution:{handle:async()=>({})}})};
+ }
+ const go=(x,body={proposalId:PID,publicText:T})=>x.api.handleRevise({headers:{origin:ORIGIN,authorization:BEARER},body:JSON.stringify(body)});
+ assert.equal((await go(rv({env:{}}))).status,404);assert.equal((await go(rv({dbFlag:false}))).status,403);
+ assert.equal((await go(rv({found:false}))).status,404,'only the owner\'s proposal (RLS read)');
+ for(const [text,code] of [[T.replace('> ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί.','# no header'),'public_text:draft_header_missing'],
+  [T+'\nContact owner@example.com','public_text:personal_pattern:email'],[T+'\n'+'b'.repeat(64),'public_text:unexpected_hash'],
+  [T+'\nΌπως είπε η σημείωσή σου','public_text:private_source_reference'],[T+'\nhttps://example.com','public_text:link']]){
+  const x=rv();const r=await go(x,{proposalId:PID,publicText:text});
+  assert.equal(r.status,422,code);assert.ok(r.body.problems.includes(code),code+' '+JSON.stringify(r.body));
+  assert.equal(x.calls.filter(c=>c.path.includes('/rpc/')).length,0,'nothing stored');
+ }
+ const ok=rv();const r=await go(ok);
+ assert.deepEqual(r,{status:200,body:{state:'revised',textVersion:2}});
+ const w=ok.calls.find(c=>c.path.endsWith('/rpc/paperworld_skill_public_text_revise_v1'));
+ assert.equal(w.apikey,'sb_secret_SYNTHETIC');assert.deepEqual(JSON.parse(w.body),{p_owner:OWNER,p_id:PID,p_text:T});
+ for(const s of ['no_changes_requested','text_unchanged','proposal_not_approved'])assert.equal((await go(rv({rpcState:s}))).body.error,s);
+ assert.equal((await go(rv(),{proposalId:PID,publicText:T,extra:1})).status,400);
 });

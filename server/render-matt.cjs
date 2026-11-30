@@ -345,7 +345,7 @@ function createRenderMattServer({oauth=createGithubOAuth({
   }
   // Skills Engine V2 PR 6: submit a Developer-authored proposal. DISABLED by default (404 unless
   // PAPERWORLD_SKILL_PROPOSALS=on, and the database flag must be on too); server-verified; no AI, no PR, no merge.
-  if(req.url==='/skills/proposals/submit'){
+  if(req.url==='/skills/proposals/submit'||req.url==='/skills/proposals/revise-public-text'){
    const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
      'Access-Control-Allow-Origin':APP_ORIGIN,'Cache-Control':'no-store',
      'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body))};
@@ -358,7 +358,7 @@ function createRenderMattServer({oauth=createGithubOAuth({
    try{
     for await(const chunk of req){body+=chunk;if(body.length>48*1024)return reply(413,{error:'invalid_body'})}
     stage='init';const api=getProposalSubmit();
-    stage='handle';const result=await api.handle({headers:req.headers,body});
+    stage='handle';const result=req.url==='/skills/proposals/submit'?await api.handle({headers:req.headers,body}):await api.handleRevise({headers:req.headers,body});
     return reply(result.status,result.body);
    }catch(_){
     try{console.warn('[skill-proposal-submit] route',stage)}catch(__){}

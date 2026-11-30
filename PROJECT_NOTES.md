@@ -1338,3 +1338,29 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - **Real mobile browser test** `tests/browser/skills-v2-townhall.browser.cjs` (Pixel 7, offline; new CI step): no button while off; the card; A/B request; a stale refusal; the three steps; apply impossible until the evaluation is complete; reclassify; no overflow; no network.
   - `npm test` passes 1176/1176, and the golden prompts are unchanged.
 - **After merge (ChatGPT):** install SQL v6 (the flag stays **false**) and deploy Render **without** `PAPERWORLD_SKILL_PROPOSALS`. Turning anything on needs Phase 0 plus explicit owner approval.
+- **Review fixes for #357** (ChatGPT). Still disabled, with no real proposals, no AI and nothing published.
+  1. **Submit writes nothing on a refusal:**
+     - every refusal is checked **before the first write**: not a candidate, wrong week, integrity, cooldown, open proposal, already proposed this week, snapshot in use;
+     - a trigger makes an analysis snapshot **immutable once a proposal links it** (`skill_analysis_snapshot_immutable`);
+     - an existing unlinked snapshot for the same key is replaced, never a linked one.
+  2. **A transaction-level advisory lock per owner × Director × skill** (`pg_advisory_xact_lock`), whatever the model, surface or week. The test sees the lock held inside the transaction and released after it.
+  3. **Fail-closed activation:**
+     - `paperworld_skill_proposals_enabled()` = `coalesce(flag, false)`, so it is false even when the settings row is **missing** (tested by deleting the row);
+     - every v6 RPC uses it, and **the v5 A/B choice RPC now uses it too**;
+     - the client and the server also require `proposals_enabled === true`.
+  4. **"Changes requested" is not a dead end:**
+     - the public text now lives in `paperworld_skill_public_text_versions_v1` (owner-only; v1 is the submitted draft);
+     - after changes are requested, the server (`POST /skills/proposals/revise-public-text`, same two switches, an owner-token read of the proposal, then `checkRevisedPublicText`: draft header, personal data, ids, links, private-source wording, owner text, only the proposal's own hashes) stores **version n+1**, which needs a **new approval** by its own sha256;
+     - the owner can **withdraw** at any time before an application approval (`decide_v2` `withdraw`, history event `withdrawn`).
+  5. **Approval to apply is impossible in this PR:** `paperworld_skill_apply_approve_v1` always answers `evaluation_not_connected` and writes nothing. The `evaluation_complete` boolean was removed. PR 7 must replace this with a check of real evaluation records (a finished blind A/B, matching hashes, every owner choice). The card shows no apply button.
+  6. **Hashes and evidence are checked by the database:**
+     - the database computes `sha256` itself (`paperworld_sha256_text`, built-in `sha256()`): the diff hash must equal the stored diff, and the public text hash the stored text, in the submit RPC and in insert/update triggers;
+     - the evidence must equal the immutable snapshot (rated, independent requests, runs, weeks, model, surface, attributed and distinct briefs for the reason), and the snapshot must be internally consistent;
+     - `paperworld_skill_proposal_verified()` also re-checks the diff hash and the evidence against the snapshot before any decision;
+     - the server compares the hashes too before storing.
+  7. **Europe/Amsterdam:** the proposal week must be the current Amsterdam week (`bad_week` otherwise), and the cooldown is the Amsterdam date + 28 days (`paperworld_amsterdam_today()` / `_week()`). There is no `current_date` and no UTC interval.
+  - **Tests:**
+    - the PostgreSQL v6 section is rewritten: missing settings row, A/B choice off, refusals write nothing and leave the linked snapshot unchanged, another model still open, the lock, hash mismatches, the Amsterdam week and cooldown, changes → revised v2 → stale → re-approve, apply refused, withdraw, the full history order, reclassify, reject, weekly;
+    - `tests/skill-proposal-decisions.test.cjs` now has 10 tests (hashes and evidence, SQL static checks, revise with privacy refusals);
+    - the mobile browser test covers changes → v2 → new approval, no apply button, and withdraw.
+    - `npm test` passes 1179/1179.

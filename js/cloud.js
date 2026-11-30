@@ -559,8 +559,9 @@
   // Skills Engine V2 PR 6: skill proposals for the Town Hall (owner-only, RLS).
   // Disabled by default: when the database flag is off nothing else is read.
   const SKILL_PROPOSAL_FIELDS='id,skill_name,week,status,revision,from_version,from_content_sha256,to_version,to_content_sha256,evidence,'+
-   'owner_category,cooldown_until,created_at,paperworld_skill_proposal_details_v1(diff,private_document,public_draft,public_draft_sha256,'+
-   'evaluation,expected,risks,rollback,ab_requested_at,public_text_status,evaluation_complete,apply_status)';
+   'owner_category,cooldown_until,created_at,paperworld_skill_proposal_details_v1(diff,private_document,'+
+   'evaluation,expected,risks,rollback,ab_requested_at,apply_status),'+
+   'paperworld_skill_public_text_versions_v1(version,public_text,public_text_sha256,status)';
   async function skillProposals(directorId){
    if(directorId!=='studio-director')return {enabled:false,proposals:[]};
    const s=await withAuth('/rest/v1/paperworld_skill_evolution_settings_v1?select=proposals_enabled&limit=1');
@@ -572,7 +573,7 @@
   const rev=v=>{if(!Number.isSafeInteger(v)||v<0)throw Error('Bad revision');return v};
   // Owner decisions: database RPCs only (ownership, integrity, revision and the append-only history are checked there).
   async function skillProposalDecide({id,decision,revision,category=null}={}){
-   if(!SKILL_UUID.test(id||'')||!['approve','reject','reclassify','request_ab'].includes(decision))throw Error('Bad decision');
+   if(!SKILL_UUID.test(id||'')||!['approve','reject','reclassify','request_ab','withdraw'].includes(decision))throw Error('Bad decision');
    const r=await withAuth('/rest/v1/rpc/paperworld_skill_proposal_decide_v2',{method:'POST',
     data:{p_id:id,p_decision:decision,p_expected_revision:rev(revision),p_category:decision==='reclassify'?category:null}});
    return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};

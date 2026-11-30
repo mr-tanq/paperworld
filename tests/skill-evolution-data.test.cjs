@@ -74,7 +74,8 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
   path.join('server','skills','skill-evolution-view.cjs')],'V2 stays off until the owner approves activation');
  const submit=fs.readFileSync(path.join('server','skills','proposals','proposal-submit.cjs'),'utf8');
  assert.match(submit,/if\(!isEnabled\(env\)\)return \{status:404/);assert.match(submit,/proposals_enabled!==true\)return deny\(403/);
- assert.equal([...submit.matchAll(/\/rest\/v1\/rpc\//g)].length,1,'one service-role RPC, nothing else written');
+ assert.deepEqual([...submit.matchAll(/\/rest\/v1\/rpc\/([a-z0-9_]+)/g)].map(m=>m[1]),['paperworld_skill_proposal_submit_v1','paperworld_skill_public_text_revise_v1'],
+  'two service-role RPCs (submit, revised public text), nothing else written');
  const app=fs.readFileSync(path.join('js','cloud.js'),'utf8');
  assert.deepEqual([...new Set([...app.matchAll(/rpc\/(paperworld_skill_[a-z0-9_]+)/g)].map(m=>m[1]))].sort(),
   ['paperworld_skill_apply_approve_v1','paperworld_skill_proposal_decide_v2','paperworld_skill_public_text_decide_v1','paperworld_skill_run_feedback'],

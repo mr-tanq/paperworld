@@ -228,6 +228,21 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  if(problems.length)return {ok:false,problems};
  return {ok:true,problems:[],proposal,row:toProposalRow(proposal),privateDocument:toPrivateDocument(proposal),publicDraft};
 }
+/* checkRevisedPublicText(text, {allowedHashes}) — a REVISED public text (after
+ * "changes requested") gets the same scans as the original: the draft header,
+ * personal data, ids, links, private-source wording, owner/project text, and no
+ * hash except the proposal's own (active, candidate, diff). */
+function checkRevisedPublicText(text,{allowedHashes=[]}={}){
+ if(typeof text!=='string'||!text.trim())return ['public_text:missing'];
+ const p=[];
+ if(text.length>8000)p.push('public_text:too_long');
+ if(!/^> ΠΡΟΣΧΕΔΙΟ: απαιτεί ανθρώπινο έλεγχο πριν δημοσιευτεί\./.test(text))p.push('public_text:draft_header_missing');
+ const allowed=new Set(allowedHashes.map(h=>String(h).toLowerCase()));
+ for(const m of text.matchAll(/[0-9a-f]{64}/gi))if(!allowed.has(m[0].toLowerCase()))p.push('public_text:unexpected_hash');
+ const stripped=text.replace(/[0-9a-f]{64}/gi,'');
+ for(const x of textProblems('public_text',stripped,8000,{kind:'skill'}))if(!x.endsWith(':missing'))p.push(x);
+ return [...new Set(p)];
+}
 function publicTextProblems(text,p){
  const allowed=new Set([p.active.contentSha256,p.candidate.contentSha256,p.candidate.diffSha256]);
  const out=[];
@@ -303,5 +318,5 @@ function toPublicDocument(p){
   'Αξιολόγηση: μη ολοκληρωμένη (εκκρεμεί: '+p.evaluation.pending.join(', ')+').',
   'Rollback: revert σε v'+p.rollback.toVersion+'.'].join('\n');
 }
-module.exports=Object.freeze({buildProposal,toProposalRow,toPrivateDocument,toPublicDocument,segmentDiff,textProblems,integrityProblems,
+module.exports=Object.freeze({buildProposal,checkRevisedPublicText,toProposalRow,toPrivateDocument,toPublicDocument,segmentDiff,textProblems,integrityProblems,
  storageReadiness,releaseReadiness,isEnabled,STANDARD_RISKS,TEXT_LIMITS,EVALUATION_STEPS,ENGINE_VERSION});
