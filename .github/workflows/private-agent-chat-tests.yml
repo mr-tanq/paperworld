@@ -114,6 +114,12 @@ on:
       - 'tests/skill-evolution-data.test.cjs'
       - 'tests/skill-signal-analyzer.test.cjs'
       - 'tests/skill-evals.test.cjs'
+      - 'tests/skill-evolution-view.test.cjs'
+      - 'tests/browser/**'
+      - 'js/skill-passport.js'
+      - 'js/cloud.js'
+      - 'js/cloud-ui.js'
+      - 'workspace.css'
       - 'scripts/skill-evals.cjs'
       - 'js/crow-studio-draft.js'
       - 'scripts/validate-skills.cjs'
@@ -294,6 +300,7 @@ jobs:
             tests/skill-evolution-data.test.cjs \
             tests/skill-signal-analyzer.test.cjs \
             tests/skill-evals.test.cjs \
+            tests/skill-evolution-view.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -383,6 +390,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Passport from Settings + feedback controls on a phone viewport
         run: node tests/browser/skills-v11.browser.cjs
+      - name: V2 Skill Evolution in the Passport on a phone viewport
+        run: node tests/browser/skills-v2-evolution.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)

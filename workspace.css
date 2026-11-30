@@ -380,4 +380,12 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-pp-row dd.pw-pp-unknown{color:var(--pw-text-3);font-weight:500}
 .pw-workspace .pw-pp-versions{font-size:13px;color:var(--pw-text-2)}
 .pw-workspace .pw-pp-versions summary{cursor:pointer;padding:6px 0;color:var(--pw-text-2)}
+.pw-workspace .pw-pp-evo-skill{display:flex;flex-direction:column;gap:8px;padding-top:10px;border-top:1px solid var(--pw-line)}
+.pw-workspace .pw-pp-evo-group{display:flex;flex-direction:column;gap:6px;padding:10px 12px;border-radius:14px;background:var(--pw-s2,rgba(255,255,255,.03));border:1px solid var(--pw-line)}
+.pw-workspace .pw-pp-evo-old{opacity:.75}
+.pw-workspace .pw-pp-evo-group .pw-pp-row dd{white-space:normal;max-width:60%}
+.pw-workspace .pw-pp-status{margin:0;font-size:14px;font-weight:650;color:var(--pw-text)}
+.pw-workspace .pw-pp-status-candidate{color:var(--pw-accent,var(--pw-text))}
+.pw-workspace .pw-pp-missing{color:var(--pw-text-2)!important;font-weight:500!important}
+.pw-workspace .pw-pp-warn{margin:0;padding:8px 10px;border-radius:10px;font-size:12.5px;line-height:1.4;color:var(--pw-text);background:rgba(255,190,80,.12);border:1px solid rgba(255,190,80,.35)}
 .pw-workspace .pw-pp-foot{margin:4px 2px 0;font-size:12px;line-height:1.45;color:var(--pw-text-3)}

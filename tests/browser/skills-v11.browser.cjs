@@ -43,7 +43,7 @@ const PASSPORT={directorId:'studio-director',window:'7d',enabled:true,truncated:
  await row.waitFor({timeout:10000});
  await row.locator('xpath=ancestor::*[.//button][1]').getByRole('button').first().click();
  await page.getByText('Σύνολο του Director').waitFor({timeout:10000});
- assert.equal(await page.locator('.pw-pp-card').count(),2,'summary + one skill card');
+ assert.equal(await page.locator('.pw-pp-card:not(.pw-pp-evo)').count(),2,'summary + one skill card (the V2 evolution section is separate)');
  assert.ok(await page.getByText('3 από 3 (100%)').first().isVisible());
  assert.ok(await page.getByText('Κλήσεις μοντέλου (κοινές του run)').isVisible());
  assert.equal(await page.evaluate(()=>window.__calls.passport[0]),'studio-director:7d');

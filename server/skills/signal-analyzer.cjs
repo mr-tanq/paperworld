@@ -34,7 +34,7 @@
  *  - private notes are never read (the input has no note column);
  *  - Dave and Mike (private projects) are never analysed.
  * Nothing here reads the network, writes a table or calls a model. */
-const ANALYZER_VERSION='v2.1';
+const ANALYZER_VERSION='v2.2';
 const DAY=86400000;
 const THRESHOLDS=Object.freeze({minIndependentRequests:20,minRated:10,minRatedShare:0.5,minWeeks:2,
  minPatternRequests:4,minPatternShare:0.30,minPatternBriefs:3,problemShare:0.25,
@@ -135,7 +135,9 @@ function analyseGroup(key,runs,activeEntry,now){
  if(patterns.length){
   if(!activeEntry){why.add('active_version_unknown');patterns.length=0}
   else if(!isActive){why.add('not_active_version');patterns.length=0}
-  else if(activeDays===null||activeDays<T.minActiveDays){why.add('active_less_than_7_days');patterns.length=0}
+  // Active, but WHEN it became active is not known: not an old version, just no candidate.
+  else if(activeDays===null){why.add('active_since_unknown');patterns.length=0}
+  else if(activeDays<T.minActiveDays){why.add('active_less_than_7_days');patterns.length=0}
  }
  let outcome;
  if(missing.length)outcome='insufficient_evidence';
@@ -144,7 +146,7 @@ function analyseGroup(key,runs,activeEntry,now){
  else outcome='no_change_needed';
  const counts=Object.fromEntries(Object.entries(reasonCounts).sort(([a],[b])=>a.localeCompare(b)).map(([r,c])=>[r,
   {needsWork:c.needsWork,attributed:c.attributed,shared:c.shared,unexplained:c.unexplained,distinctBriefs:c._unknownBrief?null:c._briefs.size}]));
- return {...key,active:isActive,activeDays:isActive?activeDays:null,runs:runs.length,independentRequests:reqs.length,rated:rated.length,
+ return {...key,active:isActive,activeSinceKnown:isActive&&activeDays!==null,activeDays:isActive?activeDays:null,runs:runs.length,independentRequests:reqs.length,rated:rated.length,
   useful:rated.length-needsWork.length,needsWork:needsWork.length,distinctWeeks:weeks.size,distinctBriefs:reqs.some(q=>!q.brief)?null:briefs.size,
   progress,missing,outcome,candidateReasons:outcome==='candidate'?patterns.sort():[],why:outcome==='unknown_attribution'?[...why].sort():[],
   reasonCounts:counts};
@@ -190,7 +192,8 @@ function proposalGate({analysis,proposals=[],now=Date.now()}={}){
  const T=THRESHOLDS,blockers=[];
  if(!analysis||analysis.outcome!=='candidate')blockers.push('not_a_candidate');
  if(!analysis||analysis.active!==true)blockers.push('not_active_version');
- if(!analysis||!(analysis.activeDays>=T.minActiveDays))blockers.push('active_less_than_7_days');
+ if(analysis&&analysis.active===true&&analysis.activeDays==null)blockers.push('active_since_unknown');
+ else if(!analysis||!(analysis.activeDays>=T.minActiveDays))blockers.push('active_less_than_7_days');
  const today=localDate(now),week=weekOf(new Date(now).toISOString());
  const mine=(Array.isArray(proposals)?proposals:[]).filter(p=>analysis&&p&&p.director_id===analysis.director_id&&p.skill_name===analysis.skill_name);
  if(mine.some(p=>p.status==='rejected'&&(typeof p.cooldown_until!=='string'||p.cooldown_until>today)))blockers.push('cooldown_after_rejection');

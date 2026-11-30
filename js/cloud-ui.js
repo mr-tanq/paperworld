@@ -441,6 +441,7 @@ window.PaperworldCloudUI={
  systemHealth:()=>client.systemHealth(),
  nativeSkillsProbe:()=>client.nativeSkillsProbe(),
  skillPassport:(id,window)=>client.skillPassport(id,window),
+ skillEvolution:id=>client.skillEvolution(id),
  skillRunsForMessages:ids=>client.skillRunsForMessages(ids),
  skillRunFeedback:p=>client.skillRunFeedback(p),
  proposeDirectorCorrection:(id,messageId,options)=>client.proposeDirectorCorrection(id,messageId,options),

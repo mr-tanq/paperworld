@@ -152,7 +152,10 @@ test('candidates only for the ACTIVE version, active for at least 7 days',()=>{
  const six=only(A.analyse({rows:ready(6,['weak_lyrics']),active:at(6),now:NOW}));
  assert.equal(six.outcome,'unknown_attribution');assert.deepEqual(six.why,['active_less_than_7_days']);assert.equal(six.activeDays,6);
  assert.equal(only(A.analyse({rows:ready(6,['weak_lyrics']),active:at(7),now:NOW})).outcome,'candidate');
- assert.equal(only(A.analyse({rows:ready(6,['weak_lyrics']),active:[{...ACTIVE[0],active_since:null}],now:NOW})).outcome,'unknown_attribution');
+ const noDate=only(A.analyse({rows:ready(6,['weak_lyrics']),active:[{...ACTIVE[0],active_since:null}],now:NOW}));
+ assert.equal(noDate.outcome,'unknown_attribution');assert.deepEqual(noDate.why,['active_since_unknown'],'unknown date is not an old version');
+ assert.equal(noDate.active,true);assert.equal(noDate.activeSinceKnown,false);
+ assert.deepEqual(A.proposalGate({analysis:noDate,now:NOW}).blockers,['not_a_candidate','active_since_unknown']);
 });
 test('proposal gate: candidate on the active version, 7 days, 4-week cooldown after a rejection, one per week, none open',()=>{
  const cand=only(an(ready(6,['weak_lyrics'])));
@@ -217,5 +220,6 @@ test('pure and inert: no network, no database writes, no model calls, not wired 
  const users=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
   if(e.isDirectory())walk(p);else if(/\.(c?js|mjs)$/.test(e.name)&&p!==path.join('server','skills','signal-analyzer.cjs')&&/signal-analyzer/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(users,[]);
+ // V2 PR 4: used only by the read-only Skill Evolution view (no writes, no proposals).
+ assert.deepEqual(users,[path.join('server','skills','skill-evolution-view.cjs')]);
 });

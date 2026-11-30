@@ -67,7 +67,11 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
   if(e.isDirectory()){walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|skill_evolution_v1|skill_proposal_decide|skill_ab_choose/.test(fs.readFileSync(p,'utf8')))hits.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(hits,[],'V2 stays in collection mode until the owner approves activation');
+ // V2 PR 4: the Skill Evolution view READS the history (owner token, GET only). Nothing writes.
+ assert.deepEqual(hits,[path.join('server','skills','skill-evolution-view.cjs')],'V2 stays in collection mode until the owner approves activation');
+ const view=fs.readFileSync(hits[0],'utf8');
+ assert.doesNotMatch(view,/method:'(POST|PATCH|PUT|DELETE)'|\/rpc\/|skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|service_role|SERVICE_ROLE/);
+ assert.equal([...view.matchAll(/method:'GET'/g)].length,1,'one GET reader');
 });
 test('SQL v5 hardening: additive, fixed empty search_path on every v4/v5 function, ownership-checked evaluation links',()=>{
  const sql=fs.readFileSync('sql/paperworld_skill_ledger_v5.sql','utf8');
