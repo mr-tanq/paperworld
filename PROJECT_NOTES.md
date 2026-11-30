@@ -1062,3 +1062,38 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - `tests/skill-evolution-data.test.cjs` (5);
   - the PostgreSQL test runs v4 twice on v1–v3 data and checks production-only facts, uniqueness, private Directors refused, the skill-only layer, eval-run-only links, the hidden blind order, one choice, owner-only decisions and a decision log, the append-only history, rollback hashes, and RLS.
   - `npm test` passes 1095/1095, and the 24 golden prompts are unchanged.
+
+## 2026-11-30 — Skills Engine V2 PR 2: Signal Analyzer + SQL v5 security hardening
+- **`sql/paperworld_skill_ledger_v5.sql`** (additive, safe to re-run; ChatGPT installs it after v4). **It must be installed before any blind A/B is activated.**
+  - **Fixed search path:**
+    - `paperworld_skill_evolution_append_only` gets an empty, fixed `search_path`; this was the Supabase advisor warning `function_search_path_mutable`.
+    - Every other v4 function also moves to `search_path=''`. Their bodies already use schema-qualified names.
+  - **Evaluation ownership is checked in the database:**
+    - An evaluation must belong to its proposal's owner. Its old version must be the proposal's baseline, and its new version the proposal's target once that is known.
+    - An item must belong to the owner of its evaluation.
+    - Each linked run must exist and belong to the **same owner**. It must be an evaluation run of the proposal's Director, with the evaluation's model when both are known.
+    - Sides A and B are different runs. A run is used by at most one item, on one side: an advisory lock plus two unique indexes.
+    - The owner, proposal and evaluation of an evaluation or item can never be moved.
+  - **`paperworld_skill_ab_choose`** accepts a choice only for a `blind_ab` evaluation in `awaiting_owner`, with both sides linked.
+  - **Existing rows:** v5 refuses to install if existing rows break these rules. There are none, because nothing writes these tables yet.
+  - **Re-installing:** re-running v4 after v5 undoes the hardening, so always re-run v5 after v4.
+- **`server/skills/signal-analyzer.cjs`** is pure and deterministic. It makes no AI calls, uses no network, writes nothing, and is not wired into anything yet.
+  - **Input and grouping:** it reads the production skill facts rows and produces one analysis per Director × skill × version × content sha × model × surface.
+  - **Experience:** experience is counted in **independent requests**. Retries of one request count once, and the request takes the rating of its latest rated run.
+  - **Thresholds:** 20 requests, 10 rated, at least 50% rated and 2 weeks (Amsterdam weeks). The progress against each threshold is reported.
+  - **Outcomes:**
+    - `insufficient_evidence` and `no_change_needed` are both valid; no proposal is ever required.
+    - `unknown_attribution` gives the reason: shared with other skills, not explained by this skill, "other" only, no reason given, briefs unknown, too few distinct briefs, or scattered reasons.
+    - `candidate` means at least 3 requests and at least 25% of the rated ones show the same reason, attributable to this skill **alone**, across at least 3 distinct briefs. It is evidence only, not a proposal.
+  - **`REASON_HYPOTHESES` maps a reason to a skill as a hypothesis:**
+    - `wrong_style` points to suno-prompting.
+    - `weak_lyrics` and `too_long` point to songwriting.
+    - `ignored_brief` and `incomplete_package` could be either skill.
+    - `other` points to nothing.
+  - **Exclusions:** Dave and Mike, evaluation runs, and runs with an unknown version or model are left out and counted, never guessed. Notes are never read.
+  - **Output:** aggregates only; no fingerprints, request keys, run ids or text. `toSnapshotRow` returns the shape of the v4 analysis table, but nothing writes it yet.
+- **Tests:**
+  - `tests/skill-signal-analyzer.test.cjs` (12);
+  - a v5 static test in `tests/skill-evolution-data.test.cjs`;
+  - the PostgreSQL test runs v5 twice and checks the empty search_path and every ownership refusal, on cross-owner, missing, other-Director, other-model and reused runs. It also checks that an evaluation or item cannot be moved, and that a choice needs both sides linked and an open blind A/B. Decisions still work under the empty search_path.
+  - `npm test` passes 1108/1108, and the golden prompts are unchanged.

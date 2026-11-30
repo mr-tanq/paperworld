@@ -328,4 +328,109 @@ DO $$ BEGIN
  ASSERT (SELECT cooldown_until IS NULL FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-000000000001');
 END $$;
 RESET ROLE;
+-- ---------- migration v5: security hardening (fixed search_path, evaluation ownership) ----------
+\ir ../../sql/paperworld_skill_ledger_v5.sql
+\ir ../../sql/paperworld_skill_ledger_v5.sql
+DO $$ BEGIN
+ ASSERT NOT EXISTS(SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public'
+  AND p.proname IN ('paperworld_skill_evolution_append_only','paperworld_skill_eval_runs_guard','paperworld_skill_evaluation_guard',
+   'paperworld_skill_proposal_decide','paperworld_skill_ab_choose')
+  AND NOT coalesce(p.proconfig,'{}'::text[]) @> array['search_path=""']),'every v4/v5 function has an empty, fixed search_path';
+ ASSERT (SELECT count(*) FROM pg_proc WHERE proname IN ('paperworld_skill_evolution_append_only','paperworld_skill_eval_runs_guard',
+  'paperworld_skill_evaluation_guard','paperworld_skill_proposal_decide','paperworld_skill_ab_choose'))=5;
+END $$;
+SET ROLE service_role;
+-- Owner 2 has an evaluation run and a proposal of their own; owner 1 a second proposal and spare runs.
+INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,run_purpose,requested_model) VALUES
+ ('e0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','studio-director','chat','on','evaluation','model-a'),
+ ('e0000000-0000-4000-8000-000000000004','11111111-1111-4111-8111-111111111111','studio-director','chat','on','evaluation','model-a'),
+ ('e0000000-0000-4000-8000-000000000005','11111111-1111-4111-8111-111111111111','listening-director','chat','on','evaluation','model-a'),
+ ('e0000000-0000-4000-8000-000000000006','11111111-1111-4111-8111-111111111111','studio-director','chat','on','evaluation','model-z'),
+ ('e0000000-0000-4000-8000-000000000007','22222222-2222-4222-8222-222222222222','studio-director','chat','on','evaluation','model-a');
+INSERT INTO public.paperworld_skill_proposals_v1(id,owner_id,director_id,skill_name,week,from_version,from_content_sha256,to_version,to_content_sha256,category,attribution,evidence) VALUES
+ ('d0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','studio-director','songwriting','2026-12-07','1.1',repeat('a',64),'1.2',repeat('f',64),'skill_weakness','attributed','{}'),
+ ('d0000000-0000-4000-8000-000000000009','22222222-2222-4222-8222-222222222222','studio-director','songwriting','2026-12-07','1.1',repeat('a',64),NULL,NULL,'skill_weakness','attributed','{}');
+INSERT INTO public.paperworld_skill_evaluations_v1(id,owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256,status) VALUES
+ ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','d0000000-0000-4000-8000-000000000003','blind_ab','synthetic','model-a',repeat('5',64),repeat('a',64),repeat('f',64),'awaiting_owner');
+DO $$
+DECLARE ok text;
+BEGIN
+ -- Evaluations: proposal owner, baseline and target versions.
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES ('22222222-2222-4222-8222-222222222222','d0000000-0000-4000-8000-000000000003','blind_ab','synthetic','model-a',repeat('5',64),repeat('a',64),repeat('f',64));
+  RAISE EXCEPTION 'evaluation of another owner''s proposal accepted'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_owner_mismatch',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES ('11111111-1111-4111-8111-111111111111','d0000000-0000-4000-8000-000000000003','deterministic','synthetic',NULL,NULL,repeat('b',64),repeat('f',64));
+  RAISE EXCEPTION 'wrong baseline accepted'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_wrong_versions',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES ('11111111-1111-4111-8111-111111111111','d0000000-0000-4000-8000-000000000003','deterministic','synthetic',NULL,NULL,repeat('a',64),repeat('e',64));
+  RAISE EXCEPTION 'wrong new version accepted'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_wrong_versions',SQLERRM; END;
+ BEGIN UPDATE public.paperworld_skill_evaluations_v1 SET owner_id='22222222-2222-4222-8222-222222222222' WHERE id='c0000000-0000-4000-8000-000000000003';
+  RAISE EXCEPTION 'evaluation moved to another owner'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_identity_immutable',SQLERRM; END;
+ -- Items: owner of the evaluation; runs of the same owner, Director and model; never reused.
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new) VALUES
+  ('c0000000-0000-4000-8000-000000000003','22222222-2222-4222-8222-222222222222','synthetic:storm',true);
+  RAISE EXCEPTION 'item of another owner accepted'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_item_owner_mismatch',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000007');
+  RAISE EXCEPTION 'another owner''s run linked'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_not_owned',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'00000000-0000-4000-8000-00000000dead');
+  RAISE EXCEPTION 'missing run linked'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_not_owned',SQLERRM;
+   WHEN foreign_key_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000005');
+  RAISE EXCEPTION 'other Director''s run linked'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_wrong_director',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000006');
+  RAISE EXCEPTION 'other model''s run linked'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_wrong_model',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000003');
+  RAISE EXCEPTION 'same run on both sides'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_reused',SQLERRM; END;
+ BEGIN INSERT INTO public.paperworld_skill_evaluation_items_v1(evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',true,'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000001');
+  RAISE EXCEPTION 'run of another item reused'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_reused',SQLERRM; END;
+ -- A valid item; then it cannot be moved, and its runs cannot be reused elsewhere.
+ INSERT INTO public.paperworld_skill_evaluation_items_v1(id,evaluation_id,owner_id,case_ref,a_is_new,run_a,run_b) VALUES
+  ('b0000000-0000-4000-8000-000000000003','c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:storm',false,
+   'e0000000-0000-4000-8000-000000000003','e0000000-0000-4000-8000-000000000004');
+ BEGIN UPDATE public.paperworld_skill_evaluation_items_v1 SET evaluation_id='c0000000-0000-4000-8000-000000000001' WHERE id='b0000000-0000-4000-8000-000000000003';
+  RAISE EXCEPTION 'item moved'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_identity_immutable',SQLERRM; END;
+ BEGIN UPDATE public.paperworld_skill_evaluation_items_v1 SET run_a='e0000000-0000-4000-8000-000000000004',run_b='e0000000-0000-4000-8000-000000000003'
+  WHERE id='b0000000-0000-4000-8000-000000000001';
+  RAISE EXCEPTION 'runs reused by an update'; EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_run_reused',SQLERRM; END;
+ -- Swapping its own two sides is still one use per run.
+ UPDATE public.paperworld_skill_evaluation_items_v1 SET run_a='e0000000-0000-4000-8000-000000000004',run_b='e0000000-0000-4000-8000-000000000003'
+  WHERE id='b0000000-0000-4000-8000-000000000003';
+ INSERT INTO public.paperworld_skill_evaluation_items_v1(id,evaluation_id,owner_id,case_ref,a_is_new,run_a) VALUES
+  ('b0000000-0000-4000-8000-000000000004','c0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','synthetic:half',true,NULL);
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000003','a')->>'state'='not_open','another owner cannot choose';
+END $$;
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000004','a')->>'state'='not_open','both sides must be linked';
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000003','tie')->>'state'='recorded';
+ ASSERT (SELECT owner_choice FROM public.paperworld_skill_evaluation_items_v1 WHERE id='b0000000-0000-4000-8000-000000000003')='tie';
+ BEGIN PERFORM a_is_new FROM public.paperworld_skill_evaluation_items_v1; RAISE EXCEPTION 'blind order readable';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ -- Decisions still work under the empty search_path.
+ ASSERT public.paperworld_skill_proposal_decide('d0000000-0000-4000-8000-000000000003','reject')->>'state'='rejected';
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ BEGIN
+ ASSERT (SELECT cooldown_until=(now()+interval '28 days')::date FROM public.paperworld_skill_proposals_v1 WHERE id='d0000000-0000-4000-8000-000000000003');
+ UPDATE public.paperworld_skill_evaluations_v1 SET status='done' WHERE id='c0000000-0000-4000-8000-000000000003';
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_ab_choose('b0000000-0000-4000-8000-000000000004','a')->>'state'='not_open','closed evaluation takes no choice';
+END $$;
+RESET ROLE;
 SELECT 'skill ledger sql ok';

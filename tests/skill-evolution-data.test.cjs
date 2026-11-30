@@ -69,3 +69,20 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
  walk('server');walk('js');walk('supabase/functions');
  assert.deepEqual(hits,[],'V2 stays in collection mode until the owner approves activation');
 });
+test('SQL v5 hardening: additive, fixed empty search_path on every v4/v5 function, ownership-checked evaluation links',()=>{
+ const sql=fs.readFileSync('sql/paperworld_skill_ledger_v5.sql','utf8');
+ const code=sql.split('\n').filter(l=>!/^\s*--/.test(l)).join('\n');
+ assert.doesNotMatch(code,/\b(delete\s+from|truncate|drop\s+table|drop\s+column|drop\s+policy|drop\s+function)\b/i);
+ for(const m of code.matchAll(/\bdrop\s+(\w+)\s+if exists/gi))assert.equal(m[1].toLowerCase(),'trigger');
+ for(const m of code.matchAll(/create or replace function (public\.\w+)\([^)]*\)\s*returns \w+ language \w+( security definer)? set search_path=''/g))assert.ok(m[1]);
+ assert.equal([...code.matchAll(/create or replace function/g)].length,[...code.matchAll(/create or replace function [^$]*?set search_path=''/g)].length,
+  'every function in v5 has an empty search_path');
+ assert.match(code,/alter function public\.paperworld_skill_proposal_decide\(uuid,text,text\) set search_path='';/);
+ assert.match(code,/function public\.paperworld_skill_evolution_append_only\(\)\s*returns trigger language plpgsql set search_path=''/);
+ for(const e of ['skill_eval_owner_mismatch','skill_eval_wrong_versions','skill_eval_item_owner_mismatch','skill_eval_run_not_owned',
+  'skill_eval_run_not_evaluation','skill_eval_run_wrong_director','skill_eval_run_wrong_model','skill_eval_run_reused','skill_eval_identity_immutable'])
+  assert.match(code,new RegExp("raise exception '"+e+"'"),e);
+ assert.match(code,/v\.kind='blind_ab' and v\.status='awaiting_owner'/,'a choice only for an open blind A/B');
+ const v4=fs.readFileSync('sql/paperworld_skill_ledger_v4.sql','utf8');
+ assert.match(v4,/paperworld_skill_evolution_append_only\(\)\s*returns trigger language plpgsql as/,'v4 is unchanged; v5 fixes it');
+});
