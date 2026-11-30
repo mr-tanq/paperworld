@@ -863,7 +863,8 @@ function renderPassport(){
  const host=el('div','pw-pp');body.append(host);passportHost=host;host.dataset.opened=String(state.passportOpened);
  const sp=window.PaperworldSkillPassport;
  if(!sp||typeof ui?.skillPassport!=='function'){host.append(empty('Δεν είναι διαθέσιμο.'));return}
- sp.mount(host,{load:(id,w)=>ui.skillPassport(id,w),directorId:state.passport,onSelect:id=>{state.passport=id},
+ sp.mount(host,{load:(id,w)=>ui.skillPassport(id,w),loadEvolution:typeof ui.skillEvolution==='function'?id=>ui.skillEvolution(id):null,
+  directorId:state.passport,onSelect:id=>{state.passport=id},
   directors:MEMBERS.filter(([id])=>id!=='matt').map(([id])=>({id,name:memberName(id),portrait:()=>portrait(id,'pw-mem-face')}))});
 }
 // ---------- Memory (native page, replaces the old memory desk) -------------

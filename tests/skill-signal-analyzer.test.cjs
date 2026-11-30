@@ -217,5 +217,6 @@ test('pure and inert: no network, no database writes, no model calls, not wired 
  const users=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
   if(e.isDirectory())walk(p);else if(/\.(c?js|mjs)$/.test(e.name)&&p!==path.join('server','skills','signal-analyzer.cjs')&&/signal-analyzer/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(users,[]);
+ // V2 PR 4: used only by the read-only Skill Evolution view (no writes, no proposals).
+ assert.deepEqual(users,[path.join('server','skills','skill-evolution-view.cjs')]);
 });

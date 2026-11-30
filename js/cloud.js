@@ -545,6 +545,17 @@
    if(data.directorId!==directorId||data.rules?.noScores!==true||data.rules?.unknownIsNull!==true)throw Error('Unverified passport');
    return data;
   }
+  // Skills Engine V2: Skill Evolution view (read-only, no AI, no proposals).
+  // All-time per skill: collection progress, exclusions, history, active_since.
+  async function skillEvolution(directorId){
+   await ensureAuth();
+   const response=await fetcher(MATT_ORIGIN+'/skills/evolution',{method:'POST',redirect:'error',
+    headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify({directorId})});
+   let data={};try{data=await response.json()}catch(_){}
+   if(!response.ok)throw Error((data.error||'Evolution unavailable')+' (HTTP '+response.status+')');
+   if(data.directorId!==directorId||data.rules?.noScores!==true||data.rules?.noProposals!==true||data.rules?.ownerOnly!==true)throw Error('Unverified evolution view');
+   return data;
+  }
   // Skills Engine V1.1: which of these messages have a linked, finished run
   // (RLS: only the owner's own). Ids + latest choice only, never notes.
   const SKILL_UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
@@ -1118,7 +1129,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillRunsForMessages,skillRunFeedback,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillRunsForMessages,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

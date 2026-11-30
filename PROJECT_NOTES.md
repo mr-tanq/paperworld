@@ -1179,3 +1179,46 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   4. **Agreed change size** (approved plan: "about 5 lines at a time", one segment): `CHANGE_LIMITS` = 1 segment, at most 5 changed lines (an LCS line diff, so a replaced line counts once) and at most 800 added characters. The codes are `too_many_segments_changed`, `too_many_lines_changed` and `too_much_text_added`, and `checkCandidate` reports `change`.
   5. **Labelled as deterministic checks:** every result carries `basis` = `deterministic_checks`, with "format and rule conformance only" and does-not-prove `creative_quality`, `musical_fit`, `full_brief_compliance`. Each check has `type: 'deterministic'`, and two checks are renamed to say what they check: `brief_terms_present` (was `brief_reflected`) and `answer_min_length` (was `answers`). The quality judgement stays with the owner's blind A/B.
   6. **Tests:** `tests/skill-evals.test.cjs` now has 20 tests. `npm test` passes 1136/1136, and the golden prompts and both skills are unchanged.
+
+## 2026-12-01 — Skills Engine V2 PR 4: Skill Evolution History & Collection Progress in the Passport
+- **New endpoint `POST /skills/evolution {directorId}`** (`server/skills/skill-evolution-view.cjs`, route in `render-matt.cjs`). It is read-only: no AI, no proposal, no writes.
+  - **Owner-only:** every read is a GET with the **owner's token** (RLS), never the service role.
+  - **Who is included:** Crow is the only pilot. Dave and Mike return `private_excluded` and the other Directors `not_in_v2_pilot`, in both cases without any read.
+  - **Runs:** all production facts are read with **keyset pagination** (started_at, run_id, oldest first), 1000 rows per page, at most 20 pages.
+    - If the cap is reached, `data.complete` is false, each analysis gets `dataComplete:false`, the counts are lower bounds, and **no candidate is shown** (it becomes `unknown_attribution` with the reason `data_incomplete`).
+  - **History:** `paperworld_skill_evolution_v1` is read by seq, with pagination. If the read fails, the answer says `historyUnavailable` and nothing is invented.
+  - **Analyzer:** the Signal Analyzer runs over all of it. The answer holds, per skill:
+    - the active version from Crow's real composition (manifest) and its `active_since` provenance;
+    - one analysis per version × model × surface, with progress, the missing thresholds, the outcome, the `why`, and the candidate reasons;
+    - the history.
+    - Also included: the exclusions by reason, the thresholds, and the rules `noScores` / `ownerOnly` / `noProposals` / `readOnly`.
+    - It contains aggregates only, with no fingerprints, request keys, run ids or notes.
+  - **`active_since` provenance** (never guessed):
+    1. `evolution_history`: the latest baseline / deployed / rolled_back event, if its version and content sha equal the active ones. Otherwise `history_mismatch` (unknown).
+    2. `first_observed_run`: with no history, the first production run of the active version after the last run of any other version ("at least since"). This is used only when all runs were read; otherwise `runs_incomplete`.
+    3. Otherwise `unknown`. Without `active_since` there is never a candidate.
+  - **Today:** there are no history events yet, so the source will be `first_observed_run` once Crow has runs. Recording a `baseline` event would need a separate, approved write; it is not part of this PR.
+- **Client and UI:**
+  - `cloud.js` has `skillEvolution(id)` and verifies the rules; `cloud-ui.js` exposes it; `workspace.js` passes `loadEvolution`.
+  - `js/skill-passport.js` adds `toEvolutionView` and a section **«Εξέλιξη skills»**, all-time and loaded once per Director (not per period). It shows:
+    - the active version and since when, with the provenance in words;
+    - per group: the status (the 4 outcomes in Greek; a candidate is shown as "Υποψήφιο για μελέτη (όχι πρόταση)"), the progress as "X από Y" with «λείπει» marked, the counts, the why, and the recurring reason with the same labels as the feedback buttons;
+    - the evolution history, or "Κανένα γεγονός ακόμα";
+    - «Τι δεν μετράει» (only the reasons with a count above zero);
+    - «Τι χρειάζεται για μελέτη αλλαγής», and an incomplete-data warning.
+    - There are no buttons and no scores. An error in this section does not break the rest of the Passport.
+  - CSS is in `workspace.css`.
+- **Tests:**
+  - `tests/skill-evolution-view.test.cjs` (11): owner/GET-only, the pilot and exclusions, pagination across 3 pages, the cap giving incomplete with no candidate, `active_since` provenance, the connection to the analyzer, all 4 outcomes, failure handling, the real Crow manifest, view labels, and the wiring.
+  - **The real mobile browser test** `tests/browser/skills-v2-evolution.browser.cjs` (Pixel 7, offline) has a new CI step in the skills-v11-browser job. It goes through Settings → Skill Passport and checks:
+    - the progress and the missing marks;
+    - the 4 states, the provenance, the history, the exclusions and the thresholds;
+    - no buttons and no overflow;
+    - the period change does not reload the evolution;
+    - Dave and Luna;
+    - the incomplete warning;
+    - the error case.
+  - The V1.1 browser test now counts the cards without the evolution section.
+  - The isolation tests allow only this read-only view as the analyzer user, Crow-manifest reader and history reader. They check GET only, no RPC, no proposals, and no service role.
+  - `npm test` passes 1147/1147, and the golden prompts are unchanged.
+- **After merge:** deploy Render (new endpoint); GitHub Pages updates on its own. There is no SQL.
