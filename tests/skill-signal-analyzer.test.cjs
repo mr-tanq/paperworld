@@ -221,5 +221,6 @@ test('pure and inert: no network, no database writes, no model calls, not wired 
   if(e.isDirectory())walk(p);else if(/\.(c?js|mjs)$/.test(e.name)&&p!==path.join('server','skills','signal-analyzer.cjs')&&/signal-analyzer/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
  // V2 PR 4: used only by the read-only Skill Evolution view (no writes, no proposals).
- assert.deepEqual(users,[path.join('server','skills','skill-evolution-view.cjs')]);
+ // V2 PR 5: and by the offline Developer proposal engine (closed by default, not wired).
+ assert.deepEqual(users.sort(),[path.join('server','skills','proposals','proposal-engine.cjs'),path.join('server','skills','skill-evolution-view.cjs')]);
 });
