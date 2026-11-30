@@ -1364,3 +1364,39 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
     - `tests/skill-proposal-decisions.test.cjs` now has 10 tests (hashes and evidence, SQL static checks, revise with privacy refusals);
     - the mobile browser test covers changes → v2 → new approval, no apply button, and withdraw.
     - `npm test` passes 1179/1179.
+
+## 2026-12-04 — Skills Engine V2 PR 7: blind A/B (DISABLED by default; no real AI call)
+- **State before this PR:** ChatGPT merged #357 and installed SQL v6. Both activation switches are off.
+- **`sql/paperworld_skill_ledger_v7.sql`** (additive, safe to re-run; install after v6). Every new RPC uses the fail-closed `paperworld_skill_proposals_enabled()`.
+  - **Evaluation lifecycle:**
+    1. **prepare:** service-role RPC `paperworld_skill_ab_prepare_v1`. It needs an A/B requested on a presented or approved, verified proposal, with no open evaluation. The model and surface must equal the evidence. There are **exactly 4 synthetic cases** (`synthetic:*` with their brief) and a random `a_is_new` from the server seed. The evaluation starts as `planned` with `cost_max_calls=8`.
+    2. **cost approval:** the owner's **separate** RPC `paperworld_skill_ab_cost_approve_v1(id, 8)`. The budget must be exactly 8. The status becomes `running`.
+    3. **claim:** service-role `paperworld_skill_ab_claim_v1` claims **one** slot per item × version. A started or failed slot is never claimed again, and the database holds the budget.
+    4. **record:** service-role `paperworld_skill_ab_record_v1`. It requires the same model and the side's **exact skill content hash**. It inserts an **evaluation run** (`run_purpose='evaluation'`, never production), links it to `run_a`/`run_b` by `a_is_new`, and stores an **A/B output** (side a/b; sha256 computed by the database; immutable). After 8 replies the status is `awaiting_owner`.
+    5. **fail:** service-role `paperworld_skill_ab_fail_v1` sets the slot to failed and the evaluation to **cancelled**. Nothing is retried; a new A/B needs a new prepare and a new cost approval.
+    6. **choices:** the owner uses `paperworld_skill_ab_choose`: A / B / tie / both insufficient, once per item. The order stays hidden: column grants hide it, and the call slots table cannot be read by the owner.
+    7. **finish:** `paperworld_skill_ab_finalize_v1` needs all 4 choices. It sets the status to `done`, stores `result` (new / old wins, ties, both insufficient, and per item which side was new; the **reveal happens only now**), and adds the `evaluated` event.
+    8. **cancel:** `paperworld_skill_ab_cancel_v1`, by the owner.
+  - **Approval to apply:** `paperworld_skill_ab_verified()` now checks the real records: the A/B is done, the eval set is synthetic, the cost was approved, 8 succeeded and 0 failed, the old/new hashes equal the proposal's, the model and surface match, the settings sha is present, there are 4 items each with a choice, there are 8 succeeded evaluation runs of the owner with the right model **and the right skill hash on the right side**, and there are 8 outputs whose hashes match their text. The latest public text must be approved and the proposal approved. Then `apply_approved` is only recorded; **nothing merges or deploys**.
+  - **Linked analysis snapshots cannot be DELETED** (trigger), except when the owner's account itself is deleted (cascade; tested).
+  - **The evidence is verified field by field** against the snapshot (`paperworld_skill_evidence_matches`): no extra keys; reason, attributed, shared, distinct briefs, rated, independent requests, runs, weeks, model and surface equal; needs work between the reason's needs work and rated; causality and verification values. It is checked by a trigger on proposal insert and in `paperworld_skill_proposal_verified()`.
+  - New history events: `ab_prepared`, `ab_cost_approved`, `ab_cancelled`.
+- **`server/skills/evals/ab-runner.cjs`**, routes `POST /skills/ab/prepare` and `POST /skills/ab/next`.
+  - **Switches:** both switches are required. The model function (`makeCopilotGenerate`) is created **only** when `PAPERWORLD_SKILL_PROPOSALS=on`. A call also needs `PAPERWORLD_COPILOT_BUDGET_VERIFIED=yes`, checked before any slot is claimed, and `PAPERWORLD_AB_SEED` (≥32 characters) for the order.
+  - **Rebuilding the candidate:** it is rebuilt from the stored diff. The old side must be exactly today's segment, the active hash must equal `from`, and the candidate's `checkCandidate` must pass with exactly `to`.
+  - **One model call per request:** claim → compose Crow's context from the active or candidate skills → check the manifest hash equals the slot's → `buildEvalPrompt` (the same frame and synthetic brief, no memory or history) → **one** `generate` → record. An error or empty reply calls fail: **no retry**.
+  - **Same prompt for both versions:** the two prompts differ **only** in the skill segment (tested). Same model; same settings (`currentSettings`, recorded on the evaluation).
+- **App:** the Town Hall card has a «Τυφλή σύγκριση A/B» section:
+  - «Ετοίμασε τη σύγκριση»;
+  - the cost, "έως 8 κλήσεις… Καμία κλήση πριν την έγκρισή σου. Καμία αυτόματη επανάληψη", approved with two taps;
+  - «Ξεκίνα τις κλήσεις», one request per call, stopping at the first failure;
+  - the blind choices (A / B / Ισοπαλία / Και τα δύο ανεπαρκή);
+  - «Ολοκλήρωση σύγκρισης», then the reveal;
+  - only then «Εγκρίνω την εφαρμογή».
+  - The cloud client has the prepare, next, cost, choose, finish and cancel calls. Cache bust; `skill-proposals.js?v=2-ab`.
+- **Tests:**
+  - PostgreSQL v7 (run twice): evidence mismatch, extra key and needs work out of range; delete guard and account cascade; prepare rules; no claim before the cost; budget exactly 8; the owner cannot read the order or the slots or claim; 8 single claims and records with the model and hash checks; never in production facts; run_a has the right version; outputs immutable; finish needs all 4; the reveal; apply needs the public text, a done A/B and untampered runs; the history order; failure → cancelled, no retry, a new A/B needs a new cost approval; owner cancel; fail-closed.
+  - `tests/skill-ab-runner.test.cjs` (8): the switches, seed, model and budget; rebuilding the candidate; the prepare plan and settings; 8 calls with identical prompts except the skill and the right hashes; failure not retried; no call unless running; the wiring; the card view.
+  - The mobile browser test `tests/browser/skills-v2-ab.browser.cjs` (new CI step): the full flow plus a failed call with no retry.
+  - `npm test` passes 1187/1187.
+- **After merge (ChatGPT):** install SQL v7 and deploy Render, with the switches **off** and no `PAPERWORLD_AB_SEED` needed yet. A real A/B needs Phase 0, activation approval, `PAPERWORLD_AB_SEED`, and then the owner's own cost approval in the card.

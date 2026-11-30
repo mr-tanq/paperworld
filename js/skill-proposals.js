@@ -4,7 +4,11 @@
  * risks and the rollback. Three SEPARATE approvals, in order:
  *   1. the proposal itself: Εγκρίνω / Όχι / Άλλαξε κατηγορία / Θέλω σύγκριση A/B;
  *   2. the exact public text (by its sha256), before any pull request exists;
- *   3. applying it — IMPOSSIBLE until PR 7 connects real evaluation records.
+ *   3. applying it — only after a finished blind A/B; the database verifies
+ *      the real evaluation records (runs, hashes, every choice) again.
+ * Blind A/B (PR 7): prepare -> the owner's SEPARATE cost approval (8 calls)
+ * -> one server request per call (never retried) -> the owner chooses A / B /
+ * tie / both insufficient without knowing which is new -> finish -> reveal.
  * "Changes requested" is never a dead end: a revised text arrives as a new
  * version for a new approval, or the owner withdraws the proposal.
  * Every decision is a database RPC with the revision the owner saw (a stale
@@ -27,7 +31,15 @@ const RESULT={approved:'Η πρόταση εγκρίθηκε. Η εφαρμογ�
  evaluation_not_connected:'Δεν γίνεται ακόμα: η εφαρμογή θέλει ολοκληρωμένη αξιολόγηση με πραγματικά αποτελέσματα (έρχεται σε επόμενο βήμα).',
  withdrawn:'Η πρόταση αποσύρθηκε. Τίποτα δεν άλλαξε.',public_text_not_approved:'Πρώτα χρειάζεται έγκριση του δημόσιου κειμένου.',
  proposal_not_approved:'Πρώτα χρειάζεται έγκριση της πρότασης.',text_changed:'Το κείμενο άλλαξε· ξαναδές το.',unverified:'Η πρόταση δεν είναι επαληθευμένη από τον server.',
- disabled:'Οι προτάσεις είναι απενεργοποιημένες.',not_found:'Δεν βρέθηκε.',bad_category:'Μη έγκυρη κατηγορία.'};
+ disabled:'Οι προτάσεις είναι απενεργοποιημένες.',not_found:'Δεν βρέθηκε.',bad_category:'Μη έγκυρη κατηγορία.',
+ // V2 PR 7: blind A/B
+ planned:'Η σύγκριση ετοιμάστηκε. Καμία κλήση ακόμα: θέλει την έγκριση κόστους σου.',cost_approved:'Εγκρίθηκε το κόστος (έως 8 κλήσεις).',
+ recorded:'Καταγράφηκε μία απάντηση.',call_failed_not_retried:'Μια κλήση απέτυχε. Δεν επαναλαμβάνεται αυτόματα· η σύγκριση ακυρώθηκε.',
+ not_running:'Η σύγκριση δεν τρέχει.',nothing_left:'Όλες οι κλήσεις έγιναν.',budget_exhausted:'Έφτασε το όριο των 8 κλήσεων.',
+ evaluation_open:'Υπάρχει ήδη ανοιχτή σύγκριση.',ab_not_requested:'Πρώτα ζήτα σύγκριση A/B.',bad_budget:'Λάθος όριο κόστους.',
+ choices_missing:'Λείπουν επιλογές.',done:'Η σύγκριση ολοκληρώθηκε. Δες ποια ήταν η νέα έκδοση.',cancelled:'Η σύγκριση ακυρώθηκε.',
+ verify_github_zero_overage_budget:'Πρώτα χρειάζεται επιβεβαίωση του ορίου χρέωσης.',proposals_disabled:'Οι προτάσεις είναι απενεργοποιημένες.'};
+const CHOICE=[['a','A'],['b','B'],['tie','Ισοπαλία'],['both_insufficient','Και τα δύο ανεπαρκή']];
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
  incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
@@ -57,11 +69,26 @@ function toCards(data){
    risks:(Array.isArray(d?.risks)?d.risks:[]).slice(0,10).map(r=>String(r?.risk||'')+' → '+String(r?.mitigation||'')),
    rollback:d?.rollback?.toVersion?'Επιστροφή σε v'+d.rollback.toVersion+' ('+String(d.rollback.toContentSha256||'').slice(0,12)+'), με καταγραφή στο ιστορικό.':'—',
    abRequested:!!d?.ab_requested_at,publicDraft:String(text?.public_text||''),publicSha:String(text?.public_text_sha256||''),textVersion:text?.version||null,
-   privateDocument:String(d?.private_document||'')};
+   privateDocument:String(d?.private_document||''),ab:toAb(p,d)};
  });
 }
+// The latest blind A/B of a proposal: sides only; which side was new comes in `result`, when done.
+function toAb(p,d){
+ const evs=(Array.isArray(p.paperworld_skill_evaluations_v1)?p.paperworld_skill_evaluations_v1:[]).slice().sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+ const v=evs[0]||null;
+ const open=['presented','approved'].includes(p.status)&&d?.apply_status!=='approved';
+ if(!v)return {state:d?.ab_requested_at?'requested':'none',open};
+ const items=(v.paperworld_skill_evaluation_items_v1||[]).slice().sort((a,b)=>String(a.case_ref).localeCompare(String(b.case_ref))).map(i=>{
+  const outs=Array.isArray(i.paperworld_skill_eval_outputs_v1)?i.paperworld_skill_eval_outputs_v1:[];
+  return {id:i.id,brief:String(i.brief||''),choice:i.owner_choice||null,a:String(outs.find(o=>o.side==='a')?.reply||''),b:String(outs.find(o=>o.side==='b')?.reply||'')}});
+ const r=v.result||null;
+ return {state:v.status,open,id:v.id,model:String(v.model||''),done:num(v.calls_succeeded)??0,of:num(v.cost_max_calls)??8,items,
+  allChosen:items.length===4&&items.every(i=>i.choice),
+  result:r?{text:'Η νέα έκδοση προτιμήθηκε σε '+r.newWins+' από 4 · η παλιά σε '+r.oldWins+' · ισοπαλίες '+r.ties+' · και τα δύο ανεπαρκή '+r.bothInsufficient+'.',
+   items:(r.items||[]).map(x=>'Η νέα ήταν η '+String(x.newWasSide||'').toUpperCase()+' · η επιλογή σου: '+(CHOICE.find(c=>c[0]===x.choice)?.[1]||x.choice))}:null};
+}
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
-function mount(host,{load,decide,publicText,apply}={}){
+function mount(host,{load,decide,publicText,apply,ab=null}={}){
  const state={data:null,error:false,busy:false,message:'',confirm:null};
  async function refresh(){try{state.data=await load();state.error=false}catch(_){state.error=true}paint()}
  async function act(fn,args,key){
@@ -77,6 +104,55 @@ function mount(host,{load,decide,publicText,apply}={}){
   return button(armed?'Σίγουρα; '+label:label,cls+(armed?' pw-sp-armed':''),()=>{
    if(!armed){state.confirm=card.id+':'+key;paint();return}
    void act(fn,{...args,id:card.id,revision:card.revision},key)});
+ }
+ // Model calls: one request per call; stops at the first failure (never retried) or when all 8 are done.
+ async function runCalls(evalId){
+  if(state.busy||!ab?.next)return;state.busy=true;state.confirm=null;
+  let r={state:'error'};
+  for(let k=0;k<8;k++){
+   try{r=await ab.next(evalId)}catch(_){r={state:'error'}}
+   state.message=RESULT[r?.state]||'Δεν έγινε.';if(r?.state==='recorded')state.message='Κλήση '+r.done+' από '+r.of+' έγινε.';paint();
+   if(r?.state!=='recorded'||r.done>=r.of)break;
+  }
+  state.busy=false;await refresh();
+ }
+ function abSection(c){
+  const a=c.ab,box=el('div','pw-sp-ab');
+  const call=(fn,arg)=>void act(()=>fn(arg),{},'');
+  if(!a||a.state==='none')return null;
+  if(a.state==='requested'&&a.open){
+   box.append(el('p','','Ζήτησες τυφλή σύγκριση: 4 συνθετικά παραδείγματα, παλιά και νέα έκδοση, ίδιο μοντέλο και ίδιες ρυθμίσεις.'));
+   if(ab?.prepare)box.append(button('Ετοίμασε τη σύγκριση','',()=>call(ab.prepare,c.id)));
+  }
+  if(a.state==='planned'){
+   box.append(el('p','','Κόστος: έως 8 κλήσεις μοντέλου ('+a.model+'): 4 παραδείγματα × παλιά και νέα έκδοση. Καμία κλήση πριν την έγκρισή σου. Καμία αυτόματη επανάληψη.'));
+   box.append(confirmable(c,'ab_cost','Εγκρίνω το κόστος (8 κλήσεις)','pw-sp-primary',()=>ab.approveCost(a.id),{}),
+    confirmable(c,'ab_cancel','Ακύρωση σύγκρισης','',()=>ab.cancel(a.id),{}));
+  }
+  if(a.state==='running'){
+   box.append(el('p','','Κλήσεις: '+a.done+' από '+a.of+'. Κάθε κλήση γίνεται μία φορά· αν αποτύχει, η σύγκριση ακυρώνεται.'));
+   box.append(button(a.done?'Συνέχισε τις κλήσεις':'Ξεκίνα τις κλήσεις','pw-sp-primary',()=>void runCalls(a.id)),
+    confirmable(c,'ab_cancel','Ακύρωση σύγκρισης','',()=>ab.cancel(a.id),{}));
+  }
+  if(a.state==='awaiting_owner'){
+   box.append(el('p','','Διάβασε τις δύο απαντήσεις χωρίς να ξέρεις ποια είναι η νέα, και διάλεξε. Μία επιλογή ανά παράδειγμα.'));
+   a.items.forEach((it,n)=>{
+    const item=el('div','pw-sp-ab-item');item.append(el('p','pw-sp-meta','Παράδειγμα '+(n+1)+' από 4 · '+it.brief));
+    for(const side of ['a','b']){item.append(el('h5','','Απάντηση '+side.toUpperCase()),el('pre','pw-sp-reply',side==='a'?it.a:it.b))}
+    const row=el('div','pw-sp-row');
+    for(const [v,l] of CHOICE){const b=button(l,it.choice===v?'pw-sp-chosen':'',()=>call(x=>ab.choose(it.id,v),null));
+     if(it.choice){b.disabled=true;b.setAttribute('aria-pressed',String(it.choice===v))}row.append(b)}
+    item.append(row);box.append(item);
+   });
+   if(a.allChosen)box.append(confirmable(c,'ab_finalize','Ολοκλήρωση σύγκρισης','pw-sp-primary',()=>ab.finalize(a.id),{}));
+   else box.append(el('p','pw-sp-meta','Η ολοκλήρωση γίνεται όταν διαλέξεις και στα 4.'));
+  }
+  if(a.state==='done'&&a.result){box.append(el('p','',a.result.text));const ul=el('ul','pw-sp-risks');for(const t of a.result.items)ul.append(el('li','',t));box.append(ul)}
+  if(a.state==='cancelled'){
+   box.append(el('p','','Η σύγκριση ακυρώθηκε (μια κλήση απέτυχε ή την ακύρωσες). Καμία αυτόματη επανάληψη· νέα σύγκριση θέλει νέα έγκριση κόστους.'));
+   if(a.open&&ab?.prepare)box.append(button('Νέα σύγκριση','',()=>call(ab.prepare,c.id)));
+  }
+  return box;
  }
  function section(title,...nodes){const s=el('section','pw-sp-sec');s.append(el('h4','',title),...nodes);return s}
  function paint(){
@@ -94,6 +170,7 @@ function mount(host,{load,decide,publicText,apply}={}){
    card.append(section('Αλλαγή (diff)',pre));
    card.append(section('Αξιολόγηση'+(c.evaluation.complete?'':' (δεν είναι ολοκληρωμένη)'),
     el('p','','Έγινε: '+(c.evaluation.done.join(', ')||'—')),el('p','','Εκκρεμεί: '+(c.evaluation.pending.join(', ')||'—'))));
+   const abBox=abSection(c);if(abBox)card.append(section('Τυφλή σύγκριση A/B',abBox));
    card.append(section('Αναμενόμενη βελτίωση',el('p','',c.expected)));
    const risks=el('ul','pw-sp-risks');for(const r of c.risks)risks.append(el('li','',r));
    card.append(section('Κίνδυνοι',risks),section('Rollback',el('p','',c.rollback)));
@@ -121,8 +198,9 @@ function mount(host,{load,decide,publicText,apply}={}){
    if(c.stage==='changes_requested')acts.append(el('p','pw-sp-meta','Ζήτησες αλλαγές στο δημόσιο κείμενο. Το αναθεωρημένο κείμενο θα έρθει ως νέα έκδοση για νέα έγκριση, ή μπορείς να αποσύρεις την πρόταση.'));
    if(c.stage==='apply'){
     acts.append(el('p','pw-sp-meta','Βήμα 3 από 3 · έγκριση εφαρμογής. Ούτε τότε γίνεται merge ή deploy αυτόματα.'));
-    // No apply button at all: it needs real evaluation records (a later, separately approved step).
-    acts.append(el('p','pw-sp-meta','Δεν γίνεται ακόμα: η εφαρμογή θέλει ολοκληρωμένη αξιολόγηση με πραγματικά αποτελέσματα (εκκρεμεί: '+c.evaluation.pending.join(', ')+').'));
+    // Only after a finished blind A/B (the database verifies every record again).
+    if(c.ab?.state==='done')acts.append(confirmable(c,'apply','Εγκρίνω την εφαρμογή','pw-sp-primary',apply,{}));
+    else acts.append(el('p','pw-sp-meta','Δεν γίνεται ακόμα: θέλει ολοκληρωμένη τυφλή σύγκριση A/B.'));
    }
    // Withdraw: possible until an application is approved — also after "changes requested".
    if(['decide','public_text','changes_requested','apply'].includes(c.stage))acts.append(confirmable(c,'withdraw','Απόσυρση πρότασης','',decide,{decision:'withdraw'}));
@@ -135,5 +213,5 @@ function mount(host,{load,decide,publicText,apply}={}){
  paint();void refresh();
  return Object.freeze({refresh,state:()=>({...state})});
 }
-return Object.freeze({toCards,mount,RESULT,CATEGORY});
+return Object.freeze({toCards,mount,RESULT,CATEGORY,CHOICE});
 });

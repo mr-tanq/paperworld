@@ -174,7 +174,9 @@ test('inert: no network, model, Suno, database or file writes; nothing in the ru
   if(e.isDirectory()){if(p!==path.join('server','skills','proposals'))walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/proposal-engine/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(users,[],'only the offline Developer script uses it');
+ // V2 PR 7: the A/B runner uses only its activation check (isEnabled); nothing else in the server uses the engine.
+ assert.deepEqual(users,[path.join('server','skills','evals','ab-runner.cjs')],'only the offline Developer script and the disabled A/B runner');
+ assert.match(fs.readFileSync('server/skills/evals/ab-runner.cjs','utf8'),/const \{isEnabled\}=require\('\.\.\/proposals\/proposal-engine\.cjs'\);/);
  assert.deepEqual(V.checkCandidate({candidateRoot:'.github/skills',skill:'songwriting'}).problems.sort(),['no_content_change','version_not_increased'],'the active skill is untouched');
 });
 test('the Developer script works offline only when switched on, and prints the document and row',()=>{

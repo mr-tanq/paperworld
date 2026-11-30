@@ -112,12 +112,14 @@ on:
       - 'sql/paperworld_skill_ledger_v4.sql'
       - 'sql/paperworld_skill_ledger_v5.sql'
       - 'sql/paperworld_skill_ledger_v6.sql'
+      - 'sql/paperworld_skill_ledger_v7.sql'
       - 'tests/skill-evolution-data.test.cjs'
       - 'tests/skill-signal-analyzer.test.cjs'
       - 'tests/skill-evals.test.cjs'
       - 'tests/skill-evolution-view.test.cjs'
       - 'tests/skill-proposal-engine.test.cjs'
       - 'tests/skill-proposal-decisions.test.cjs'
+      - 'tests/skill-ab-runner.test.cjs'
       - 'js/skill-proposals.js'
       - 'js/town-hall-interior.js'
       - 'town-hall.css'
@@ -310,6 +312,7 @@ jobs:
             tests/skill-evolution-view.test.cjs \
             tests/skill-proposal-engine.test.cjs \
             tests/skill-proposal-decisions.test.cjs \
+            tests/skill-ab-runner.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -403,6 +406,8 @@ jobs:
         run: node tests/browser/skills-v2-evolution.browser.cjs
       - name: V2 Town Hall proposal decisions on a phone viewport
         run: node tests/browser/skills-v2-townhall.browser.cjs
+      - name: V2 blind A/B on a phone viewport
+        run: node tests/browser/skills-v2-ab.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)

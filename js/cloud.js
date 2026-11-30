@@ -561,7 +561,10 @@
   const SKILL_PROPOSAL_FIELDS='id,skill_name,week,status,revision,from_version,from_content_sha256,to_version,to_content_sha256,evidence,'+
    'owner_category,cooldown_until,created_at,paperworld_skill_proposal_details_v1(diff,private_document,'+
    'evaluation,expected,risks,rollback,ab_requested_at,apply_status),'+
-   'paperworld_skill_public_text_versions_v1(version,public_text,public_text_sha256,status)';
+   'paperworld_skill_public_text_versions_v1(version,public_text,public_text_sha256,status),'+
+   // V2 PR 7: the blind A/B (sides a/b only; which one is new is revealed in `result` when done).
+   'paperworld_skill_evaluations_v1(id,status,model,cost_max_calls,cost_approved_at,calls_started,calls_succeeded,calls_failed,result,created_at,'+
+   'paperworld_skill_evaluation_items_v1(id,case_ref,brief,owner_choice,paperworld_skill_eval_outputs_v1(side,reply)))';
   async function skillProposals(directorId){
    if(directorId!=='studio-director')return {enabled:false,proposals:[]};
    const s=await withAuth('/rest/v1/paperworld_skill_evolution_settings_v1?select=proposals_enabled&limit=1');
@@ -584,6 +587,25 @@
     data:{p_id:id,p_decision:decision,p_text_sha256:sha256,p_expected_revision:rev(revision)}});
    return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};
   }
+  // V2 PR 7: blind A/B. Prepare and each model call go through the server (one call per request,
+  // never retried); the cost approval, choices, finish and cancel are owner RPCs.
+  async function skillAbServer(pathName,payload){
+   await ensureAuth();
+   const response=await fetcher(MATT_ORIGIN+pathName,{method:'POST',redirect:'error',
+    headers:{Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},body:JSON.stringify(payload)});
+   let data={};try{data=await response.json()}catch(_){}
+   return response.ok?{state:String(data.state||'error').slice(0,40),done:data.done??null,of:data.of??null}:{state:String(data.error||'error').slice(0,40)};
+  }
+  async function skillAbPrepare(proposalId){if(!SKILL_UUID.test(proposalId||''))throw Error('Bad proposal');return skillAbServer('/skills/ab/prepare',{proposalId})}
+  async function skillAbNext(evaluationId){if(!SKILL_UUID.test(evaluationId||''))throw Error('Bad evaluation');return skillAbServer('/skills/ab/next',{evaluationId})}
+  const abRpc=async(name,data)=>{const r=await withAuth('/rest/v1/rpc/'+name,{method:'POST',data});return {state:String(r?.state||'error').slice(0,40)}};
+  async function skillAbApproveCost(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_cost_approve_v1',{p_eval:id,p_max_calls:8})}
+  async function skillAbChoose(itemId,choice){
+   if(!SKILL_UUID.test(itemId||'')||!['a','b','tie','both_insufficient'].includes(choice))throw Error('Bad choice');
+   return abRpc('paperworld_skill_ab_choose',{p_item:itemId,p_choice:choice});
+  }
+  async function skillAbFinalize(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_finalize_v1',{p_eval:id})}
+  async function skillAbCancel(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_cancel_v1',{p_eval:id})}
   async function skillProposalApply({id,revision}={}){
    if(!SKILL_UUID.test(id||''))throw Error('Bad proposal');
    const r=await withAuth('/rest/v1/rpc/paperworld_skill_apply_approve_v1',{method:'POST',data:{p_id:id,p_expected_revision:rev(revision)}});
@@ -1162,7 +1184,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillRunsForMessages,skillRunFeedback,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillRunsForMessages,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,
