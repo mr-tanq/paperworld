@@ -563,7 +563,8 @@
    'evaluation,expected,risks,rollback,ab_requested_at,apply_status),'+
    'paperworld_skill_public_text_versions_v1(version,public_text,public_text_sha256,status),'+
    // V2 PR 7: the blind A/B (sides a/b only; which one is new is revealed in `result` when done).
-   'paperworld_skill_evaluations_v1(id,status,model,cost_max_calls,cost_approved_at,calls_started,calls_succeeded,calls_failed,result,created_at,'+
+   'paperworld_skill_evaluations_v1(id,status,model,cost_max_calls,cost_approved_at,calls_started,calls_succeeded,calls_failed,result,accepted,'+
+   'usage_known_calls,usage_nano_aiu,usage_unknown_calls,created_at,'+
    'paperworld_skill_evaluation_items_v1(id,case_ref,brief,owner_choice,paperworld_skill_eval_outputs_v1(side,reply)))';
   async function skillProposals(directorId){
    if(directorId!=='studio-director')return {enabled:false,proposals:[]};
@@ -606,11 +607,13 @@
   }
   async function skillAbFinalize(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_finalize_v1',{p_eval:id})}
   async function skillAbCancel(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_cancel_v1',{p_eval:id})}
-  async function skillProposalApply({id,revision}={}){
-   if(!SKILL_UUID.test(id||''))throw Error('Bad proposal');
-   const r=await withAuth('/rest/v1/rpc/paperworld_skill_apply_approve_v1',{method:'POST',data:{p_id:id,p_expected_revision:rev(revision)}});
+  // Approval to apply names ONE evaluation; the database verifies its frozen records and the acceptance rule.
+  async function skillProposalApply({id,revision,evaluationId}={}){
+   if(!SKILL_UUID.test(id||'')||!SKILL_UUID.test(evaluationId||''))throw Error('Bad proposal');
+   const r=await withAuth('/rest/v1/rpc/paperworld_skill_apply_approve_v1',{method:'POST',data:{p_id:id,p_expected_revision:rev(revision),p_evaluation:evaluationId}});
    return {state:String(r?.state||'error').slice(0,40),revision:Number.isSafeInteger(r?.revision)?r.revision:null};
   }
+
   // Skills Engine V1.1: which of these messages have a linked, finished run
   // (RLS: only the owner's own). Ids + latest choice only, never notes.
   const SKILL_UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;

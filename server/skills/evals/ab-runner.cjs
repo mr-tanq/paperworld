@@ -5,9 +5,15 @@
  * Switches: PAPERWORLD_SKILL_PROPOSALS=on (else 404) AND the database flag
  * (else 403). A model call additionally needs: the owner's SEPARATE cost
  * approval of exactly 8 calls (database), PAPERWORLD_COPILOT_BUDGET_VERIFIED=yes,
- * and a slot claimed in the database (each item x version once; a failed slot
- * is NEVER retried: the evaluation is cancelled and a new A/B needs a new cost
- * approval).
+ * the settings fingerprint recomputed NOW equal to the evaluation's, and a slot
+ * claimed in the database (each item x version once, one active call per
+ * evaluation; a failed, timed-out or unrecorded slot is NEVER retried: the
+ * evaluation is cancelled or blocked, and a new A/B needs a new cost approval).
+ * Each attempt gets a NEW random A/B mapping (never an earlier one's).
+ * After the call the SDK's own report decides: exactly one usage event, served
+ * by the evaluation's model; its nano-AIU when known (unknown is never 0). The
+ * PR 3 deterministic checks run on every real reply and go to the database
+ * (hidden until the end) for the acceptance rule.
  * Both versions get the SAME prompt: same model, same settings, same layers
  * (frame, project knowledge, owner defaults, safety, the other skill), the same
  * synthetic brief; only the target skill's segment differs. The candidate is
@@ -21,6 +27,9 @@ const {createSupabaseGuard}=require('../../supabase-identity-guard.cjs');
 const {createCrowContext,SKILLS_ROOT}=require('../../crow/crow-context.cjs');
 const {currentBriefPriority}=require('../../crow-songwriting-guide.cjs');
 const {checkCandidate,currentSettings,planBlindAB,loadDataset}=require('./version-eval.cjs');
+const {validateOutput}=require('./output-validators.cjs');
+const {usageRow,metricsTotals}=require('../outcome-ledger.cjs');
+const CALL_TIMEOUT_MS=180000;
 const {isEnabled}=require('../proposals/proposal-engine.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLISHABLE='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
@@ -49,28 +58,48 @@ function candidateFromDiff({activeMd,diff,fromVersion,toVersion}){
  if(!activeMd.includes(from))throw Error('active_changed');
  return activeMd.replace(block(old),block(neu)).replace(from,'version: "'+toVersion+'"');
 }
-/* Production model call: one Copilot session, one prompt, no retry, no tools. */
+/* Production model call: one Copilot session, one prompt, no retry, no tools.
+ * Returns the reply AND the SDK's own usage: every `assistant.usage` event
+ * (served model, nano-AIU) and the session's metrics totals when available. */
 function makeCopilotGenerate({oauth,clientFactory}){
  const {createSafeSessionConfig}=require('../../matt-session-config.cjs');
  return async function generate({ownerId,model,prompt}){
   const githubToken=oauth.getLinkedToken({ownerId});
   if(!githubToken)throw Error('github_reconnect_required');
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'paperworld-ab-'));
-  let client,session;
+  let client,session;const usage=new Map();
   try{
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,mode:'empty',baseDirectory:dir});
    await client.start();
    session=await client.createSession(createSafeSessionConfig({model,gitHubToken:githubToken,probeMinimal:true}));
+   try{session.on?.('assistant.usage',ev=>{try{const u=usageRow(ev);if(u&&!usage.has(u.usage_id))usage.set(u.usage_id,u)}catch(_){}})}catch(_){}
    const reply=await session.sendAndWait({prompt});
-   return reply?.data?.content;
+   let metrics=null;try{metrics=metricsTotals(await session.rpc?.usage?.getMetrics?.())}catch(_){metrics=null}
+   return {content:reply?.data?.content,usage:[...usage.values()],metrics};
   }finally{
    try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}
    try{fs.rmSync(dir,{recursive:true,force:true})}catch(_){}
   }
  };
 }
+/* The SDK's report of ONE call: exactly one usage event, served by the requested
+ * model, metrics (when available) saying one call. Unknown stays unknown. */
+function verifyUsage(out,model){
+ const rows=Array.isArray(out?.usage)?out.usage:[];
+ const nano=rows.length===1&&Number.isSafeInteger(rows[0].nano_aiu)?rows[0].nano_aiu:null;
+ const served=rows.length===1?rows[0].model||null:null;
+ const report={servedModel:served,calls:rows.length?rows.length:null,nanoAiu:nano};
+ if(rows.length!==1)return {ok:false,error:rows.length?'more_than_one_model_call':'usage_unverified',report:rows.length?report:{}};
+ if(served!==model)return {ok:false,error:'served_model_mismatch',report};
+ if(out?.metrics&&out.metrics.calls!==1)return {ok:false,error:'usage_unverified',report};
+ return {ok:true,report};
+}
+function withTimeout(promise,ms){
+ let t;return Promise.race([promise,new Promise((_,rej)=>{t=setTimeout(()=>rej(Error('model_timeout')),ms)})]).finally(()=>clearTimeout(t));
+}
 function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,generate=null,
- skillsRoot=SKILLS_ROOT,budgetVerified=()=>env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',warn=(...a)=>console.warn(...a)}={}){
+ skillsRoot=SKILLS_ROOT,budgetVerified=()=>env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',callTimeoutMs=CALL_TIMEOUT_MS,randomSeed=()=>crypto.randomBytes(32).toString('hex'),
+ warn=(...a)=>console.warn(...a)}={}){
  guard=guard||createSupabaseGuard({baseUrl:BASE,publicKey:PUBLISHABLE,fetcher});
  const deny=(status,error,stage)=>{if(status>=500)try{warn('[skill-ab]',stage||'-',error)}catch(_){}return {status,body:{error,...(stage?{stage}:{})}}};
  const okSecret=()=>typeof secret==='string'&&(secret.startsWith('sb_secret_')||secret.startsWith('eyJ'));
@@ -120,8 +149,6 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
  }
  async function prepare(input){
   const g=await gate(input,'proposalId');if(g.stop)return g.stop;
-  const seed=env.PAPERWORLD_AB_SEED;
-  if(typeof seed!=='string'||seed.length<32)return deny(503,'not_configured','seed');
   let v;try{v=await versions(g.bearer,g.id)}catch(_){return deny(503,'proposal_unavailable','proposal_read')}
   if(v.error)return deny(409,v.error);
   try{
@@ -129,10 +156,15 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
    // Same model, same settings and layers for both sides (only the skill differs).
    const settings=currentSettings({model,modelParams:{},surface,skill:v.p.skill_name,root:skillsRoot});
    const ds=loadDataset();
-   const plan=planBlindAB({cases:ds.cases,seed:seed+':'+v.p.id});
-   const items=plan.map(it=>({...it,brief:ds.cases.find(c=>'synthetic:'+c.id===it.case_ref).brief}));
-   const out=await rpc('paperworld_skill_ab_prepare_v1',{p_owner:g.ownerId,p_proposal:v.p.id,p_model:model,p_settings_sha256:settings.settingsSha256,
-    p_surface:surface,p_items:items});
+   // A NEW random case selection and A/B mapping per attempt; the database refuses a reused mapping (we draw again, free).
+   let out;
+   for(let tries=0;tries<5;tries++){
+    const plan=planBlindAB({cases:ds.cases,seed:randomSeed()});
+    const items=plan.map(it=>({...it,brief:ds.cases.find(c=>'synthetic:'+c.id===it.case_ref).brief}));
+    out=await rpc('paperworld_skill_ab_prepare_v1',{p_owner:g.ownerId,p_proposal:v.p.id,p_model:model,p_settings_sha256:settings.settingsSha256,
+     p_surface:surface,p_items:items});
+    if(out?.state!=='mapping_reused')break;
+   }
    if(out?.state!=='planned')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
    return {status:200,body:{state:'planned',id:out.id,maxCalls:8}};
   }catch(_){return deny(503,'prepare_failed','prepare')}
@@ -142,38 +174,58 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
   const g=await gate(input,'evaluationId');if(g.stop)return g.stop;
   if(typeof generate!=='function')return deny(503,'not_configured','model');
   if(await budgetVerified()!==true)return deny(403,'verify_github_zero_overage_budget');
-  let ev;try{ev=(await ownerGet(g.bearer,'paperworld_skill_evaluations_v1?select=id,proposal_id,status,model,surface,cost_approved_at&id=eq.'+g.id+'&limit=1'))[0]}
+  let ev;try{ev=(await ownerGet(g.bearer,'paperworld_skill_evaluations_v1?select=id,proposal_id,status,model,surface,settings_sha256,cost_approved_at&id=eq.'+g.id+'&limit=1'))[0]}
   catch(_){return deny(503,'evaluation_unavailable','evaluation_read')}
   if(!ev)return deny(404,'not_found');
   if(ev.status!=='running'||!ev.cost_approved_at)return deny(409,'not_running');
   let v;try{v=await versions(g.bearer,ev.proposal_id)}catch(_){return deny(503,'proposal_unavailable','proposal_read')}
   if(v.error)return deny(409,v.error);
   try{
-   // ONE slot, claimed in the database (never twice; within the approved 8).
+   // The settings fingerprint, recomputed NOW, must still be the evaluation's (model, layers, order, dataset).
+   const now=currentSettings({model:ev.model,modelParams:{},surface:ev.surface,skill:v.p.skill_name,root:skillsRoot}).settingsSha256;
+   if(now!==ev.settings_sha256){
+    await rpc('paperworld_skill_ab_abort_v1',{p_owner:g.ownerId,p_eval:ev.id,p_reason:'settings_changed'});
+    return deny(409,'settings_changed');
+   }
+   // ONE slot, claimed in the database (never twice; one active call; within the approved 8).
    const claim=await rpc('paperworld_skill_ab_claim_v1',{p_owner:g.ownerId,p_eval:ev.id});
    if(claim?.state!=='claimed')return {status:409,body:{error:String(claim?.state||'refused').slice(0,40)}};
+   const fail=(code,usage={})=>rpc('paperworld_skill_ab_fail_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_error:code,p_usage:usage});
+   if(claim.settingsSha256!==now){await fail('settings_changed');return deny(409,'settings_changed')}
    const crow=createCrowContext({root:claim.side==='new'?v.candidateRoot:skillsRoot,env:{},warn:()=>{}})(claim.surface);
    const entry=crow.manifest.find(m=>m.name===v.p.skill_name);
    if(!entry||entry.source!=='skill'||entry.contentSha256!==claim.contentSha256||crow.fallbacks.length){
-    await rpc('paperworld_skill_ab_fail_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_error:'version_hash_mismatch'});
+    await fail('version_hash_mismatch');
     return deny(409,'version_hash_mismatch');
    }
    const prompt=buildEvalPrompt({crowText:crow.text,brief:claim.brief});
-   let reply;
-   // The paid call: exactly once. Any error or empty reply cancels the evaluation (no retry).
-   try{reply=await generate({ownerId:g.ownerId,model:claim.model,prompt})}catch(_){reply=null}
-   if(typeof reply!=='string'||!reply.trim()){
-    await rpc('paperworld_skill_ab_fail_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_error:'model_call_failed'});
-    return {status:502,body:{error:'call_failed_not_retried'}};
+   let out=null,error=null;
+   // The paid call: exactly once, bounded in time. Any error, timeout or empty reply cancels the evaluation (no retry).
+   try{out=await withTimeout(Promise.resolve().then(()=>generate({ownerId:g.ownerId,model:claim.model,prompt})),callTimeoutMs)}
+   catch(e){error=e?.message==='model_timeout'?'model_timeout':'model_call_failed'}
+   if(error){await fail(error,{});return {status:502,body:{error:'call_failed_not_retried'}}}
+   const u=verifyUsage(out,claim.model);
+   const reply=out?.content;
+   if(!u.ok){await fail(u.error,u.report);return {status:502,body:{error:'call_failed_not_retried',reason:u.error}}}
+   if(typeof reply!=='string'||!reply.trim()){await fail('empty_reply',u.report);return {status:502,body:{error:'call_failed_not_retried'}}}
+   // PR 3 deterministic checks on the real reply (stored hidden; decide acceptance at the end).
+   const kase=loadDataset().cases.find(c=>'synthetic:'+c.id===claim.caseRef);
+   const res=kase?validateOutput(kase,reply):null;
+   const checks=res?{passed:res.passed,failed:res.failed,advisories:res.advisories}:{passed:false,failed:['unknown_case'],advisories:[]};
+   let rec;
+   try{rec=await rpc('paperworld_skill_ab_record_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_reply:reply.slice(0,12000),
+    p_skills:crow.manifest,p_prompt_sha256:sha(prompt),p_settings_sha256:now,p_checks:checks,p_usage:u.report})}
+   catch(_){rec=null}
+   if(rec?.state!=='recorded'){
+    // Storage failed after a paid call: never call again; mark the slot failed if we can (else it stays blocked).
+    try{await fail('store_failed',u.report)}catch(_){}
+    return {status:503,body:{error:'store_failed_not_retried'}};
    }
-   const out=await rpc('paperworld_skill_ab_record_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_reply:reply.slice(0,12000),
-    p_model:claim.model,p_skills:crow.manifest,p_prompt_sha256:sha(prompt)});
-   if(out?.state!=='recorded')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
-   return {status:200,body:{state:'recorded',done:out.done,of:out.of}};
+   return {status:200,body:{state:'recorded',done:rec.done,of:rec.of}};
   }catch(_){return deny(503,'run_failed','run')}
   finally{v.cleanup()}
  }
  const safe=fn=>async input=>{try{return await fn(input)}catch(_){return deny(503,'ab_failed','unexpected')}};
  return Object.freeze({prepare:safe(prepare),next:safe(next)});
 }
-module.exports=Object.freeze({makeAbRunner,makeCopilotGenerate,buildEvalPrompt,candidateFromDiff});
+module.exports=Object.freeze({makeAbRunner,makeCopilotGenerate,buildEvalPrompt,candidateFromDiff,verifyUsage,CALL_TIMEOUT_MS});

@@ -38,7 +38,10 @@ const RESULT={approved:'Η πρόταση εγκρίθηκε. Η εφαρμογ�
  not_running:'Η σύγκριση δεν τρέχει.',nothing_left:'Όλες οι κλήσεις έγιναν.',budget_exhausted:'Έφτασε το όριο των 8 κλήσεων.',
  evaluation_open:'Υπάρχει ήδη ανοιχτή σύγκριση.',ab_not_requested:'Πρώτα ζήτα σύγκριση A/B.',bad_budget:'Λάθος όριο κόστους.',
  choices_missing:'Λείπουν επιλογές.',done:'Η σύγκριση ολοκληρώθηκε. Δες ποια ήταν η νέα έκδοση.',cancelled:'Η σύγκριση ακυρώθηκε.',
- verify_github_zero_overage_budget:'Πρώτα χρειάζεται επιβεβαίωση του ορίου χρέωσης.',proposals_disabled:'Οι προτάσεις είναι απενεργοποιημένες.'};
+ verify_github_zero_overage_budget:'Πρώτα χρειάζεται επιβεβαίωση του ορίου χρέωσης.',proposals_disabled:'Οι προτάσεις είναι απενεργοποιημένες.',
+ evaluation_not_accepted:'Η σύγκριση δεν πέρασε τον κανόνα αποδοχής· η εφαρμογή δεν επιτρέπεται.',evaluation_required:'Χρειάζεται ολοκληρωμένη σύγκριση.',
+ call_in_progress:'Μια κλήση είναι ήδη σε εξέλιξη.',proposal_closed:'Η πρόταση έκλεισε· καμία νέα κλήση.',settings_changed:'Οι ρυθμίσεις άλλαξαν· η σύγκριση ακυρώθηκε χωρίς κλήση.',
+ store_failed_not_retried:'Η απάντηση δεν αποθηκεύτηκε. Η κλήση δεν επαναλαμβάνεται· ακύρωσε τη σύγκριση.',mapping_reused:'Δοκίμασε ξανά την προετοιμασία.'};
 const CHOICE=[['a','A'],['b','B'],['tie','Ισοπαλία'],['both_insufficient','Και τα δύο ανεπαρκή']];
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
@@ -82,9 +85,18 @@ function toAb(p,d){
   const outs=Array.isArray(i.paperworld_skill_eval_outputs_v1)?i.paperworld_skill_eval_outputs_v1:[];
   return {id:i.id,brief:String(i.brief||''),choice:i.owner_choice||null,a:String(outs.find(o=>o.side==='a')?.reply||''),b:String(outs.find(o=>o.side==='b')?.reply||'')}});
  const r=v.result||null;
- return {state:v.status,open,id:v.id,model:String(v.model||''),done:num(v.calls_succeeded)??0,of:num(v.cost_max_calls)??8,items,
-  allChosen:items.length===4&&items.every(i=>i.choice),
+ // Real usage from the SDK; unknown is said, never shown as 0.
+ const kc=num(v.usage_known_calls)??0,nano=num(v.usage_nano_aiu),unk=num(v.usage_unknown_calls)??0;
+ const usage=(kc?kc+' '+(kc===1?'κλήση':'κλήσεις')+' με γνωστό κόστος: '+(nano??'—')+' nano-AIU':'Καμία κλήση με γνωστό κόστος ακόμα')+
+  (unk?' · '+unk+' '+(unk===1?'κλήση':'κλήσεις')+' με άγνωστη χρήση (όχι μηδέν)':'');
+ const det=r?.deterministic||null;
+ return {state:v.status,open,id:v.id,model:String(v.model||''),done:num(v.calls_succeeded)??0,of:num(v.cost_max_calls)??8,items,usage,
+  allChosen:items.length===4&&items.every(i=>i.choice),accepted:v.accepted===true&&r?.accepted===true,
   result:r?{text:'Η νέα έκδοση προτιμήθηκε σε '+r.newWins+' από 4 · η παλιά σε '+r.oldWins+' · ισοπαλίες '+r.ties+' · και τα δύο ανεπαρκή '+r.bothInsufficient+'.',
+   checks:det?'Ντετερμινιστικοί έλεγχοι της νέας έκδοσης: '+(det.newRequiredFailures?det.newRequiredFailures+' αποτυχίες':'όλοι πέρασαν')+
+    ' · regressions: '+det.regressions+'.':'—',
+   verdict:r.accepted===true?'Πληροί τον κανόνα αποδοχής (τουλάχιστον 3 νίκες στα 4, καμία ήττα, κανένα «και τα δύο ανεπαρκή», το πολύ 1 ισοπαλία, έλεγχοι χωρίς αποτυχία ή regression).':
+     'Δεν πληροί τον κανόνα αποδοχής· η εφαρμογή δεν επιτρέπεται.',
    items:(r.items||[]).map(x=>'Η νέα ήταν η '+String(x.newWasSide||'').toUpperCase()+' · η επιλογή σου: '+(CHOICE.find(c=>c[0]===x.choice)?.[1]||x.choice))}:null};
 }
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
@@ -130,7 +142,7 @@ function mount(host,{load,decide,publicText,apply,ab=null}={}){
     confirmable(c,'ab_cancel','Ακύρωση σύγκρισης','',()=>ab.cancel(a.id),{}));
   }
   if(a.state==='running'){
-   box.append(el('p','','Κλήσεις: '+a.done+' από '+a.of+'. Κάθε κλήση γίνεται μία φορά· αν αποτύχει, η σύγκριση ακυρώνεται.'));
+   box.append(el('p','','Κλήσεις: '+a.done+' από '+a.of+'. Κάθε κλήση γίνεται μία φορά· αν αποτύχει, η σύγκριση ακυρώνεται.'),el('p','pw-sp-meta','Χρήση: '+a.usage+'.'));
    box.append(button(a.done?'Συνέχισε τις κλήσεις':'Ξεκίνα τις κλήσεις','pw-sp-primary',()=>void runCalls(a.id)),
     confirmable(c,'ab_cancel','Ακύρωση σύγκρισης','',()=>ab.cancel(a.id),{}));
   }
@@ -147,7 +159,11 @@ function mount(host,{load,decide,publicText,apply,ab=null}={}){
    if(a.allChosen)box.append(confirmable(c,'ab_finalize','Ολοκλήρωση σύγκρισης','pw-sp-primary',()=>ab.finalize(a.id),{}));
    else box.append(el('p','pw-sp-meta','Η ολοκλήρωση γίνεται όταν διαλέξεις και στα 4.'));
   }
-  if(a.state==='done'&&a.result){box.append(el('p','',a.result.text));const ul=el('ul','pw-sp-risks');for(const t of a.result.items)ul.append(el('li','',t));box.append(ul)}
+  if(a.state==='done'&&a.result){box.append(el('p','',a.result.text),el('p','',a.result.checks),el('p','pw-sp-verdict',a.result.verdict));
+   const ul=el('ul','pw-sp-risks');for(const t of a.result.items)ul.append(el('li','',t));box.append(ul)}
+  if(['awaiting_owner','done','cancelled'].includes(a.state))box.append(el('p','pw-sp-meta','Χρήση: '+a.usage+'.'));
+  // Not accepted: a new attempt is possible (a new random mapping and a new cost approval).
+  if(a.state==='done'&&!a.accepted&&a.open&&ab?.prepare)box.append(button('Νέα σύγκριση','',()=>call(ab.prepare,c.id)));
   if(a.state==='cancelled'){
    box.append(el('p','','Η σύγκριση ακυρώθηκε (μια κλήση απέτυχε ή την ακύρωσες). Καμία αυτόματη επανάληψη· νέα σύγκριση θέλει νέα έγκριση κόστους.'));
    if(a.open&&ab?.prepare)box.append(button('Νέα σύγκριση','',()=>call(ab.prepare,c.id)));
@@ -199,7 +215,9 @@ function mount(host,{load,decide,publicText,apply,ab=null}={}){
    if(c.stage==='apply'){
     acts.append(el('p','pw-sp-meta','Βήμα 3 από 3 · έγκριση εφαρμογής. Ούτε τότε γίνεται merge ή deploy αυτόματα.'));
     // Only after a finished blind A/B (the database verifies every record again).
-    if(c.ab?.state==='done')acts.append(confirmable(c,'apply','Εγκρίνω την εφαρμογή','pw-sp-primary',apply,{}));
+    // Only an ACCEPTED, finished A/B — this exact evaluation is named and re-verified by the database.
+    if(c.ab?.state==='done'&&c.ab.accepted)acts.append(confirmable(c,'apply','Εγκρίνω την εφαρμογή','pw-sp-primary',apply,{evaluationId:c.ab.id}));
+    else if(c.ab?.state==='done')acts.append(el('p','pw-sp-meta','Η σύγκριση δεν πέρασε τον κανόνα αποδοχής· η εφαρμογή δεν επιτρέπεται.'));
     else acts.append(el('p','pw-sp-meta','Δεν γίνεται ακόμα: θέλει ολοκληρωμένη τυφλή σύγκριση A/B.'));
    }
    // Withdraw: possible until an application is approved — also after "changes requested".

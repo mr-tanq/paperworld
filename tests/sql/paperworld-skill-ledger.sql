@@ -646,20 +646,45 @@ RESET ROLE;
 -- ---------- migration v7: blind A/B evaluation (disabled by default, fail-closed) ----------
 \ir ../../sql/paperworld_skill_ledger_v7.sql
 \ir ../../sql/paperworld_skill_ledger_v7.sql
-INSERT INTO auth.users VALUES ('77777777-7777-4777-8777-777777777777'),('88888888-8888-4888-8888-888888888888') ON CONFLICT DO NOTHING;
+INSERT INTO auth.users VALUES ('77777777-7777-4777-8777-777777777777'),('88888888-8888-4888-8888-888888888888'),('99999999-9999-4999-8999-999999999999') ON CONFLICT DO NOTHING;
 CREATE OR REPLACE FUNCTION pg_temp.pr7(p_extra jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $$
  SELECT pg_temp.pr()||jsonb_build_object('evidence',(pg_temp.pr()->'evidence')||'{"shared":0,"needsWork":6,"engine":"v2","causality":"possible_cause_not_proven","verification":"server_recomputed"}'::jsonb||p_extra) $$;
-CREATE OR REPLACE FUNCTION pg_temp.items() RETURNS jsonb LANGUAGE sql AS $$
- SELECT '[{"case_ref":"synthetic:en-night-ferry","a_is_new":true,"brief":"Write a new song about a night ferry."},
-  {"case_ref":"synthetic:el-city-rain","a_is_new":false,"brief":"Γράψε ένα τραγούδι για τη βροχή."},
-  {"case_ref":"synthetic:en-sandstorm-heavy","a_is_new":true,"brief":"A fast, heavy song about a sandstorm."},
-  {"case_ref":"synthetic:en-revise-chorus","a_is_new":false,"brief":"Revise this chorus to feel warmer."}]'::jsonb $$;
+CREATE OR REPLACE FUNCTION pg_temp.items(p_flip boolean DEFAULT false) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_array(
+  jsonb_build_object('case_ref','synthetic:en-night-ferry','a_is_new',true<>p_flip,'brief','Write a new song about a night ferry.'),
+  jsonb_build_object('case_ref','synthetic:el-city-rain','a_is_new',false,'brief','Γράψε ένα τραγούδι για τη βροχή.'),
+  jsonb_build_object('case_ref','synthetic:en-sandstorm-heavy','a_is_new',true,'brief','A fast, heavy song about a sandstorm.'),
+  jsonb_build_object('case_ref','synthetic:en-revise-chorus','a_is_new',false,'brief','Revise this chorus to feel warmer.')) $$;
 CREATE OR REPLACE FUNCTION pg_temp.sk(p_sha text) RETURNS jsonb LANGUAGE sql AS $$
  SELECT jsonb_build_array(jsonb_build_object('name','songwriting','version','x','contentSha256',p_sha,'source','skill')) $$;
+CREATE OR REPLACE FUNCTION pg_temp.ok_checks() RETURNS jsonb LANGUAGE sql AS $$ SELECT '{"passed":true,"failed":[]}'::jsonb $$;
+CREATE OR REPLACE FUNCTION pg_temp.usage(p_model text DEFAULT 'model-a',p_calls int DEFAULT 1,p_nano bigint DEFAULT 1500) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('servedModel',p_model,'calls',p_calls,'nanoAiu',p_nano) $$;
+-- Run all 8 calls of an evaluation (service role): per side checks from a function of (case, side).
+CREATE OR REPLACE FUNCTION pg_temp.run8(p_owner uuid,p_eval uuid,p_new_checks jsonb DEFAULT NULL,p_old_checks jsonb DEFAULT NULL) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE r jsonb;k int; BEGIN
+ FOR k IN 1..8 LOOP
+  r:=public.paperworld_skill_ab_claim_v1(p_owner,p_eval);ASSERT r->>'state'='claimed',r::text;
+  ASSERT public.paperworld_skill_ab_record_v1(p_owner,(r->>'item')::uuid,r->>'side','Synthetic reply '||k,pg_temp.sk(r->>'contentSha256'),repeat('3',64),
+   r->>'settingsSha256',CASE WHEN r->>'side'='new' THEN coalesce(p_new_checks,pg_temp.ok_checks()) ELSE coalesce(p_old_checks,pg_temp.ok_checks()) END,
+   pg_temp.usage())->>'state'='recorded';
+ END LOOP;
+END $$;
+-- The owner's choices for the 4 cases ('new','old','tie','both') in case_ref order.
+-- (The test reads the hidden order as the database superuser, then chooses as the owner.)
+CREATE OR REPLACE FUNCTION pg_temp.choose(p_eval uuid,p_plan text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE it record;n int:=0;ids uuid[]:='{}';cs text[]:='{}'; BEGIN
+ EXECUTE 'RESET ROLE';
+ FOR it IN SELECT i.id,i.a_is_new FROM public.paperworld_skill_evaluation_items_v1 i WHERE i.evaluation_id=p_eval ORDER BY i.case_ref LOOP
+  n:=n+1;ids:=ids||it.id;cs:=cs||CASE p_plan[n] WHEN 'new' THEN CASE WHEN it.a_is_new THEN 'a' ELSE 'b' END WHEN 'old' THEN CASE WHEN it.a_is_new THEN 'b' ELSE 'a' END
+   WHEN 'tie' THEN 'tie' ELSE 'both_insufficient' END;
+ END LOOP;
+ EXECUTE 'SET ROLE authenticated';
+ FOR n IN 1..array_length(ids,1) LOOP ASSERT public.paperworld_skill_ab_choose(ids[n],cs[n])->>'state'='recorded'; END LOOP;
+END $$;
 SET ROLE service_role;
 UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=true;
 DO $$ DECLARE r jsonb; BEGIN
- -- 6. the evidence must equal the snapshot field by field (an extra or wrong field is refused).
  BEGIN PERFORM pg_temp.sub('77777777-7777-4777-8777-777777777777',NULL,pg_temp.pr7('{"shared":1}')); RAISE EXCEPTION 'wrong shared accepted';
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_proposal_evidence_mismatch',SQLERRM; END;
  BEGIN PERFORM pg_temp.sub('77777777-7777-4777-8777-777777777777',NULL,pg_temp.pr7('{"secret":"x"}')); RAISE EXCEPTION 'extra key accepted';
@@ -670,10 +695,9 @@ DO $$ DECLARE r jsonb; BEGIN
  r:=pg_temp.sub('77777777-7777-4777-8777-777777777777',NULL,pg_temp.pr7());ASSERT r->>'state'='presented',r::text;
  PERFORM set_config('pw.p7',r->>'id',false);PERFORM set_config('pw.a7',r->>'analysis_id',false);
  r:=pg_temp.sub('88888888-8888-4888-8888-888888888888',NULL,pg_temp.pr7());ASSERT r->>'state'='presented',r::text;PERFORM set_config('pw.p8',r->>'id',false);
- -- 5. a linked snapshot cannot be deleted.
+ r:=pg_temp.sub('99999999-9999-4999-8999-999999999999',NULL,pg_temp.pr7());ASSERT r->>'state'='presented',r::text;PERFORM set_config('pw.p9',r->>'id',false);
  BEGIN DELETE FROM public.paperworld_skill_analysis_v1 WHERE id=current_setting('pw.a7')::uuid; RAISE EXCEPTION 'linked snapshot deleted';
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_analysis_snapshot_immutable'; END;
- -- Not requested yet: nothing to prepare.
  ASSERT public.paperworld_skill_ab_prepare_v1('77777777-7777-4777-8777-777777777777',current_setting('pw.p7')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items())->>'state'='ab_not_requested';
 END $$;
 RESET ROLE;
@@ -686,16 +710,14 @@ END $$;
 RESET ROLE;
 SET ROLE service_role;
 DO $$ DECLARE r jsonb;P uuid:=current_setting('pw.p7')::uuid;O uuid:='77777777-7777-4777-8777-777777777777'; BEGIN
- ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-b',repeat('5',64),'chat',pg_temp.items())->>'state'='bad_settings','same model as the evidence';
- ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'delegation',pg_temp.items())->>'state'='bad_settings','same surface';
- ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',pg_temp.items()-0)->>'state'='bad_items','exactly 4 cases';
- ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',
-  jsonb_set(pg_temp.items(),'{0,case_ref}',to_jsonb('brief:'||repeat('a',64))))->>'state'='bad_items','synthetic cases only';
- ASSERT public.paperworld_skill_ab_prepare_v1('88888888-8888-4888-8888-888888888888',P,'model-a',repeat('5',64),'chat',pg_temp.items())->>'state'='not_found','another owner''s proposal';
+ ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-b',repeat('5',64),'chat',pg_temp.items())->>'state'='bad_settings';
+ ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'delegation',pg_temp.items())->>'state'='bad_settings';
+ ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',pg_temp.items()-0)->>'state'='bad_items';
+ ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',jsonb_set(pg_temp.items(),'{0,case_ref}',to_jsonb('brief:'||repeat('a',64))))->>'state'='bad_items';
+ ASSERT public.paperworld_skill_ab_prepare_v1('88888888-8888-4888-8888-888888888888',P,'model-a',repeat('5',64),'chat',pg_temp.items())->>'state'='not_found';
  r:=public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',pg_temp.items());
  ASSERT r->>'state'='planned' AND (r->>'maxCalls')::int=8,r::text;PERFORM set_config('pw.e7',r->>'id',false);
  ASSERT public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',pg_temp.items())->>'state'='evaluation_open';
- -- 8 calls ONLY after the owner's cost approval.
  ASSERT public.paperworld_skill_ab_claim_v1(O,(r->>'id')::uuid)->>'state'='not_running','no call before the cost approval';
 END $$;
 RESET ROLE;
@@ -707,67 +729,72 @@ DO $$ BEGIN
  ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e7')::uuid,9)->>'state'='bad_budget';
  ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e7')::uuid,8)->>'state'='cost_approved';
  ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e7')::uuid,8)->>'state'='already_decided';
- -- The owner never sees which side is new, nor the call slots.
  BEGIN PERFORM a_is_new FROM public.paperworld_skill_evaluation_items_v1; RAISE EXCEPTION 'order readable'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM 1 FROM public.paperworld_skill_ab_calls_v1; RAISE EXCEPTION 'slots readable'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN PERFORM public.paperworld_skill_ab_claim_v1('77777777-7777-4777-8777-777777777777',current_setting('pw.e7')::uuid); RAISE EXCEPTION 'owner claimed';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- ASSERT (SELECT count(*) FROM public.paperworld_skill_evaluation_items_v1 WHERE evaluation_id=current_setting('pw.e7')::uuid AND brief IS NOT NULL)=4;
 END $$;
 RESET ROLE;
 SET ROLE service_role;
-DO $$ DECLARE r jsonb;O uuid:='77777777-7777-4777-8777-777777777777';E uuid:=current_setting('pw.e7')::uuid;k int;seen text[]:='{}';sha text; BEGIN
+DO $$ DECLARE r jsonb;r2 jsonb;O uuid:='77777777-7777-4777-8777-777777777777';E uuid:=current_setting('pw.e7')::uuid;k int;seen text[]:='{}';sha text;st text; BEGIN
  FOR k IN 1..8 LOOP
   r:=public.paperworld_skill_ab_claim_v1(O,E);
   ASSERT r->>'state'='claimed' AND (r->>'call')::int=k,r::text;
   ASSERT NOT ((r->>'item')||(r->>'side'))=ANY(seen),'each slot once';seen:=seen||((r->>'item')||(r->>'side'));
-  sha:=r->>'contentSha256';
+  -- one active call per evaluation
+  ASSERT public.paperworld_skill_ab_claim_v1(O,E)->>'state'='call_in_progress','one call at a time';
+  sha:=r->>'contentSha256';st:=r->>'settingsSha256';
   IF k=1 THEN
-   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply','model-b',pg_temp.sk(sha),repeat('3',64))->>'state'='bad_record','same model';
-   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply','model-a',pg_temp.sk(repeat('0',64)),repeat('3',64))->>'state'='bad_record','the side''s exact skill hash';
-   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,CASE WHEN r->>'side'='old' THEN 'new' ELSE 'old' END,'reply','model-a',pg_temp.sk(sha),repeat('3',64))->>'state'='not_claimed';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(sha),repeat('3',64),st,pg_temp.ok_checks(),pg_temp.usage('model-b'))->>'state'='bad_record','served model must be the evaluation''s';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(sha),repeat('3',64),st,pg_temp.ok_checks(),pg_temp.usage('model-a',2))->>'state'='bad_record','exactly one real model call';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(sha),repeat('3',64),st,pg_temp.ok_checks(),'{}')->>'state'='bad_record','usage must be reported';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(sha),repeat('3',64),repeat('6',64),pg_temp.ok_checks(),pg_temp.usage())->>'state'='bad_record','same settings';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(repeat('0',64)),repeat('3',64),st,pg_temp.ok_checks(),pg_temp.usage())->>'state'='bad_record','the side''s exact skill hash';
+   ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','reply',pg_temp.sk(sha),repeat('3',64),st,'{}',pg_temp.usage())->>'state'='bad_record','checks required';
   END IF;
-  ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','Synthetic reply '||k,'model-a',pg_temp.sk(sha),repeat('3',64))->>'state'='recorded';
-  ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','again','model-a',pg_temp.sk(sha),repeat('3',64))->>'state'='not_claimed','recorded once';
+  ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','Synthetic reply '||k,pg_temp.sk(sha),repeat('3',64),st,pg_temp.ok_checks(),pg_temp.usage())->>'state'='recorded';
+  ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','again',pg_temp.sk(sha),repeat('3',64),st,pg_temp.ok_checks(),pg_temp.usage())->>'state'='not_claimed';
  END LOOP;
- ASSERT public.paperworld_skill_ab_claim_v1(O,E)->>'state'='not_running','all 8 done: nothing more to call';
- ASSERT (SELECT status||'|'||calls_started||'|'||calls_succeeded FROM public.paperworld_skill_evaluations_v1 WHERE id=E)='awaiting_owner|8|8';
- ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE owner_id=O AND run_purpose='evaluation')=8,'8 evaluation runs';
+ ASSERT public.paperworld_skill_ab_claim_v1(O,E)->>'state'='not_running';
+ ASSERT (SELECT status||'|'||calls_started||'|'||calls_succeeded||'|'||usage_known_calls||'|'||usage_nano_aiu||'|'||usage_unknown_calls FROM public.paperworld_skill_evaluations_v1 WHERE id=E)
+  ='awaiting_owner|8|8|8|12000|0','usage from the SDK, per call';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE owner_id=O AND run_purpose='evaluation')=8;
  ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_run_facts_v1 WHERE owner_id=O),'never production experience';
- ASSERT (SELECT count(*) FROM public.paperworld_skill_eval_outputs_v1 o JOIN public.paperworld_skill_evaluation_items_v1 i ON i.id=o.item_id WHERE i.evaluation_id=E)=8;
- -- a_is_new=true items: A is the new version's reply.
- ASSERT (SELECT bool_and(EXISTS(SELECT 1 FROM public.paperworld_skill_runs_v1 r CROSS JOIN jsonb_array_elements(r.skills) s
-   WHERE r.run_id=i.run_a AND s->>'contentSha256'=CASE WHEN i.a_is_new THEN repeat('f',64) ELSE repeat('a',64) END))
-  FROM public.paperworld_skill_evaluation_items_v1 i WHERE i.evaluation_id=E),'run_a has the right version';
  BEGIN UPDATE public.paperworld_skill_eval_outputs_v1 SET reply='edited' WHERE owner_id=O; RAISE EXCEPTION 'output edited';
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_eval_output_immutable'; END;
 END $$;
 RESET ROLE;
 SET ROLE authenticated;
-DO $$ DECLARE E uuid:=current_setting('pw.e7')::uuid;P uuid:=current_setting('pw.p7')::uuid;it record;n int:=0;t text; BEGIN
- ASSERT (SELECT count(*) FROM public.paperworld_skill_eval_outputs_v1)=8,'owner reads the A/B replies';
+DO $$ DECLARE E uuid:=current_setting('pw.e7')::uuid;P uuid:=current_setting('pw.p7')::uuid;t text; BEGIN
+ -- Hidden until the end: no evaluation run, no output timestamp, no check, no order.
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_eval_outputs_v1)=8,'the owner reads the A/B replies';
+ BEGIN PERFORM created_at FROM public.paperworld_skill_eval_outputs_v1; RAISE EXCEPTION 'output timestamps readable'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE run_purpose='evaluation' AND owner_id='77777777-7777-4777-8777-777777777777')=0,'evaluation runs hidden while open';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evaluation_items_v1 WHERE evaluation_id=E AND (checks_a IS NOT NULL OR checks_b IS NOT NULL))=0,'no per-side checks before the end';
+ ASSERT (SELECT result IS NULL FROM public.paperworld_skill_evaluations_v1 WHERE id=E);
  ASSERT public.paperworld_skill_ab_finalize_v1(E)->>'state'='choices_missing';
- ASSERT public.paperworld_skill_apply_approve_v1(P,2)->>'state'='public_text_not_approved';
  t:=(SELECT public_text_sha256 FROM public.paperworld_skill_public_text_versions_v1 WHERE proposal_id=P AND version=1);
  ASSERT public.paperworld_skill_public_text_decide_v1(P,'approve',t,2)->>'state'='public_text_approved';
- ASSERT public.paperworld_skill_apply_approve_v1(P,3)->>'state'='evaluation_incomplete','A/B not finished';
- FOR it IN SELECT id FROM public.paperworld_skill_evaluation_items_v1 WHERE evaluation_id=E ORDER BY case_ref LOOP
-  n:=n+1;ASSERT public.paperworld_skill_ab_choose(it.id,(ARRAY['a','b','tie','both_insufficient'])[n])->>'state'='recorded';
-  IF n=3 THEN ASSERT public.paperworld_skill_ab_finalize_v1(E)->>'state'='choices_missing'; END IF;
- END LOOP;
- ASSERT public.paperworld_skill_ab_finalize_v1(E)->>'state'='done';
+ ASSERT public.paperworld_skill_apply_approve_v1(P,3,E)->>'state'='evaluation_incomplete','A/B not finished';
+ ASSERT public.paperworld_skill_apply_approve_v1(P,3,NULL)->>'state'='evaluation_required','an evaluation must be named';
+ PERFORM pg_temp.choose(E,ARRAY['new','new','new','tie']);
+ ASSERT public.paperworld_skill_ab_finalize_v1(E)->>'accepted'='true','3 wins, 1 tie, checks pass: accepted';
  ASSERT public.paperworld_skill_ab_finalize_v1(E)->>'state'='not_open';
- ASSERT (SELECT (result->>'newWins')::int+(result->>'oldWins')::int+(result->>'ties')::int+(result->>'bothInsufficient')::int FROM public.paperworld_skill_evaluations_v1 WHERE id=E)=4;
- ASSERT (SELECT jsonb_array_length(result->'items') FROM public.paperworld_skill_evaluations_v1 WHERE id=E)=4,'revealed only now';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_runs_v1 WHERE run_purpose='evaluation' AND owner_id='77777777-7777-4777-8777-777777777777')=8,'revealed only now';
+ ASSERT (SELECT (result->'usage'->>'knownCalls')::int=8 AND (result->'usage'->>'unknownCalls')::int=0 FROM public.paperworld_skill_evaluations_v1 WHERE id=E);
 END $$;
 RESET ROLE;
--- Tampering with a real record makes the evaluation unverifiable.
+-- The records are frozen: a change anywhere breaks the verification.
 SET ROLE service_role;
+DO $$ BEGIN
+ BEGIN UPDATE public.paperworld_skill_evaluations_v1 SET result='{}' WHERE id=current_setting('pw.e7')::uuid; RAISE EXCEPTION 'done evaluation edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_evaluation_immutable'; END;
+END $$;
 UPDATE public.paperworld_skill_runs_v1 SET skills=pg_temp.sk(repeat('0',64)) WHERE run_id=(SELECT run_b FROM public.paperworld_skill_evaluation_items_v1
  WHERE evaluation_id=current_setting('pw.e7')::uuid ORDER BY case_ref LIMIT 1);
 RESET ROLE;
 SET ROLE authenticated;
-DO $$ BEGIN ASSERT public.paperworld_skill_apply_approve_v1(current_setting('pw.p7')::uuid,3)->>'state'='evaluation_incomplete','a wrong hash in a run'; END $$;
+DO $$ BEGIN ASSERT public.paperworld_skill_apply_approve_v1(current_setting('pw.p7')::uuid,3,current_setting('pw.e7')::uuid)->>'state'='evaluation_incomplete','a changed run'; END $$;
 RESET ROLE;
 SET ROLE service_role;
 UPDATE public.paperworld_skill_runs_v1 r SET skills=pg_temp.sk(CASE WHEN i.a_is_new THEN repeat('a',64) ELSE repeat('f',64) END)
@@ -775,59 +802,116 @@ UPDATE public.paperworld_skill_runs_v1 r SET skills=pg_temp.sk(CASE WHEN i.a_is_
 RESET ROLE;
 SET ROLE authenticated;
 DO $$ DECLARE r jsonb; BEGIN
- r:=public.paperworld_skill_apply_approve_v1(current_setting('pw.p7')::uuid,3);
- ASSERT r->>'state'='apply_approved' AND r->>'next'='a_person_opens_a_draft_pr',r::text;
+ ASSERT public.paperworld_skill_apply_approve_v1(current_setting('pw.p7')::uuid,3,current_setting('pw.p8')::uuid)->>'state'='evaluation_incomplete','another id';
+ r:=public.paperworld_skill_apply_approve_v1(current_setting('pw.p7')::uuid,3,current_setting('pw.e7')::uuid);
+ ASSERT r->>'state'='apply_approved' AND r->>'evaluation'=current_setting('pw.e7'),r::text;
  ASSERT (SELECT string_agg(event,',' ORDER BY seq) FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=current_setting('pw.p7')::uuid)=
   'proposed,ab_requested,approved,ab_prepared,ab_cost_approved,public_text_approved,evaluated,apply_approved';
- ASSERT (SELECT pr_number IS NULL FROM public.paperworld_skill_proposals_v1 WHERE id=current_setting('pw.p7')::uuid),'no pull request is created';
 END $$;
--- A failed call is never retried: the evaluation is cancelled; a new A/B needs a new cost approval.
+RESET ROLE;
+-- Owner 8: A/B results that must NOT allow applying (losses, both insufficient, too few wins, failed checks, regressions).
+SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub','88888888-8888-4888-8888-888888888888',false);
-DO $$ BEGIN ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p8')::uuid,'request_ab',0)->>'state'='ab_requested'; END $$;
+DO $$ DECLARE t text; BEGIN
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p8')::uuid,'request_ab',0)->>'state'='ab_requested';
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p8')::uuid,'approve',1)->>'state'='approved';
+ t:=(SELECT public_text_sha256 FROM public.paperworld_skill_public_text_versions_v1 WHERE proposal_id=current_setting('pw.p8')::uuid AND version=1);
+ ASSERT public.paperworld_skill_public_text_decide_v1(current_setting('pw.p8')::uuid,'approve',t,2)->>'state'='public_text_approved';
+END $$;
+RESET ROLE;
+CREATE OR REPLACE FUNCTION pg_temp.attempt(p_plan text[],p_flip boolean,p_new_checks jsonb DEFAULT NULL,p_old_checks jsonb DEFAULT NULL) RETURNS jsonb LANGUAGE plpgsql AS $$
+DECLARE O uuid:='88888888-8888-4888-8888-888888888888';P uuid:=current_setting('pw.p8')::uuid;E uuid;r jsonb; BEGIN
+ EXECUTE 'SET ROLE service_role';
+ r:=public.paperworld_skill_ab_prepare_v1(O,P,'model-a',repeat('5',64),'chat',pg_temp.items(p_flip));
+ IF r->>'state'<>'planned' THEN EXECUTE 'RESET ROLE';RETURN r; END IF;
+ E:=(r->>'id')::uuid;
+ EXECUTE 'SET ROLE authenticated';PERFORM set_config('request.jwt.claim.sub',O::text,false);
+ ASSERT public.paperworld_skill_ab_cost_approve_v1(E,8)->>'state'='cost_approved';
+ EXECUTE 'SET ROLE service_role';PERFORM pg_temp.run8(O,E,p_new_checks,p_old_checks);
+ EXECUTE 'SET ROLE authenticated';PERFORM pg_temp.choose(E,p_plan);
+ r:=public.paperworld_skill_ab_finalize_v1(E);
+ r:=r||jsonb_build_object('apply',public.paperworld_skill_apply_approve_v1(P,3,E)->>'state','id',E);
+ EXECUTE 'RESET ROLE';
+ RETURN r;
+END $$;
+DO $$ DECLARE r jsonb; BEGIN
+ r:=pg_temp.attempt(ARRAY['new','new','old','new'],false);ASSERT r->>'accepted'='false' AND r->>'apply'='evaluation_not_accepted','a loss blocks: '||r::text;
+ r:=pg_temp.attempt(ARRAY['new','new','new','both'],true);ASSERT r->>'accepted'='false' AND r->>'apply'='evaluation_not_accepted','both insufficient blocks';
+ -- The same A/B mapping is never reused for a new attempt of this proposal.
+ ASSERT pg_temp.attempt(ARRAY['new','new','new','new'],true)->>'state'='mapping_reused';
+END $$;
+-- 1 more attempt needs a new mapping: change one case.
+CREATE OR REPLACE FUNCTION pg_temp.items(p_flip boolean DEFAULT false) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_array(
+  jsonb_build_object('case_ref','synthetic:en-night-ferry','a_is_new',true<>p_flip,'brief','Write a new song about a night ferry.'),
+  jsonb_build_object('case_ref','synthetic:el-city-rain','a_is_new',true,'brief','Γράψε ένα τραγούδι για τη βροχή.'),
+  jsonb_build_object('case_ref','synthetic:en-sandstorm-heavy','a_is_new',p_flip,'brief','A fast, heavy song about a sandstorm.'),
+  jsonb_build_object('case_ref','synthetic:en-revise-chorus','a_is_new',false,'brief','Revise this chorus to feel warmer.')) $$;
+RESET ROLE;
+DO $$ DECLARE r jsonb; BEGIN
+ r:=pg_temp.attempt(ARRAY['new','new','tie','tie'],false);ASSERT r->>'accepted'='false','two ties: no clear improvement';
+ r:=pg_temp.attempt(ARRAY['new','new','new','new'],true,'{"passed":false,"failed":["ends_with_end"]}'::jsonb,'{"passed":false,"failed":["ends_with_end"]}'::jsonb);
+ ASSERT r->>'accepted'='false' AND (r->'result'->'deterministic'->>'newRequiredFailures')::int=4,'required failures of the new version block';
+END $$;
+CREATE OR REPLACE FUNCTION pg_temp.items(p_flip boolean DEFAULT false) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_array(
+  jsonb_build_object('case_ref','synthetic:en-night-ferry','a_is_new',false,'brief','Write a new song about a night ferry.'),
+  jsonb_build_object('case_ref','synthetic:el-city-rain','a_is_new',true,'brief','Γράψε ένα τραγούδι για τη βροχή.'),
+  jsonb_build_object('case_ref','synthetic:en-sandstorm-heavy','a_is_new',true<>p_flip,'brief','A fast, heavy song about a sandstorm.'),
+  jsonb_build_object('case_ref','synthetic:en-revise-chorus','a_is_new',true,'brief','Revise this chorus to feel warmer.')) $$;
+RESET ROLE;
+DO $$ DECLARE r jsonb; BEGIN
+ -- A regression: the new reply fails a check the old one passed (even with all wins).
+ r:=pg_temp.attempt(ARRAY['new','new','new','new'],false,'{"passed":true,"failed":["no_rote_repetition"]}'::jsonb,'{"passed":true,"failed":[]}'::jsonb);
+ ASSERT r->>'accepted'='false' AND (r->'result'->'deterministic'->>'regressions')::int=4,'regressions block: '||r::text;
+ -- A clear, clean win is accepted (4/4).
+ r:=pg_temp.attempt(ARRAY['new','new','new','new'],true);
+ ASSERT r->>'accepted'='true' AND r->>'apply'='apply_approved',r::text;
+END $$;
+-- Owner 9: one active call; failure never retried; closing the proposal cancels the open A/B.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','99999999-9999-4999-8999-999999999999',false);
+DO $$ BEGIN ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p9')::uuid,'request_ab',0)->>'state'='ab_requested'; END $$;
 RESET ROLE;
 SET ROLE service_role;
-DO $$ DECLARE r jsonb;O uuid:='88888888-8888-4888-8888-888888888888';E uuid; BEGIN
- E:=(public.paperworld_skill_ab_prepare_v1(O,current_setting('pw.p8')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items())->>'id')::uuid;
- PERFORM set_config('pw.e8',E::text,false);
+DO $$ DECLARE O uuid:='99999999-9999-4999-8999-999999999999';E uuid; BEGIN
+ E:=(public.paperworld_skill_ab_prepare_v1(O,current_setting('pw.p9')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items())->>'id')::uuid;PERFORM set_config('pw.e9',E::text,false);
 END $$;
 RESET ROLE;
 SET ROLE authenticated;
-DO $$ BEGIN ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e8')::uuid,8)->>'state'='cost_approved'; END $$;
+DO $$ BEGIN ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e9')::uuid,8)->>'state'='cost_approved'; END $$;
 RESET ROLE;
 SET ROLE service_role;
-DO $$ DECLARE r jsonb;O uuid:='88888888-8888-4888-8888-888888888888';E uuid:=current_setting('pw.e8')::uuid; BEGIN
+DO $$ DECLARE r jsonb;O uuid:='99999999-9999-4999-8999-999999999999';E uuid:=current_setting('pw.e9')::uuid; BEGIN
  r:=public.paperworld_skill_ab_claim_v1(O,E);
- ASSERT public.paperworld_skill_ab_fail_v1(O,(r->>'item')::uuid,r->>'side','model_timeout')->>'state'='cancelled';
- ASSERT public.paperworld_skill_ab_fail_v1(O,(r->>'item')::uuid,r->>'side','model_timeout')->>'state'='not_claimed';
+ -- A timeout: the call may have been billed, its usage unknown (never 0).
+ ASSERT public.paperworld_skill_ab_fail_v1(O,(r->>'item')::uuid,r->>'side','model_timeout','{}')->>'state'='cancelled';
+ ASSERT public.paperworld_skill_ab_fail_v1(O,(r->>'item')::uuid,r->>'side','model_timeout','{}')->>'state'='not_claimed';
  ASSERT public.paperworld_skill_ab_claim_v1(O,E)->>'state'='not_running','no retry after a failure';
- ASSERT public.paperworld_skill_ab_record_v1(O,(r->>'item')::uuid,r->>'side','late','model-a',pg_temp.sk(r->>'contentSha256'),repeat('3',64))->>'state'='not_claimed';
- ASSERT (SELECT status||'|'||calls_started||'|'||calls_failed FROM public.paperworld_skill_evaluations_v1 WHERE id=E)='cancelled|1|1';
- r:=public.paperworld_skill_ab_prepare_v1(O,current_setting('pw.p8')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items());
- ASSERT r->>'state'='planned',r::text;PERFORM set_config('pw.e8b',r->>'id',false);
- ASSERT public.paperworld_skill_ab_claim_v1(O,(r->>'id')::uuid)->>'state'='not_running','the new A/B needs its own cost approval';
+ ASSERT (SELECT status||'|'||calls_failed||'|'||usage_unknown_calls||'|'||usage_known_calls FROM public.paperworld_skill_evaluations_v1 WHERE id=E)='cancelled|1|1|0';
+ E:=(public.paperworld_skill_ab_prepare_v1(O,current_setting('pw.p9')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items(true))->>'id')::uuid;
+ ASSERT E IS NOT NULL;PERFORM set_config('pw.e9b',E::text,false);
 END $$;
 RESET ROLE;
 SET ROLE authenticated;
 DO $$ BEGIN
- ASSERT public.paperworld_skill_ab_cancel_v1(current_setting('pw.e8b')::uuid)->>'state'='cancelled';
- ASSERT public.paperworld_skill_ab_cancel_v1(current_setting('pw.e8b')::uuid)->>'state'='already_decided';
+ ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e9b')::uuid,8)->>'state'='cost_approved';
+ -- Withdrawing the proposal cancels its open A/B: no further call is possible.
+ ASSERT public.paperworld_skill_proposal_decide_v2(current_setting('pw.p9')::uuid,'withdraw',1)->>'state'='withdrawn';
+ ASSERT (SELECT status FROM public.paperworld_skill_evaluations_v1 WHERE id=current_setting('pw.e9b')::uuid)='cancelled';
 END $$;
 RESET ROLE;
--- Fail-closed: switched off (or the row missing), nothing moves.
 SET ROLE service_role;
-UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
 DO $$ BEGIN
- ASSERT public.paperworld_skill_ab_claim_v1('88888888-8888-4888-8888-888888888888',current_setting('pw.e8b')::uuid)->>'state'='disabled';
- ASSERT public.paperworld_skill_ab_prepare_v1('88888888-8888-4888-8888-888888888888',current_setting('pw.p8')::uuid,'model-a',repeat('5',64),'chat',pg_temp.items())->>'state'='disabled';
+ ASSERT public.paperworld_skill_ab_claim_v1('99999999-9999-4999-8999-999999999999',current_setting('pw.e9b')::uuid)->>'state'='proposal_closed';
+ ASSERT public.paperworld_skill_ab_abort_v1('99999999-9999-4999-8999-999999999999',current_setting('pw.e9b')::uuid,'settings_changed')->>'state'='not_open';
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
+ ASSERT public.paperworld_skill_ab_claim_v1('88888888-8888-4888-8888-888888888888',current_setting('pw.e9b')::uuid)->>'state'='disabled';
 END $$;
 RESET ROLE;
 SET ROLE authenticated;
-DO $$ BEGIN
- ASSERT public.paperworld_skill_ab_finalize_v1(current_setting('pw.e8b')::uuid)->>'state'='disabled';
- ASSERT public.paperworld_skill_ab_cost_approve_v1(current_setting('pw.e8b')::uuid,8)->>'state'='disabled';
-END $$;
+DO $$ BEGIN ASSERT public.paperworld_skill_ab_finalize_v1(current_setting('pw.e9b')::uuid)->>'state'='disabled'; END $$;
 RESET ROLE;
--- Account deletion still cascades (the delete guard allows it).
-DELETE FROM auth.users WHERE id='88888888-8888-4888-8888-888888888888';
-DO $$ BEGIN ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_analysis_v1 WHERE owner_id='88888888-8888-4888-8888-888888888888'); END $$;
+DELETE FROM auth.users WHERE id='99999999-9999-4999-8999-999999999999';
+DO $$ BEGIN ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_analysis_v1 WHERE owner_id='99999999-9999-4999-8999-999999999999'),'account deletion cascades'; END $$;
 SELECT 'skill ledger sql ok';

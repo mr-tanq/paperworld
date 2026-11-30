@@ -1400,3 +1400,37 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - The mobile browser test `tests/browser/skills-v2-ab.browser.cjs` (new CI step): the full flow plus a failed call with no retry.
   - `npm test` passes 1187/1187.
 - **After merge (ChatGPT):** install SQL v7 and deploy Render, with the switches **off** and no `PAPERWORLD_AB_SEED` needed yet. A real A/B needs Phase 0, activation approval, `PAPERWORLD_AB_SEED`, and then the owner's own cost approval in the card.
+- **Review fixes for #358** (ChatGPT). Still disabled; no real AI call, no Suno, no activation.
+  - **Acceptance rule (the owner chose the conservative one):** the new version wins **at least 3 of 4**, loses **none**, gets **no** "both insufficient", and has **at most 1 tie**. In addition, the PR 3 deterministic checks pass for every new reply, with **no regression** against the old one.
+  1. **A finished A/B is not an accepted A/B.** `finalize` computes `result.accepted` and `evaluations.accepted` with the rule above (also `result.rule`, `result.deterministic`, `result.usage`). Applying a non-accepted A/B is refused (`evaluation_not_accepted`). The card shows the verdict and offers «Νέα σύγκριση» (a new random mapping and a new cost approval).
+  2. **Deterministic checks on the real replies:** the runner runs `validateOutput` (PR 3) on every reply and records the result in the call slot, **hidden** from the owner until the end. `finalize` counts the new version's required failures and its regressions (a check the old reply passed and the new one failed). Both must be 0.
+  3. **The settings fingerprint is recomputed before every call** (`currentSettings`): a change aborts the evaluation without any call (`settings_changed`).
+     - **Served model and usage come from the SDK:** `makeCopilotGenerate` returns the `assistant.usage` events (via `usageRow`) and the session metrics.
+     - `verifyUsage` requires **exactly one** usage event, served by the evaluation's model, and metrics of 1 call when known. Otherwise the slot fails (`served_model_mismatch`, `usage_unverified`, `more_than_one_model_call`) with no retry.
+     - The record RPC requires the same checks again (`servedModel`, `calls=1`, the settings sha).
+  4. **Closing a proposal** (reject, withdraw, reclassify) cancels its open evaluations (trigger), and a claim on a closed proposal is refused.
+     - **One active call per evaluation:** a unique partial index plus `call_in_progress`.
+     - **Timeout** (180 s) and **empty or failed reply:** the slot fails and the evaluation is cancelled.
+     - **Storage failure after a paid call:** the runner marks the slot failed if it can; otherwise the slot stays blocked. Either way there is **never a retry**, and the owner can cancel.
+  5. **A new random A/B mapping on each attempt:** `crypto.randomBytes` (no fixed seed; `PAPERWORLD_AB_SEED` is no longer needed). The database refuses a mapping already used for that proposal (`mapping_reused`); the server draws again for free.
+  6. **Old/new stays hidden** until the end everywhere the owner can read:
+     - the slot order is random;
+     - output `created_at` is not readable (column grant);
+     - the checks live in the hidden slots table;
+     - **evaluation runs are hidden by a restrictive RLS policy** until their evaluation is done or cancelled;
+     - the API answers only `{state, done, of}`;
+     - the result and the reveal come only at `finalize`.
+  7. **Approval to apply names ONE evaluation:** `paperworld_skill_apply_approve_v1(id, revision, evaluation)`; the v6 two-argument stub is dropped. That evaluation must be:
+     - the latest of the proposal, done and accepted;
+     - with deterministic checks of 0 failures and 0 regressions;
+     - with 8 succeeded slots, each served by the model with 1 call;
+     - with the right skill hash on the right side, and outputs whose hashes match their text;
+     - with its **`records_sha256` (items, choices, runs, outputs, checks), frozen at finalize, recomputed unchanged**.
+     - A trigger also makes a done evaluation immutable.
+  8. **Real usage:** per call (served model, calls, nano-AIU; known or unknown) in the slot, and per evaluation as known calls, nano-AIU and **unknown calls counted apart, never 0**. The card shows «Χρήση: N κλήσεις με γνωστό κόστος: X nano-AIU · M κλήσεις με άγνωστη χρήση (όχι μηδέν)».
+  - **SQL safety fix found by the tests:** every JSON type check now uses `is distinct from` (fail-closed when NULL), not `<>`.
+  - **Tests:**
+    - PostgreSQL v7 rewritten. It covers: one active call; served model, call count and settings in the record; usage totals; evaluation runs, output timestamps and checks hidden before the end; finalize acceptance; a done evaluation immutable; a tampered run refused; apply naming the right id; not accepted after a loss, "both insufficient", two ties, required failures or regressions; a reused mapping refused; an accepted 4/4; a timeout kept as unknown usage with no retry; withdraw cancelling the open A/B and closed claims; fail-closed; account cascade.
+    - `tests/skill-ab-runner.test.cjs` has 13 tests (served model and usage, settings recomputation, timeout and storage, checks, hiding).
+    - The mobile browser test covers a not-accepted A/B → «Νέα σύγκριση» → an accepted A/B → apply naming that evaluation, plus real or unknown usage.
+    - `npm test` passes 1192/1192.
