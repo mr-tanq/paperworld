@@ -125,9 +125,9 @@ const SHA='a'.repeat(64);
  await sheet.getByText('Εγκρίθηκε το δημόσιο κείμενο. Κανένα PR δεν ανοίγει αυτόματα.').waitFor();
  const pub=await page.evaluate(()=>window.__db.calls.filter(c=>c.fn==='public').map(c=>c.decision+':'+c.sha256.slice(0,2)));
  assert.deepEqual(pub,['changes:77','approve:22'],'each version approved by its own sha256');
- // ---- Step 3: applying is impossible until real evaluations are connected (no button at all) ----
+ // ---- Step 3: no apply button without a finished blind A/B (PR 7 verifies the real records) ----
  await sheet.getByText(/Βήμα 3 από 3 · έγκριση εφαρμογής\. Ούτε τότε γίνεται merge ή deploy αυτόματα\./).waitFor();
- assert.ok(await sheet.getByText(/Δεν γίνεται ακόμα: η εφαρμογή θέλει ολοκληρωμένη αξιολόγηση με πραγματικά αποτελέσματα/).isVisible());
+ assert.ok(await sheet.getByText('Δεν γίνεται ακόμα: θέλει ολοκληρωμένη τυφλή σύγκριση A/B.').isVisible());
  assert.equal(await sheet.getByRole('button',{name:/Εγκρίνω την εφαρμογή/}).count(),0,'no apply button');
  // ---- Withdraw (two taps) before any application approval ----
  await sheet.getByRole('button',{name:'Απόσυρση πρότασης'}).click();

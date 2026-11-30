@@ -182,7 +182,10 @@ test('inert: no model, Suno, network or writes; not used by the running server; 
   if(e.isDirectory()){if(p!==path.join('server','skills','evals')&&p!==path.join('server','skills','proposals'))walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/evals|output-validators|version-eval/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
- assert.deepEqual(users,[],'evals are offline tooling, not wired into any request path');
+ // V2 PR 7: the only request path is the blind A/B runner route (404 unless PAPERWORLD_SKILL_PROPOSALS=on).
+ assert.deepEqual(users,['server/render-matt.cjs'],'evals are offline tooling except the disabled A/B route');
+ const rm=fs.readFileSync('server/render-matt.cjs','utf8');
+ assert.deepEqual([...rm.matchAll(/require\('\.\/skills\/evals\/([a-z-]+)\.cjs'\)/g)].map(m=>m[1]),['ab-runner']);
  assert.equal(V.checkCandidate({candidateRoot:'.github/skills',skill:'suno-prompting'}).old.version,'1.0','skills untouched');
  assert.equal(Object.keys(JSON.parse(fs.readFileSync('tests/fixtures/skills-golden-prompts.json','utf8')).cases).length,24);
 });
