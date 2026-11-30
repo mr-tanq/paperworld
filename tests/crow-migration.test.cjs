@@ -193,8 +193,10 @@ test('no other Director prompt path uses the Crow layers',()=>{
   if(e.isDirectory()){walk(p);continue}
   if(/\.c?js$/.test(e.name)&&/require\([^)]*crow\/crow-context\.cjs/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');
+ // server/skills/evals/version-eval.cjs is offline tooling (V2 PR 3): it composes Crow's
+ // prompt only to compare a candidate with today's, never sends it, and no request path uses it.
  assert.deepEqual(users.sort(),['server/crow-project-bible.cjs','server/crow-songwriting-guide.cjs','server/director-direct-chat.cjs',
-  'server/initiative-proposals.cjs','server/matt-delegation.cjs']);
+  'server/initiative-proposals.cjs','server/matt-delegation.cjs','server/skills/evals/version-eval.cjs']);
  const src=f=>fs.readFileSync(f,'utf8');
  assert.match(src('server/director-direct-chat.cjs'),/const crow=agentId==='studio-director'\?crowContext\('chat'\):null;/);
  assert.match(src('server/matt-delegation.cjs'),/const crow=route==='studio-director'\?crowContext\('delegation'\):null;/);

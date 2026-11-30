@@ -113,6 +113,9 @@ on:
       - 'sql/paperworld_skill_ledger_v5.sql'
       - 'tests/skill-evolution-data.test.cjs'
       - 'tests/skill-signal-analyzer.test.cjs'
+      - 'tests/skill-evals.test.cjs'
+      - 'scripts/skill-evals.cjs'
+      - 'js/crow-studio-draft.js'
       - 'scripts/validate-skills.cjs'
       - 'sql/paperworld_mike_v1.sql'
       - 'supabase/functions/mike-watch/**'
@@ -290,6 +293,7 @@ jobs:
             tests/skill-week.test.cjs \
             tests/skill-evolution-data.test.cjs \
             tests/skill-signal-analyzer.test.cjs \
+            tests/skill-evals.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
