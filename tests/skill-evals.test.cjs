@@ -178,7 +178,8 @@ test('inert: no model, Suno, network or writes; not used by the running server; 
   assert.doesNotMatch(src,/fetch\(|https?:\/\/|process\.env|createSession|sendAndWait|copilot|writeFile|appendFile|mkdir|rmSync|unlink|child_process/i,f);
  }
  const users=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
-  if(e.isDirectory()){if(p!==path.join('server','skills','evals'))walk(p);continue}
+  // server/skills/proposals is offline Developer tooling too (V2 PR 5, closed by default; tested not to be wired).
+  if(e.isDirectory()){if(p!==path.join('server','skills','evals')&&p!==path.join('server','skills','proposals'))walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/evals|output-validators|version-eval/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
  assert.deepEqual(users,[],'evals are offline tooling, not wired into any request path');

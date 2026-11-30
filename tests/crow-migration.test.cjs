@@ -197,6 +197,8 @@ test('no other Director prompt path uses the Crow layers',()=>{
  // prompt only to compare a candidate with today's, never sends it, and no request path uses it.
  assert.deepEqual(users.sort(),['server/crow-project-bible.cjs','server/crow-songwriting-guide.cjs','server/director-direct-chat.cjs',
   'server/initiative-proposals.cjs','server/matt-delegation.cjs','server/skills/evals/version-eval.cjs',
+  // V2 PR 5: offline proposal engine (closed by default); reads the skill's segments to show the diff, never composes or sends.
+  'server/skills/proposals/proposal-engine.cjs',
   // V2 PR 4: reads only the manifest (active version + content sha) for the Passport; the text is never used or sent.
   'server/skills/skill-evolution-view.cjs']);
  const src=f=>fs.readFileSync(f,'utf8');

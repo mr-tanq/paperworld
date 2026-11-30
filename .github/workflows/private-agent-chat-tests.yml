@@ -115,6 +115,8 @@ on:
       - 'tests/skill-signal-analyzer.test.cjs'
       - 'tests/skill-evals.test.cjs'
       - 'tests/skill-evolution-view.test.cjs'
+      - 'tests/skill-proposal-engine.test.cjs'
+      - 'scripts/skill-proposal.cjs'
       - 'tests/browser/**'
       - 'js/skill-passport.js'
       - 'js/cloud.js'
@@ -301,6 +303,7 @@ jobs:
             tests/skill-signal-analyzer.test.cjs \
             tests/skill-evals.test.cjs \
             tests/skill-evolution-view.test.cjs \
+            tests/skill-proposal-engine.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \

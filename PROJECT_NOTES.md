@@ -1237,3 +1237,30 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
      - A page larger than requested fails closed (503).
      - The same rule applies to the history read.
   - **Tests:** `tests/skill-evolution-view.test.cjs` now has 15 tests: cache bust, active vs date, incomplete data, and a 300-row server limit (all 750 rows read; capped → incomplete; history in pages of 7; an over-limit page → 503; the end proven by an empty page). The analyzer test covers an unknown date; the mobile browser test covers «ενεργή, άγνωστο από πότε» and the incomplete display. `npm test` passes 1151/1151.
+
+## 2026-12-02 — Skills Engine V2 PR 5: Proposal Engine (Developer-authored, CLOSED by default)
+- **State before this PR:** PR 4 is live. ChatGPT verified it on the phone, with 5 real runs (5/5 linked, 5/5 usage match), 2 ratings, and a confirmed brief fingerprint.
+- **`server/skills/proposals/proposal-engine.cjs`** has `buildProposal()`. It is pure: it makes no AI call, no network request and no write, changes no skill, and nothing in the server uses it.
+  - **Closed by default:** it runs only with `PAPERWORLD_SKILL_PROPOSALS=on` **and** `enabled:true`; otherwise it returns `proposals_disabled`. That switch stays off until Phase 0 is complete and the owner approves activation.
+  - **Input:** one analysis (as returned by the Skill Evolution view), the owner's existing proposals, a **candidate skills folder written by the Developer**, the weakness `{reason, hypothesis}`, the expected improvement `{targetAtMost, text}`, extra risks, and optionally synthetic replies `{old, new}`.
+  - **Everything is re-checked, whatever the analysis claims:**
+    - the data is complete and the analysis is a candidate;
+    - the version is active, active for at least 7 days, with a known start date (`proposalGate`);
+    - every threshold is recomputed from the counts: ≥20 requests, ≥10 rated, ≥50% (exact), ≥2 weeks, ≥4 **and** ≥30% for the reason, ≥3 distinct briefs, and the reason not mainly shared with another skill;
+    - **4-week cooldown** after a rejection, **one proposal per skill per week**, and no open proposal;
+    - the reason is one of the analysis's reasons and explained by this skill; never `wrong_style` (preference-sensitive) or `other`;
+    - the analysis is on the active version (same version and content sha);
+    - the **Evaluation Framework** passes: `checkCandidate` (one skill and one segment, at most 5 lines and 800 characters, version bumped, scope and layout unchanged, privacy scan, no other-layer or authority wording, other prompts unchanged). When replies are given, `compareOutputs` must also reach `eligible_for_release` (no regression, no persistent failures, none missing);
+    - **privacy of all Developer text**, because it goes into a public PR: no personal data, hashes or fingerprints, ids, links, references to notes or other private sources, and no text from project knowledge or owner defaults; with length limits.
+  - **Output:** the proposal, the v4 row shape (`draft`, `skill_weakness`, `attributed`, aggregate evidence, `diff_sha256`) and a **document** for the PR body or Town Hall card. The document holds:
+    - the weakness with its numbers;
+    - the active version and its content sha256;
+    - the **exact diff** of the one segment;
+    - the Evaluation Framework result (stated as deterministic, not quality) and the next step, the owner's blind A/B (paid, separate permission);
+    - the **expected improvement as a hypothesis** against the real baseline ("today X of Y, target at most Z", which must be below the baseline);
+    - the risks: 3 standard ones plus the Developer's, each with a mitigation;
+    - the **rollback**: a revert to the exact previous version and hash, plus the history row it would add (`rolled_back` with both hashes).
+- **`scripts/skill-proposal.cjs <spec.json>`** is offline. It refuses (exit 2) without the switch and prints the document and the row. It writes nothing and opens no PR.
+- **Tests:** `tests/skill-proposal-engine.test.cjs` has 14 tests, all on synthetic data: closed by default, a complete proposal, the row against the v4 table, every threshold (including a tampered analysis), only skill weaknesses, cooldowns and frequency, candidate checks, privacy of the text, the expectation below the baseline, the reply comparison, Crow only, the diff, inert, and the script.
+- The isolation tests now allow the offline engine (not wired). `npm test` passes 1165/1165, and the golden prompts and skills are unchanged.
+- **Not in this PR:** saving a proposal in the database, the Town Hall card and the "approve" action that opens a draft PR. Those are PR 6, after activation approval.
