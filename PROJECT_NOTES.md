@@ -1077,23 +1077,46 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - **`paperworld_skill_ab_choose`** accepts a choice only for a `blind_ab` evaluation in `awaiting_owner`, with both sides linked.
   - **Existing rows:** v5 refuses to install if existing rows break these rules. There are none, because nothing writes these tables yet.
   - **Re-installing:** re-running v4 after v5 undoes the hardening, so always re-run v5 after v4.
-- **`server/skills/signal-analyzer.cjs`** is pure and deterministic. It makes no AI calls, uses no network, writes nothing, and is not wired into anything yet.
-  - **Input and grouping:** it reads the production skill facts rows and produces one analysis per Director × skill × version × content sha × model × surface.
-  - **Experience:** experience is counted in **independent requests**. Retries of one request count once, and the request takes the rating of its latest rated run.
-  - **Thresholds:** 20 requests, 10 rated, at least 50% rated and 2 weeks (Amsterdam weeks). The progress against each threshold is reported.
+- **`server/skills/signal-analyzer.cjs`** (v2.1, revised after ChatGPT's review of #353) is pure and deterministic. It makes no AI calls, uses no network, writes nothing, and is not wired into anything yet.
+  - **Input:** production rows of `paperworld_skill_run_facts_v1` (one per run, with the skills manifest), the **active** skill versions with `active_since`, and `now`.
+  - **Eligible learning data only.** Each excluded run is counted under **every** reason that applies:
+    - `failed` / `stale` / `running`;
+    - `engineOff`;
+    - `legacyFallback` (any run fallback) and `legacySkill` (the skill was not loaded from its SKILL.md);
+    - `resultNotLinked`;
+    - `usageMismatch` and `usageIncomplete` (usage not recorded);
+    - `noRequestKey`: a run without a request key is **not** assumed to be an independent request;
+    - `unknownModel` / `mixedModels` / `modelMismatch`: the **served** model (`models`) decides, it must be exactly one, and it must equal the requested model;
+    - `unknownVersion`, `privateDirector`, `evaluationRun`, `badRow`.
+  - **Grouping:** one analysis per Director × skill × version × content sha × **served model** × surface.
+  - **Independent requests:** retries count once, and a request takes the rating of its latest rated run.
+  - **Thresholds:**
+    - 20 requests, 10 rated, ≥50% rated (checked on the **exact fraction**; the display value is rounded down and never decides), 2 Amsterdam weeks;
+    - a pattern needs **≥4 requests and ≥30%** of the rated ones (the agreed values) and ≥3 distinct briefs.
   - **Outcomes:**
     - `insufficient_evidence` and `no_change_needed` are both valid; no proposal is ever required.
-    - `unknown_attribution` gives the reason: shared with other skills, not explained by this skill, "other" only, no reason given, briefs unknown, too few distinct briefs, or scattered reasons.
-    - `candidate` means at least 3 requests and at least 25% of the rated ones show the same reason, attributable to this skill **alone**, across at least 3 distinct briefs. It is evidence only, not a proposal.
-  - **`REASON_HYPOTHESES` maps a reason to a skill as a hypothesis:**
-    - `wrong_style` points to suno-prompting.
-    - `weak_lyrics` and `too_long` point to songwriting.
-    - `ignored_brief` and `incomplete_package` could be either skill.
+    - `unknown_attribution` gives the reason:
+      - shared with other skills, or not explained by this skill;
+      - "other" only, or no reason given;
+      - **`possible_owner_preference`**: `wrong_style` alone never makes a candidate;
+      - briefs unknown, too few distinct briefs, or scattered reasons;
+      - `not_active_version`, `active_version_unknown`, `active_less_than_7_days`.
+    - `candidate` means: evidence only, and **only for the active version, active for ≥7 days**.
+  - **`proposalGate()`** (pure; nothing calls it yet):
+    - no candidate, a non-active version or fewer than 7 active days blocks;
+    - a **4-week cooldown after a rejection** (`cooldown_until`, per skill) blocks, and an unknown end date counts as still cooling;
+    - one proposal per skill per week;
+    - no open proposal: draft/presented, or approved for the same version but not yet deployed.
+    - Drafting still needs Phase 0 and a separate activation approval.
+  - **`REASON_HYPOTHESES`** maps a reason to a skill as a hypothesis:
+    - `wrong_style` points to suno-prompting (preference-sensitive);
+    - `weak_lyrics` and `too_long` point to songwriting;
+    - `ignored_brief` and `incomplete_package` could be either skill;
     - `other` points to nothing.
-  - **Exclusions:** Dave and Mike, evaluation runs, and runs with an unknown version or model are left out and counted, never guessed. Notes are never read.
-  - **Output:** aggregates only; no fingerprints, request keys, run ids or text. `toSnapshotRow` returns the shape of the v4 analysis table, but nothing writes it yet.
+  - **Output:** aggregates only. `toSnapshotRow` returns the shape of the v4 analysis table, but nothing writes it yet.
+  - **Later wiring:** the active versions will come from our loader, and `active_since` from the evolution history (`baseline`/`deployed`).
 - **Tests:**
-  - `tests/skill-signal-analyzer.test.cjs` (12);
+  - `tests/skill-signal-analyzer.test.cjs` (20);
   - a v5 static test in `tests/skill-evolution-data.test.cjs`;
   - the PostgreSQL test runs v5 twice and checks the empty search_path and every ownership refusal, on cross-owner, missing, other-Director, other-model and reused runs. It also checks that an evaluation or item cannot be moved, and that a choice needs both sides linked and an open blind A/B. Decisions still work under the empty search_path.
-  - `npm test` passes 1108/1108, and the golden prompts are unchanged.
+  - `npm test` passes 1116/1116, and the golden prompts are unchanged.
