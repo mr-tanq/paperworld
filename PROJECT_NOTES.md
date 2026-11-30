@@ -1120,3 +1120,62 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - a v5 static test in `tests/skill-evolution-data.test.cjs`;
   - the PostgreSQL test runs v5 twice and checks the empty search_path and every ownership refusal, on cross-owner, missing, other-Director, other-model and reused runs. It also checks that an evaluation or item cannot be moved, and that a choice needs both sides linked and an open blind A/B. Decisions still work under the empty search_path.
   - `npm test` passes 1116/1116, and the golden prompts are unchanged.
+
+## 2026-12-01 — Skills Engine V2 PR 3: Evaluation Framework (offline, inert)
+- **State before this PR:** ChatGPT merged #353, installed SQL v5, and verified the functions, triggers, indexes and the Security Advisor.
+- **What PR 3 adds:** offline evaluation tooling. It makes no AI call, no Suno call and no network request, writes nothing, changes no skill, and is not used by any request path. Evolution stays off.
+- **`server/skills/evals/crow-synthetic-v1.json`** is the synthetic Crow eval set: 16 cases written for evaluation, with invented names only, no owner brief, note or feedback, and no project knowledge.
+  - **Kinds:** song, revise, instrumental, question, critique, general.
+  - **Surfaces:** chat, delegation, Thursday song.
+  - **Languages:** English and Greek.
+  - **Special cases:** an explicit "submit" request, a fictional reference band whose names must not appear, and the Suno filter word.
+  - **Per case:** the requested elements (`mustReflect`), the forbidden names, and whether the Suno action line is allowed.
+- **`server/skills/evals/output-validators.cjs`** checks a reply deterministically; there is no AI judge.
+  - **Same parsing as production:** it uses the app's own Music Studio parser (`js/crow-studio-draft.js` `parseSong`) and treats `CREATE_SUNO_SONG` like `director-actions`, but never acts on it.
+  - **Required checks:**
+    - a reply is present; no prompt internals or synthetic memory markers leak; at most 6000 characters;
+    - the Suno action line appears only when the owner asked;
+    - the Suno word filter and the case's forbidden names (accent- and case-insensitive);
+    - for packages: the package imports; a style prompt of at most 1000 characters; TITLE on one line; ends with `[End]`; exactly one package; no surrounding text (for the Thursday song, exactly one Greek sentence first);
+    - for lyrics: sung lines, or none for an instrumental; the requested terms present (`brief_terms_present`); the sung language;
+    - for a question or critique: no unsolicited package, and an answer of minimum length (`answer_min_length`).
+  - **Advisory checks** (reported, never decisive): an ideal size of at most 4500 characters, at least 2 descriptive bracket cues, and no stanza repeated 3 or more times.
+  - If the package does not import, the lyric checks are not evaluated, so one break counts once.
+- **`server/skills/evals/version-eval.cjs`:**
+  - **`checkCandidate({candidateRoot, skill})`** checks a Developer-authored candidate folder against `.github/skills`. Each problem is reported as a code. It checks that:
+    - only the target skill changed and the skill set is the same;
+    - the version went up;
+    - the scope is the same: data class, surfaces, project, requirements, model, tools and compatibility;
+    - the segment layout is the same, and there is content change;
+    - the privacy scan passes;
+    - **no line was copied from project knowledge, owner defaults or safety**;
+    - **no authority or other-layer wording was added** (ignore/override rules, owner preferences, project bible, Director Memory, permissions, tools, submitting to Suno);
+    - for every Crow surface: no fallback, the same routing, and the **composed prompt differs only in that skill's segments**;
+    - other Directors still get no Crow context.
+  - **`compareOutputs()`** returns old and new results per case, with regressions (a required check that passed before and fails now), improvements and advisory changes. The verdict is `no_regression` / `regression` / `incomplete`.
+  - **`planBlindAB()`** plans N=4 song cases, ordered by an HMAC with a server-side seed of at least 32 characters, so the order is reproducible but cannot be guessed from the repo. `case_ref` fits the v4 regex.
+  - **`settingsSha()`** fingerprints the shared settings: same model, surface, dataset and layers; only the skill differs.
+  - **`evaluationRow()`** returns the shape of the v4 evaluation table, with `eval_set` = synthetic. Nothing writes it.
+- **`scripts/skill-evals.cjs`** is a Developer tool: `--dataset`, `--candidate <folder> <skill>`, `--compare <old.json> <new.json>` (local synthetic replies only, never committed). It prints codes and counts only.
+- **Tests:**
+  - `tests/skill-evals.test.cjs` has 15 tests. The 16 hand-written synthetic reference replies are in `tests/golden/crow-eval-replies.cjs`; they are not model output.
+  - `tests/crow-migration.test.cjs` now allows the offline `version-eval.cjs` as a Crow-context reader. It only composes prompts for comparison and never sends them.
+  - `npm test` passes 1131/1131. The 24 golden prompts and both skills are unchanged.
+- **Where replies come from** for a real evaluation (AI calls on synthetic cases) is **not** in this PR. It needs Phase 0, a cost estimate, and the owner's separate approval.
+- **Review fixes for #354** (ChatGPT; still offline and inert):
+  1. **Empty eval set:** an empty (or missing) case list gives verdict `incomplete` and `empty_eval_set`, never `no_regression`. `loadDataset` also refuses an empty set.
+  2. **Regression and release are now separate answers:**
+     - `verdict` (`no_regression` / `regression` / `incomplete`) only says whether anything got worse;
+     - `release.status` is `eligible_for_release` only when there is no regression **and every required check passes for the new version on every case**;
+     - a required check that fails with both versions counts as a `persistentFailures` blocker;
+     - `releaseGate({candidate, comparison})` combines the candidate checks with the comparison, and its only next step is `owner_blind_ab`; it never releases.
+  3. **`settingsFingerprint()` / `currentSettings()`** replace `settingsSha`. They hash, as canonical JSON:
+     - the model id **and all model parameters**, and the surface;
+     - the dataset id **and the dataset file's content sha256**;
+     - the **composition order** (layout segment id@layer);
+     - the **content sha256 of every unchanged layer**: frame, project knowledge, owner defaults, safety, and every other skill;
+     - the validators' version.
+     The target skill is excluded and is the only thing allowed to differ; a fingerprint that includes it is refused.
+  4. **Agreed change size** (approved plan: "about 5 lines at a time", one segment): `CHANGE_LIMITS` = 1 segment, at most 5 changed lines (an LCS line diff, so a replaced line counts once) and at most 800 added characters. The codes are `too_many_segments_changed`, `too_many_lines_changed` and `too_much_text_added`, and `checkCandidate` reports `change`.
+  5. **Labelled as deterministic checks:** every result carries `basis` = `deterministic_checks`, with "format and rule conformance only" and does-not-prove `creative_quality`, `musical_fit`, `full_brief_compliance`. Each check has `type: 'deterministic'`, and two checks are renamed to say what they check: `brief_terms_present` (was `brief_reflected`) and `answer_min_length` (was `answers`). The quality judgement stays with the owner's blind A/B.
+  6. **Tests:** `tests/skill-evals.test.cjs` now has 20 tests. `npm test` passes 1136/1136, and the golden prompts and both skills are unchanged.
