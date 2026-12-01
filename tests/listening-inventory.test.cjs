@@ -96,6 +96,22 @@ test('incomplete sources are recorded, never silently empty: missing, invalid JS
  assert.deepEqual(inv2.concerts.issues,[{path:'data',problem:'symlink'},{path:'index.html',problem:'symlink'}]);
  assert.deepEqual(inv2.concerts.views,[]);
 });
+test('a symlinked folder ON THE WAY is reported at that folder and never followed (L1 follow-up)',()=>{
+ const d=copy(),C=path.join(d,'concerts');
+ // .github -> a folder outside the checkout that holds a workflows/ directory.
+ const outside=path.join(d,'outside-github');fs.renameSync(path.join(C,'.github'),outside);fs.symlinkSync(outside,path.join(C,'.github'));
+ // js -> outside: js/app.js must not be read through it.
+ const outJs=path.join(d,'outside-js');fs.renameSync(path.join(C,'js'),outJs);fs.symlinkSync(outJs,path.join(C,'js'));
+ // A symlinked sub-folder inside scripts/ (walked recursively).
+ fs.mkdirSync(path.join(d,'outside-lib'));fs.writeFileSync(path.join(d,'outside-lib','x.mjs'),"const u='https://leak.example.org/'");
+ fs.symlinkSync(path.join(d,'outside-lib'),path.join(C,'scripts','linked-lib'));
+ const inv=build(C,null).concerts;
+ assert.deepEqual(inv.issues,[{path:'.github',problem:'symlink'},{path:'js',problem:'symlink'},{path:'scripts/linked-lib',problem:'symlink'}],
+  'one issue per symlinked folder; nothing below it is read or reported as missing');
+ assert.equal(inv.complete,false);
+ assert.deepEqual(inv.workflows,[]);assert.deepEqual(inv.modules,[]);assert.deepEqual(inv.settings.fields,[],'js/app.js was not read through the link');
+ assert.ok(!inv.hosts.scripts.includes('leak.example.org'),'nothing behind a symlinked folder is read');
+});
 test('drift needs two complete inventories: an incomplete side gives no result, not "no drift" and not "removed"',()=>{
  const base=build();
  const d=copy();fs.rmSync(path.join(d,'concerts','.github'),{recursive:true});

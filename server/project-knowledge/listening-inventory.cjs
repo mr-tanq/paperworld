@@ -43,9 +43,23 @@ const MAX_FILE=8*1024*1024;
 function reader(root){
  const issues=[];
  const note=(rel,problem)=>{issues.push({path:rel||'.',problem})};
- const stat=rel=>{try{return fs.lstatSync(path.join(root,rel))}catch(e){return e.code==='ENOENT'?null:{error:e.code||'error'}}};
+ // lstat of EVERY path component: a symlinked folder on the way (e.g. `.github` -> elsewhere)
+ // is reported at that folder and never followed. Returns null when missing.
+ const stat=rel=>{
+  const parts=String(rel).split('/').filter(Boolean);let cur='';
+  for(let i=0;i<parts.length;i++){
+   cur=cur?cur+'/'+parts[i]:parts[i];
+   let s;try{s=fs.lstatSync(path.join(root,cur))}catch(e){return ['ENOENT','ENOTDIR'].includes(e.code)?null:{error:e.code||'error'}}
+   if(s.isSymbolicLink())return i===parts.length-1?s:{symlinkAt:cur};
+   if(i<parts.length-1&&!s.isDirectory())return null;
+   if(i===parts.length-1)return s;
+  }
+  return null;
+ };
+ const ancestor=(s)=>{if(s&&s.symlinkAt){note(s.symlinkAt,'symlink');return true}return false};
  function read(rel,{required=false}={}){
   const s=stat(rel);
+  if(ancestor(s))return null;
   if(!s){if(required)note(rel,'missing');return null}
   if(s.error){note(rel,'unreadable');return null}
   if(s.isSymbolicLink()){note(rel,'symlink');return null}
@@ -55,6 +69,7 @@ function reader(root){
  }
  function entries(rel,{required=false}={}){
   const s=stat(rel);
+  if(ancestor(s))return null;
   if(!s){if(required)note(rel,'missing');return null}
   if(s.error){note(rel,'unreadable');return null}
   if(s.isSymbolicLink()){note(rel,'symlink');return null}
@@ -74,12 +89,13 @@ function reader(root){
  function walk(rel,re,out=[]){
   const es=entries(rel);if(!es)return out;
   for(const e of es){const p=rel+'/'+e.name;
-   if(e.isSymbolicLink()){if(re.test(e.name)||e.isDirectory())note(p,'symlink');continue}
+   // Any symlink met while walking is reported (it may be a folder): never followed.
+   if(e.isSymbolicLink()){note(p,'symlink');continue}
    if(e.isDirectory()){if(!['node_modules','.git','.source'].includes(e.name))walk(p,re,out)}else if(e.isFile()&&re.test(e.name))out.push(p)}
   return out.sort();
  }
- const isDir=rel=>{const s=stat(rel);if(s&&s.isSymbolicLink&&s.isSymbolicLink()){note(rel,'symlink');return false}return !!(s&&!s.error&&s.isDirectory())};
- const exists=rel=>!!stat(rel);
+ const isDir=rel=>{const s=stat(rel);if(ancestor(s))return false;if(s&&s.isSymbolicLink&&s.isSymbolicLink()){note(rel,'symlink');return false}return !!(s&&!s.error&&s.isDirectory&&s.isDirectory())};
+ const exists=rel=>{const s=stat(rel);return !!s&&!s.symlinkAt};
  return {read,list,walk,isDir,exists,note,issues};
 }
 // Hosts named in source (URLs only); lower-cased, unique, sorted. XML namespaces are not hosts.
@@ -144,7 +160,7 @@ function repoInventory(dir,{repository,sha}){
  let st;try{st=fs.lstatSync(dir)}catch(_){st=null}
  if(!st||!st.isDirectory())throw Error('checkout_missing:'+repository);
  const r=reader(dir),req=REQUIRED[repository];
- for(const d of req.dirs)if(!r.isDir(d)&&!r.issues.some(i=>i.path===d))r.note(d,r.exists(d)?'not_a_directory':'missing');
+ for(const d of req.dirs)if(!r.isDir(d)&&!r.issues.some(i=>d===i.path||d.startsWith(i.path+'/')))r.note(d,r.exists(d)?'not_a_directory':'missing');
  const html=r.read('index.html',{required:req.files.includes('index.html')})||'';
  const appJs=r.read('js/app.js',{required:req.files.includes('js/app.js')})||'';
  const jsFiles=r.list('js',/\.m?js$/);
@@ -220,4 +236,4 @@ function diffInventory(a,b){
  }
  return {valid:true,drift:out.sort((p,q)=>(p.repo+p.area+p.id+p.change).localeCompare(q.repo+q.area+q.id+q.change))};
 }
-module.exports=Object.freeze({buildInventory,diffInventory,SCHEMA,TAB_LABELS,REQUIRED,_internal:Object.freeze({workflow,dataFile,views,hostsIn})});
+module.exports=Object.freeze({buildInventory,diffInventory,SCHEMA,TAB_LABELS,REQUIRED,_internal:Object.freeze({workflow,dataFile,views,hostsIn,reader})});
