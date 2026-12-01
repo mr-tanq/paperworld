@@ -933,6 +933,14 @@ RETURNS jsonb LANGUAGE sql AS $$
   'current',jsonb_build_object('version','1.2','contentSha256',repeat('f',64),'independentRequests',p_ci,'rated',p_cr,'needsWork',p_cn,'reasonAttributed',p_ca),
   'previous',jsonb_build_object('version','1.1','contentSha256',repeat('a',64),'independentRequests',24,'rated',p_pr,'needsWork',p_pn,'reasonAttributed',p_pa),
   'causality','possible_cause_not_proven') $$;
+-- Real production use BEFORE any change: an older version, then 1.1 (the baseline starts at its first run after the older one).
+DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab'; BEGIN
+ PERFORM pg_temp.prun8(O,'1.0',repeat('c',64));
+ PERFORM set_config('pw.bt',pg_temp.prun8(O,'1.1',repeat('a',64))::text,false);
+ PERFORM pg_temp.prun8(O,'1.1',repeat('a',64));
+ PERFORM pg_temp.prun8(O,'1.0',repeat('c',64),'failed');-- a failed run of another hash does not cut the epoch
+ PERFORM pg_temp.prun8(O,'1.1',repeat('a',64));
+END $$;
 -- The checks carry the sha256 of exactly the stored reply.
 CREATE OR REPLACE FUNCTION pg_temp.run8b(p_owner uuid,p_eval uuid,p_bad_hash boolean DEFAULT false) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE r jsonb;k int;reply text; BEGIN
@@ -1001,8 +1009,16 @@ DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_apply_binding_immutable'; END;
  BEGIN UPDATE public.paperworld_skill_proposal_details_v1 SET apply_status='not_approved' WHERE proposal_id=P; RAISE EXCEPTION 'approval undone';
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_apply_binding_immutable'; END;
- -- 3. the old version running records nothing; no rollback before a deployment.
- ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded')=0;
+ -- The BASELINE is recorded automatically, once, from real production runs (not from a manifest).
+ r:=public.paperworld_skill_observe_active_v1(O,'studio-director','suno-prompting','1.0',repeat('b',64));
+ ASSERT jsonb_array_length(r->'recorded')=0,'no production run: no baseline from the manifest alone';
+ r:=public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64));
+ ASSERT jsonb_array_length(r->'recorded')=1 AND r->'recorded'->0->>'event'='baseline' AND r->'recorded'->0->>'version'='1.1',r::text;
+ ASSERT (SELECT version||'|'||content_sha256 FROM public.paperworld_skill_evolution_v1 WHERE owner_id=O AND skill_name='songwriting' AND event='baseline')='1.1|'||repeat('a',64);
+ ASSERT (SELECT at FROM public.paperworld_skill_evolution_v1 WHERE owner_id=O AND skill_name='songwriting' AND event='baseline')=current_setting('pw.bt')::timestamptz,
+  'the epoch starts at the first run of that hash after the last run of another hash';
+ -- 3. the old version running records nothing more; no rollback before a deployment.
+ ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded')=0,'baseline once';
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(1,20,9,8))->>'state'='not_deployed','no rollback before a deployment';
  -- 6. the server's manifest alone is only 'loaded' (not proof of use): no deployment yet.
  r:=public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64));
@@ -1141,6 +1157,11 @@ DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab';P uuid:=current_set
   'proposed,ab_requested,approved,public_text_approved,ab_prepared,ab_cost_approved,evaluated,apply_approved,loaded,deployed,rollback_proposed,rollback_rejected,'||
   'rollback_proposed,rollback_superseded,rollback_proposed,rollback_approved,loaded,rolled_back';
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(current_setting('pw.dseq')::bigint,30,13,12,20,4,2,'weak_lyrics',40))->>'state'='already_rolled_back';
+ -- The whole cycle, as activations: baseline (real runs) -> first deployment (from that baseline) -> rollback (back to it).
+ ASSERT (SELECT string_agg(event||':'||version||':'||left(content_sha256,1)||':'||coalesce(left(previous_content_sha256,1),'-'),',' ORDER BY seq)
+  FROM public.paperworld_skill_evolution_v1 WHERE owner_id=O AND skill_name='songwriting' AND event IN ('baseline','deployed','rolled_back'))
+  ='baseline:1.1:a:-,deployed:1.2:f:a,rolled_back:1.1:a:f';
+ ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded')=0,'no second baseline after a rollback';
  UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
  ASSERT public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->>'state'='disabled';
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),'{}')->>'state'='disabled';

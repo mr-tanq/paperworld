@@ -258,3 +258,58 @@ test('Passport: fail-closed states say that nothing is concluded; the reason sho
  assert.match(v.rows[0].text,/«Αδύναμοι στίχοι» \(αποδιδόμενο στο skill\): νέα 8 από 20 \(40%\) · προηγούμενη 2 από 20 \(10%\)/);
  assert.equal(ev(null),null);
 });
+// ---------- the whole cycle through the REAL view + REAL observe route ----------
+test('full cycle: baseline (real runs) -> first deployment -> monitoring -> rollback proposal -> rolled back',async()=>{
+ // The database's history at each stage (what SQL v8 records; that logic is tested on PostgreSQL), the runs, and the RPC calls.
+ const state={runs:[],history:[],active:null,rpcs:[]};
+ const fetcher=async(url,o)=>{const u=new URL(url);const json=b=>({ok:true,status:200,json:async()=>b});
+  if(u.pathname.includes('/rpc/')){const name=u.pathname.split('/rpc/')[1];const body=JSON.parse(o.body);state.rpcs.push({name,body});
+   return json(name==='paperworld_skill_rollback_propose_v1'?{state:'proposed'}:{state:'observed',recorded:[]})}
+  if(u.pathname.endsWith('/paperworld_skill_evolution_settings_v1'))return json([{proposals_enabled:true}]);
+  if(u.pathname.endsWith('/paperworld_skill_run_facts_v1'))return json(u.searchParams.get('or')?[]:state.runs);
+  if(u.pathname.endsWith('/paperworld_skill_evolution_v1'))return json(u.searchParams.get('seq')==='gt.0'?state.history:[]);
+  if(u.pathname.endsWith('/paperworld_skill_proposals_v1'))return json([{id:PROPOSAL,evidence:{reason:'weak_lyrics'}}]);
+  throw Error('unexpected '+u.pathname)};
+ const guard={authenticate:async()=>({ownerId:'owner-1'})};
+ const activeFor={'studio-director':()=>[state.active]};
+ let t=NOW;
+ const evolution=makeSkillEvolution({fetcher,guard,clock:()=>NOW,activeFor:{'studio-director':()=>[{...state.active,skill_name:state.active.name,
+  skill_version:state.active.version,content_sha256:state.active.contentSha256}]},warn:()=>{}});
+ const observe=makeMonitorObserve({fetcher,env:ON,secret:'sb_secret_x',guard,evolution,activeFor,clock:()=>t,warn:()=>{}});
+ const step=async()=>{t+=MIN_INTERVAL_MS;state.rpcs.length=0;const r=await post(observe);assert.equal(r.status,200);return r.body};
+ const monitoring=async()=>(await evolution.handle({headers:{origin:ORIGIN,authorization:BEARER},body:JSON.stringify({directorId:'studio-director'})})).body.skills[0].monitoring;
+ // 1. Only the old version has really run: the database records the BASELINE from those runs.
+ state.active={name:'songwriting',version:'1.0',contentSha256:OLD,source:'skill'};
+ state.runs.push(...side(OLD,'1.0',0,2));
+ let b=await step();
+ assert.deepEqual(state.rpcs.map(x=>x.name),['paperworld_skill_observe_active_v1'],'the loaded version is reported; nothing else');
+ state.history.push(H(1,'baseline',OLD,'1.0',state.runs[0].started_at));
+ assert.equal(await monitoring(),null,'no deployment yet: nothing to monitor');
+ // 2. Approved, merged and deployed by a person; the first real production run of the new hash = the deployment.
+ state.active={name:'songwriting',version:'1.1',contentSha256:NEW,source:'skill'};
+ state.runs.push(...side(NEW,'1.1',30,8).slice(0,6));
+ state.history.push(DEPLOYED(2,state.runs[24].started_at));
+ b=await step();
+ let m=await monitoring();
+ assert.equal(m.state,'ok');assert.equal(m.epochs.previous.from,state.runs[0].started_at,'the previous epoch starts at the recorded baseline');
+ assert.equal(m.comparisons[0].state,'collecting','minimum sample not reached');assert.deepEqual(b.rollbacks,[]);
+ assert.ok(!state.rpcs.some(x=>x.name.includes('rollback')));
+ // 3. Enough comparable data in the new epoch: a regression -> ONE rollback PROPOSAL with that epoch's evidence.
+ state.runs.push(...side(NEW,'1.1',36,8).slice(6));
+ b=await step();m=await monitoring();
+ assert.equal(m.comparisons[0].state,'regression');
+ assert.deepEqual(b.rollbacks,[{skill:'songwriting',state:'proposed'}]);
+ const p=state.rpcs.find(x=>x.name==='paperworld_skill_rollback_propose_v1').body;
+ assert.equal(p.p_evidence.deployedSeq,2);assert.equal(p.p_evidence.reason,'weak_lyrics');assert.equal(p.p_evidence.complete,true);
+ assert.equal(p.p_evidence.previous.contentSha256,OLD);assert.equal(p.p_evidence.current.contentSha256,NEW);
+ assert.equal(p.p_evidence.current.independentRequests,24);
+ // 4. The owner approved; a person's Git revert runs: rolled back. Nothing more is proposed.
+ state.history.push(H(3,'rollback_proposed',NEW,'1.1',state.runs.at(-1).started_at,{proposal_id:PROPOSAL}),
+  H(4,'rollback_approved',OLD,'1.0',state.runs.at(-1).started_at,{proposal_id:PROPOSAL}));
+ state.active={name:'songwriting',version:'1.0',contentSha256:OLD,source:'skill'};
+ state.runs.push(run({day:80,sha:OLD,version:'1.0',verdict:null}));
+ state.history.push(H(5,'rolled_back',OLD,'1.0',state.runs.at(-1).started_at,{proposal_id:PROPOSAL,previous_version:'1.1',previous_content_sha256:NEW}));
+ b=await step();
+ assert.equal(await monitoring(),null,'after the rollback there is nothing to monitor');
+ assert.deepEqual(b.rollbacks,[]);assert.ok(!state.rpcs.some(x=>x.name.includes('rollback')),'no automatic rollback, no new proposal');
+});

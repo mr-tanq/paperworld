@@ -6,7 +6,10 @@
 --     (details.apply_evaluation_id: set once by the apply RPC, never changed);
 --  2. a succeeded A/B slot must carry the sha256 of EXACTLY the stored reply in its
 --     checks (the validators judged the stored text, not a different one);
---  3. deployments and rollbacks are OBSERVED (service role), in two steps:
+--  3. deployments and rollbacks are OBSERVED (service role). First, once per skill
+--     with no activation yet: the BASELINE, from real production runs only (the
+--     version that really ran before any approved change, from its first run
+--     after the last run of another hash). Then, in two steps:
 --     'loaded'  = the server's manifest has the exact hash (NOT proof of use);
 --     'deployed' / 'rolled_back' = a REAL succeeded production run used exactly
 --     that version and hash after the approval; that run's time starts the new
@@ -165,10 +168,37 @@ revoke all on function public.paperworld_skill_last_used_sha(uuid,text,text) fro
 create or replace function public.paperworld_skill_observe_active_v1(p_owner uuid,p_director text,p_skill text,p_version text,p_sha text)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare p public.paperworld_skill_proposals_v1%rowtype;r public.paperworld_skill_rollbacks_v1%rowtype;out jsonb:='[]'::jsonb;used timestamptz;
+ cutoff timestamptz;bv text;bsha text;other timestamptz;bat timestamptz;
 begin
  if not public.paperworld_skill_proposals_enabled() then return '{"state":"disabled"}'::jsonb; end if;
  if p_sha !~ '^[0-9a-f]{64}$' or p_version !~ '^\d+\.\d+(\.\d+)?$' then return '{"state":"bad_request"}'::jsonb; end if;
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('paperworld_skill_observe:'||p_owner::text||':'||p_director||':'||p_skill,0));
+ -- The first BASELINE (once, only while the skill has no activation at all), from REAL production use:
+ -- the version of the latest succeeded production run (engine on) before any approved, not yet deployed
+ -- application; it starts at the first run of that exact hash after the last run of any other hash.
+ -- Never the approved new version; nothing without a real run (a manifest alone proves nothing).
+ if public.paperworld_skill_latest_activation(p_owner,p_director,p_skill) is null then
+  select coalesce(min(d.apply_decided_at),'infinity'::timestamptz) into cutoff
+   from public.paperworld_skill_proposals_v1 pp join public.paperworld_skill_proposal_details_v1 d on d.proposal_id=pp.id
+   where pp.owner_id=p_owner and pp.director_id=p_director and pp.skill_name=p_skill and d.apply_status='approved';
+  select e->>'version',e->>'contentSha256' into bv,bsha from public.paperworld_skill_runs_v1 rr cross join lateral jsonb_array_elements(rr.skills) e
+   where rr.owner_id=p_owner and rr.director_id=p_director and rr.run_purpose='production' and rr.technical_status='succeeded' and rr.engine='on'
+    and rr.started_at<cutoff and e->>'name'=p_skill and e->>'source'='skill'
+   order by rr.started_at desc,rr.run_id desc limit 1;
+  if bsha ~ '^[0-9a-f]{64}$' and bv ~ '^\d+\.\d+(\.\d+)?$'
+   and not exists(select 1 from public.paperworld_skill_proposals_v1 pp join public.paperworld_skill_proposal_details_v1 d on d.proposal_id=pp.id
+    where pp.owner_id=p_owner and pp.director_id=p_director and pp.skill_name=p_skill and d.apply_status='approved' and pp.to_content_sha256=bsha) then
+   select max(rr.started_at) into other from public.paperworld_skill_runs_v1 rr cross join lateral jsonb_array_elements(rr.skills) e
+    where rr.owner_id=p_owner and rr.director_id=p_director and rr.run_purpose='production' and rr.technical_status='succeeded' and rr.engine='on'
+     and rr.started_at<cutoff and e->>'name'=p_skill and e->>'source'='skill' and e->>'contentSha256' is distinct from bsha;
+   bat:=public.paperworld_skill_first_use(p_owner,p_director,p_skill,bv,bsha,coalesce(other,'-infinity'::timestamptz));
+   if bat is not null then
+    insert into public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256,reason_code,at)
+    values (p_owner,p_director,p_skill,'baseline',bv,bsha,'first_observed_production_runs',bat);
+    out:=out||jsonb_build_object('event','baseline','version',bv);
+   end if;
+  end if;
+ end if;
  for p in select pp.* from public.paperworld_skill_proposals_v1 pp join public.paperworld_skill_proposal_details_v1 d on d.proposal_id=pp.id
    where pp.owner_id=p_owner and pp.director_id=p_director and pp.skill_name=p_skill and d.apply_status='approved' and d.apply_evaluation_id is not null
     and not exists(select 1 from public.paperworld_skill_evolution_v1 e where e.proposal_id=pp.id and e.event='deployed') loop
