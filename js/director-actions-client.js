@@ -44,6 +44,7 @@ function blockedWords(brief){
 const unverified='🎵 Η υποβολή δεν επαληθεύτηκε. Έλεγξε πρώτα τη βιβλιοθήκη σου στο Suno.';
 async function run(actions,{cloud,requestId,confirmSuno,confirmTraining,agentId,storage=(typeof localStorage!=='undefined'?localStorage:null)}={}){
  const lines=[];
+ if(Array.isArray(actions)&&actions.some(a=>a?.type==='training_draft')&&(actions.length!==1||agentId!=='wellbeing-director'))return lines;
  for(const a of Array.isArray(actions)?actions.slice(0,8):[]){
   if(!valid(a))continue;
   try{
@@ -59,11 +60,11 @@ async function run(actions,{cloud,requestId,confirmSuno,confirmTraining,agentId,
     if(d.mode==='new'&&old){lines.push('Υπάρχει ήδη καταχώριση για '+d.session_date+'. Άνοιξέ την στο Training Log για διόρθωση. Δεν άλλαξα τίποτα.');continue}
     if(d.mode==='followup'&&(!old||old.status==='skipped'||!old.updated_at)){lines.push('Δεν βρήκα επιβεβαιωμένη προπόνηση για αυτή την ενημέρωση. Δεν άλλαξα τίποτα.');continue}
     const {mode,...fields}=d;
-    const entry=logApi.normalize(mode==='new'?fields:{...old,...fields});
+    const entry=mode==='new'?logApi.normalize(fields):fields;
     if(await confirmTraining(draftApi.preview(d,old))!==true||cloud.ownerId()!==owner){
      lines.push('Η καταχώριση δεν εγκρίθηκε. Μπορείς να μου πεις τι να διορθώσω.');continue
     }
-    const saved=await cloud.saveDaveTraining(entry,{existing:mode==='followup',expectedUpdatedAt:old?.updated_at??null});
+    const saved=mode==='new'?await cloud.saveDaveTraining(entry,{existing:false,expectedUpdatedAt:null}):await cloud.updateDaveFollowup(entry,old.updated_at);
     if(cloud.ownerId()!==owner)continue;
     if(saved?.session_date!==d.session_date)throw Error('unverified_save');
     lines.push('✓ '+(mode==='new'?'Η προπόνηση καταχωρίστηκε':'Η αντίδραση επόμενης ημέρας ενημερώθηκε')+' στο ιδιωτικό Training Log για '+d.session_date+'.');
