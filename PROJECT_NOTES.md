@@ -1434,3 +1434,13 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
     - `tests/skill-ab-runner.test.cjs` has 13 tests (served model and usage, settings recomputation, timeout and storage, checks, hiding).
     - The mobile browser test covers a not-accepted A/B → «Νέα σύγκριση» → an accepted A/B → apply naming that evaluation, plus real or unknown usage.
     - `npm test` passes 1192/1192.
+
+
+## Dave Training Engine — V1 calendar foundation (review only)
+- Added pure `server/dave-training-calendar.cjs` with configurable local-date anchor, cycle length, shift labels, training flags and optional local training times. No owner-specific schedule, medical information, credentials or production data in the repository.
+- Calendar preview uses civil dates in the configured time zone (Amsterdam/UTC), not elapsed hours; handles negative offsets, wraparound, daylight saving and unknown training times. This is not yet a notification scheduler or a deployed feature.
+- Existing `server/director-actions.cjs` only supports weekly reminders; existing `paperworld_routines_v1` stores weekday slots. Do not pretend these represent a rotating cycle or automatically migrate/disable them.
+- Next PR: owner-scoped structured configuration (anchor, day mapping, time zone, optional session time, pause and explicit exceptions), private authenticated UI and server-derived current/next day context for Dave; no parsing of arbitrary memory prose as execution authorization. Missing config must fail closed.
+- Subsequent PR: extend existing scheduler/heartbeat with idempotent local-day slots and neutral notifications; preview migration of selected old weekly reminders, require owner confirmation before disabling them; no new cron, no AI calls, no retrospective spam, no private health details in notifications or Matt. Unknown reminder time must remain unscheduled.
+- Subsequent PR: owner-scoped session and 24h follow-up logs, actual vs planned activity, private progress dashboard and reassessment comparison. No automatic clinical prescription changes. Keep real user data out of source, tests, public PRs and logs.
+- Added seven deterministic Node tests in `tests/dave-training-calendar.test.cjs`; full CI must be checked before merge. No database changes, runtime wiring, deployment or AI spend in this PR.
