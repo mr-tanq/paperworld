@@ -518,6 +518,12 @@ function renderProject(p){
   reviewed.map(i=>itemCard(i,{showProject:false}))));
  const done=list.filter(i=>i.bucket==='done'&&!i.note);
  if(done.length)body.append(section('Ολοκληρώθηκαν',null,done.map(i=>itemCard(i,{showProject:false}))));
+ if(p.id==='wellbeing'){
+  const host=el('div','pw-dave-log');
+  body.append(section('Training Log','Ιδιωτική καταγραφή πραγματικών προπονήσεων και συμπτωμάτων.',[host]));
+  if(window.PaperworldDaveLog?.mount)window.PaperworldDaveLog.mount(host,cloud());
+  else host.append(empty('Το ημερολόγιο δεν φορτώθηκε. Ανανέωσε την εφαρμογή.'));
+ }
  if(p.id==='shop')body.append(...shopSections());
  if(p.id==='markets')body.append(...marketSections());
  body.append(notesSection(p));
