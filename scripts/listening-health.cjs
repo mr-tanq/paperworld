@@ -14,7 +14,7 @@
  * Exit 0 when a report was written (its states say how things are), 2 on bad input. */
 const fs=require('node:fs'),path=require('node:path');
 const {buildInventory,diffInventory,_internal:{reader}}=require('../server/project-knowledge/listening-inventory.cjs');
-const {evaluateHealth}=require('../server/project-knowledge/listening-health.cjs');
+const {evaluateHealth,PRODUCERS}=require('../server/project-knowledge/listening-health.cjs');
 const {verifyCheckout,githubRepo,gitRunner}=require('./listening-inventory.cjs');
 const STORED=path.join(__dirname,'..','server','project-knowledge','listening-mirror.inventory.json');
 const REPOS=Object.freeze({concerts:'mr-tanq/concerts',friends:'mr-tanq/listening-mirror-friends'});
@@ -41,11 +41,9 @@ async function fetchRuns(fetcher,repository,file,token){
  let j;try{j=await r.json()}catch(_){return {ok:false,reason:'invalid_response'}}
  if(!j||!Array.isArray(j.workflow_runs))return {ok:false,reason:'invalid_response'};
  return {ok:true,runs:j.workflow_runs.filter(x=>x&&RUN_EVENTS.has(x.event)&&x.head_branch==='main')
-  .map(x=>({event:x.event,status:x.status,conclusion:x.conclusion||null,createdAt:x.created_at}))};
+  .map(x=>({id:Number.isSafeInteger(x.id)?x.id:null,headSha:typeof x.head_sha==='string'?x.head_sha:null,event:x.event,status:x.status,conclusion:x.conclusion||null,createdAt:x.created_at}))};
 }
-const watched=inv=>(inv&&Array.isArray(inv.workflows)?inv.workflows:[]).filter(w=>(w.schedules||[]).length||
- ((w.triggers||[]).includes('push')&&w.declaredPermissions&&w.declaredPermissions.contents==='write'));
-async function collect({concerts,friends,inventoryPath=STORED,now=new Date().toISOString(),fetcher=globalThis.fetch,token=process.env.GITHUB_TOKEN||'',git=gitRunner}={}){
+async function collect({concerts,friends,inventoryPath=STORED,now=new Date(Math.floor(Date.now())).toISOString(),fetcher=globalThis.fetch,token=process.env.GITHUB_TOKEN||'',git=gitRunner}={}){
  const dirs={concerts,friends},shas={},proven={},files={},runs={};
  for(const k of Object.keys(dirs)){
   let sha=null;
@@ -59,12 +57,16 @@ async function collect({concerts,friends,inventoryPath=STORED,now=new Date().toI
  if(proven.concerts&&proven.friends){try{current=buildInventory({concerts:{dir:concerts,sha:shas.concerts},friends:{dir:friends,sha:shas.friends}})}catch(_){current=null}}
  let stored=null;try{stored=JSON.parse(fs.readFileSync(inventoryPath,'utf8'))}catch(_){stored=null}
  const drift=current&&stored?diffInventory(stored,current):{valid:false,reason:!current?'checkout_unproven':'stored_inventory_unreadable'};
- const inventory=current&&current.complete?current:(stored&&stored.complete?stored:null);
- for(const k of Object.keys(dirs))for(const w of watched(inventory&&inventory[k]))
-  runs[k+':'+w.file]=await fetchRuns(fetcher,REPOS[k],w.file,token);
- const report=evaluateHealth({now,inventory,files,runs,drift});
- report.sources={concerts:{repository:REPOS.concerts,sha:shas.concerts,proven:proven.concerts},friends:{repository:REPOS.friends,sha:shas.friends,proven:proven.friends},
-  inventorySchedulesFrom:current&&current.complete?'checkouts':stored&&stored.complete?'stored_inventory':'none'};
+ // Schedules are VERIFIED only when read from these proven checkouts; the stored inventory is a
+ // fallback that the evaluator reports as unverified (it concludes nothing from it).
+ const fromCheckouts=!!(current&&current.complete);
+ const inventory=fromCheckouts?current:(stored&&stored.complete?stored:null);
+ // The data producers come from the reviewed registry, never from workflow permissions.
+ for(const k of Object.keys(PRODUCERS))for(const wf of Object.keys(PRODUCERS[k]))
+  runs[k+':.github/workflows/'+wf]=await fetchRuns(fetcher,REPOS[k],'.github/workflows/'+wf,token);
+ // No previous snapshot is trusted yet (history arrives with L4): coverage history is "not tested".
+ const report=evaluateHealth({now,inventory,scheduleSource:fromCheckouts?'checkouts':'stored_inventory',files,runs,drift});
+ report.sources={concerts:{repository:REPOS.concerts,sha:shas.concerts,proven:proven.concerts},friends:{repository:REPOS.friends,sha:shas.friends,proven:proven.friends}};
  return report;
 }
 function summaryMarkdown(rep){
@@ -77,11 +79,12 @@ async function main(argv,{log=console.log,err=console.error,...deps}={}){
  let o;try{o=args(argv)}catch(_){err('usage: listening-health.cjs --concerts <dir> --friends <dir> --out <file> [--summary <file>] [--inventory <file>] [--now <ISO>]');return 2}
  if(!o.concerts||!o.friends||!o.out){err('usage: --concerts, --friends and --out are required');return 2}
  if(o.now&&!Number.isFinite(Date.parse(o.now))){err('bad --now');return 2}
- const rep=await collect({concerts:o.concerts,friends:o.friends,inventoryPath:o.inventory||STORED,...(o.now?{now:o.now}:{}),...deps});
+ const rep=await collect({concerts:o.concerts,friends:o.friends,inventoryPath:o.inventory||STORED,...(o.now?{now:new Date(o.now).toISOString()}:{}),...deps});
  fs.writeFileSync(o.out,JSON.stringify(rep,null,1)+'\n');
  if(o.summary)fs.appendFileSync(o.summary,summaryMarkdown(rep));
  log(`health: ok ${rep.summary.ok}, warning ${rep.summary.warning}, fail ${rep.summary.fail}, stale ${rep.summary.stale}, unknown ${rep.summary.unknown}`);
  return 0;
 }
-if(require.main===module)main(process.argv.slice(2)).then(c=>{process.exitCode=c},()=>{process.exitCode=2});
+// An unexpected error is reported by its code only (never data) and exits 2: no report is better than a wrong one.
+if(require.main===module)main(process.argv.slice(2)).then(c=>{process.exitCode=c},e=>{console.error('health_failed: '+String(e&&e.message||'error').replace(/[^a-z0-9_:.-]/gi,'_').slice(0,80));process.exitCode=2});
 module.exports={collect,fetchRuns,summaryMarkdown,main,DATA,githubRepo};

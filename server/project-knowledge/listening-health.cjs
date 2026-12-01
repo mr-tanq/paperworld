@@ -4,21 +4,48 @@
  * the inventory drift result) into checks with one of five states:
  *   ok       checked, and fine;
  *   warning  checked: partly degraded, or one failed run (not a breakdown);
- *   fail     checked: a verified failure (e.g. consecutive failed runs, a failed run status);
+ *   fail     checked: a verified failure (consecutive failed runs, a failed run status...);
  *   stale    checked: data or a schedule older than two of its own intervals;
- *   unknown  NOT checked: the source could not be read or has no usable evidence.
- * A read problem is always `unknown`, never `fail`: not being able to look is not
- * a fault of the app. Every check carries evidence made of safe aggregates only
- * (counts, booleans, ISO times, workflow paths, fixed reason codes): never a name,
- * an artist, a venue, a note, a user, a token or raw output (enforced by
- * safeEvidence, fail-closed). Thresholds come from the workflows' own cron
- * schedules (from the L1 inventory), never from guesses.
- * The workflow reader of L1 is an inventory parser; nothing here judges security. */
-const REPORT_SCHEMA='paperworld-listening-health-v1';
+ *   unknown  NOT checked: unreadable, malformed, or no trustworthy evidence.
+ * Rules:
+ *  - A read problem or malformed data is `unknown`, never `fail` and never `ok`.
+ *  - The data producers are an explicit, reviewed REGISTRY (not inferred from
+ *    workflow permissions). Their schedules come from the L1 inventory of the
+ *    checkouts; a schedule taken from the stored inventory is NOT verified, and
+ *    nothing is concluded from it (`unknown`, `scheduleVerified:false`).
+ *  - A schedule is judged on SCHEDULED runs only: a manual or push run proves
+ *    nothing about the schedule. Failures are judged separately, so a stale
+ *    schedule never hides consecutive failures.
+ *  - Evidence uses a strict ALLOWLIST of fields, each with its own validator
+ *    and enum values (fail-closed): counts, hours, booleans, ISO times, workflow
+ *    paths from the registry, run ids, commit SHAs and fixed codes. Never a name,
+ *    an artist, a venue, a note, a user, a token or raw output.
+ * The L1 workflow reader is an inventory parser; nothing here judges security. */
+const REPORT_SCHEMA='paperworld-listening-health-v2';
 const STATES=Object.freeze(['ok','warning','fail','stale','unknown']);
-const HOUR=3600000,MIN=60000;
-const GRACE_MIN=30;// a run may start late
-const HIGH_FREQUENCY_MIN=60,DAY_MS=24*HOUR;
+const HOUR=3600000,MIN=60000,DAY_MS=24*HOUR;
+const GRACE_MIN=30,HIGH_FREQUENCY_MIN=60,FUTURE_TOLERANCE_MS=10*MIN,EARLIEST=Date.parse('2000-01-01T00:00:00Z');
+// ---------- the data producers (reviewed registry; changed only by PR) ----------
+const PRODUCERS=Object.freeze({
+ concerts:Object.freeze({
+  'discover-concerts.yml':{scheduled:true},'discover-concerts-full.yml':{scheduled:true},
+  'fetch-identity.yml':{scheduled:true},'fetch-listening-history.yml':{scheduled:true},'fetch-artist-origins.yml':{scheduled:true},
+  'fetch-setlists.yml':{scheduled:true},'fetch-warmup-setlists.yml':{scheduled:true},
+  'enrich-artist-images.yml':{scheduled:true},'enrich-concert-schedules.yml':{scheduled:true},'cache-share-photos.yml':{scheduled:true},
+  // Event-driven producers (the app writes a request file; there is no schedule to judge).
+  'refresh-ticketswap.yml':{scheduled:false},'refresh-official-tickets.yml':{scheduled:false},'search-concerts.yml':{scheduled:false}}),
+ friends:Object.freeze({'update-events.yml':{scheduled:true}})
+});
+const FRESHNESS=Object.freeze([
+ {id:'freshness.discovery',area:'discovery',repo:'concerts',file:'data/recommendations.json',field:'meta.lastUpdated',workflows:['discover-concerts.yml','discover-concerts-full.yml']},
+ {id:'freshness.identity',area:'lastfm',repo:'concerts',file:'data/identity.json',field:'meta.lastUpdated',workflows:['fetch-identity.yml']},
+ {id:'freshness.listening_history',area:'lastfm',repo:'concerts',file:'data/listening-timeseries.json',field:'meta.lastUpdated',workflows:['fetch-listening-history.yml']},
+ {id:'freshness.setlists',area:'setlists',repo:'concerts',file:'data/setlists.json',field:'meta.lastUpdated',workflows:['fetch-setlists.yml']},
+ {id:'freshness.warmup_setlists',area:'setlists',repo:'concerts',file:'data/warmup-setlists.json',field:'meta.updatedAt',workflows:['fetch-warmup-setlists.yml']},
+ {id:'freshness.friends_events',area:'friends',repo:'friends',file:'data/events.json',field:'updatedAt',workflows:['update-events.yml']}
+]);
+const FAILED=new Set(['failure','timed_out','startup_failure','action_required']);
+const CONCLUSIONS=Object.freeze(['success','failure','timed_out','startup_failure','action_required','cancelled','skipped','neutral','stale','other']);
 // ---------- cron (5 fields, UTC) ----------
 function field(spec,lo,hi){
  const out=new Set();
@@ -36,8 +63,7 @@ function parseCron(expr){
  if(f[2]!=='*'||f[3]!=='*')return null;
  const minute=field(f[0],0,59),hour=field(f[1],0,23),dowRaw=field(f[4],0,7);
  if(!minute||!hour||!dowRaw)return null;
- const dow=new Set([...dowRaw].map(d=>d%7));
- return {minute,hour,dow};
+ return {minute,hour,dow:new Set([...dowRaw].map(d=>d%7))};
 }
 /* The longest gap (minutes) between two consecutive fire times over one week,
  * for the union of the given crons; null when any cron cannot be measured. */
@@ -52,234 +78,282 @@ function maxGapMinutes(crons){
  for(let i=1;i<fires.length;i++)gap=Math.max(gap,fires[i]-fires[i-1]);
  return gap;
 }
-// ---------- safe evidence ----------
-const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/,WF=/^\.github\/workflows\/[a-z0-9-]+\.ya?ml$/,
- TOKEN=/^[a-z][a-z0-9_]{0,40}$/,ENUM=/^[A-Z][A-Z_]{0,19}$/,KEY=/^[a-z][A-Za-z0-9]{0,40}$/;
+// ---------- strict evidence allowlist ----------
+const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const isCount=v=>Number.isSafeInteger(v)&&v>=0,isHours=v=>typeof v==='number'&&Number.isFinite(v)&&v>=0,isBool=v=>typeof v==='boolean';
+const nullable=f=>v=>v===null||f(v);
+const isIso=v=>typeof v==='string'&&ISO.test(v)&&Number.isFinite(Date.parse(v));
+const isWorkflow=v=>typeof v==='string'&&/^\.github\/workflows\/[a-z0-9-]+\.yml$/.test(v)&&Object.values(PRODUCERS).some(p=>Object.hasOwn(p,v.slice('.github/workflows/'.length)));
+const oneOf=list=>v=>list.includes(v);
+const READ_PROBLEMS=Object.freeze(['not_read','missing','unreadable','symlink','not_a_file','too_large','invalid_json','checkout_unproven',
+ 'network_error','invalid_response','host_not_allowed','not_a_directory',...[400,401,403,404,408,409,410,422,429,500,502,503,504,0].map(c=>'http_'+c),'http_other']);
+const DRIFT_AREAS=Object.freeze(['android','dataFiles','hosts_client','hosts_scripts','modules','paperworld','repository','settings','views','workflows']);
+const EVIDENCE=Object.freeze({
+ readProblem:oneOf(READ_PROBLEMS),problem:oneOf(['unexpected_shape','wrong_type','timestamp_missing','timestamp_invalid','timestamp_in_future','metadata_missing']),
+ updatedAt:isIso,ageHours:isHours,scheduleGapHours:isHours,staleAfterHours:isHours,sinceLatestRunHours:isHours,
+ scheduleVerified:isBool,scheduleFrom:oneOf(['checkouts','stored_inventory','none']),
+ lastSuccessfulRunAt:isIso,workflow:isWorkflow,runsConsidered:isCount,scheduledRunsConsidered:isCount,consecutiveFailures:isCount,
+ latestConclusion:oneOf(CONCLUSIONS),latestEvent:oneOf(['schedule','push','workflow_dispatch']),latestAt:isIso,latestRunId:v=>Number.isSafeInteger(v)&&v>0,
+ latestHeadSha:v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v),lastSuccessAt:isIso,
+ runStatus:nullable(oneOf(['SUCCESS','PARTIAL','DEGRADED','FAILED','ERROR','OTHER'])),
+ daysTotal:isCount,daysMissing:isCount,daysStale:isCount,concertsFailed:isCount,festivalMonthsMissing:isCount,festivalEditionsFailed:isCount,recommendations:isCount,
+ topArtists:isCount,artistCountsComplete:isBool,weeksFetched:isCount,weeksAvailable:isCount,backfillComplete:isBool,
+ creditsRemaining:isCount,budgetPausedUntil:nullable(isIso),entries:isCount,providersBackingOff:isCount,
+ checked:isCount,withSetlist:isCount,errors:isCount,remaining:isCount,stopped:isBool,pending:isCount,
+ records:isCount,duplicateIds:isCount,duplicateEvents:isCount,missingRequired:isCount,declaredTotal:isCount,countMismatch:isBool,
+ events:isCount,auditPublished:isCount,countries:isCount,countriesWithoutEvents:isCount,sources:isCount,feedError:isBool,auditMatchesCatalog:isBool,
+ coverageHistory:oneOf(['not_tested','compared']),previousEvents:isCount,
+ changes:isCount,areas:v=>Array.isArray(v)&&v.length<=DRIFT_AREAS.length&&v.every(x=>DRIFT_AREAS.includes(x)),
+ why:oneOf(['not_run','current_incomplete','stored_incomplete','checkout_unproven','stored_inventory_unreadable'])
+});
 function safeEvidence(e){
  const out={};
  for(const [k,v] of Object.entries(e||{})){
-  if(!KEY.test(k))throw Error('unsafe_evidence_key');
-  if(v===null||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))out[k]=v;
-  else if(typeof v==='string'&&(ISO.test(v)||WF.test(v)||TOKEN.test(v)||ENUM.test(v)))out[k]=v;
-  else if(Array.isArray(v)&&v.length<=20&&v.every(x=>typeof x==='string'&&(WF.test(x)||TOKEN.test(x))))out[k]=[...v];
-  else throw Error('unsafe_evidence_value:'+k);
+  if(!Object.hasOwn(EVIDENCE,k))throw Error('unsafe_evidence_key:'+k);
+  if(!EVIDENCE[k](v))throw Error('unsafe_evidence_value:'+k);
+  out[k]=Array.isArray(v)?[...v]:v;
  }
  return out;
 }
+// ---------- strict readers (malformed data is unknown, never a crash) ----------
+class Malformed extends Error{constructor(problem){super(problem);this.problem=problem}}
+const isObj=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const iso=t=>new Date(t).toISOString();
-const ts=v=>{const t=typeof v==='string'?Date.parse(v):typeof v==='number'?v:NaN;return Number.isFinite(t)?t:null};
 const hours=ms=>Math.round(ms/HOUR*10)/10;
-const pick=(o,p)=>p.split('.').reduce((a,k)=>a&&typeof a==='object'?a[k]:undefined,o);
-const int=v=>Number.isSafeInteger(v)&&v>=0;
-const list=v=>Array.isArray(v)?v:v&&typeof v==='object'?Object.values(v):null;
-// ---------- what each check reads (reviewed table) ----------
-const FRESHNESS=Object.freeze([
- {id:'freshness.discovery',area:'discovery',repo:'concerts',file:'data/recommendations.json',field:'meta.lastUpdated',workflows:['discover-concerts.yml','discover-concerts-full.yml']},
- {id:'freshness.identity',area:'lastfm',repo:'concerts',file:'data/identity.json',field:'meta.lastUpdated',workflows:['fetch-identity.yml']},
- {id:'freshness.listening_history',area:'lastfm',repo:'concerts',file:'data/listening-timeseries.json',field:'meta.lastUpdated',workflows:['fetch-listening-history.yml']},
- {id:'freshness.setlists',area:'setlists',repo:'concerts',file:'data/setlists.json',field:'meta.lastUpdated',workflows:['fetch-setlists.yml']},
- {id:'freshness.warmup_setlists',area:'setlists',repo:'concerts',file:'data/warmup-setlists.json',field:'meta.updatedAt',workflows:['fetch-warmup-setlists.yml']},
- {id:'freshness.friends_events',area:'friends',repo:'friends',file:'data/events.json',field:'updatedAt',workflows:['update-events.yml']}
-]);
-const FAILED=new Set(['failure','timed_out','startup_failure','action_required']);
+function obj(v){if(!isObj(v))throw new Malformed(v===undefined||v===null?'metadata_missing':'wrong_type');return v}
+function count(v,{optional=false}={}){if(v===undefined&&optional)return null;if(!isCount(v))throw new Malformed(v===undefined||v===null?'metadata_missing':'wrong_type');return v}
+function bool(v,{optional=false}={}){if(v===undefined&&optional)return null;if(!isBool(v))throw new Malformed(v===undefined||v===null?'metadata_missing':'wrong_type');return v}
+function arr(v){if(Array.isArray(v))return v;if(isObj(v))return Object.values(v);throw new Malformed(v===undefined||v===null?'metadata_missing':'wrong_type')}
+// A time: an ISO-8601 string (with a zone) or epoch milliseconds, after 2000 and not in the future.
+function time(v,now,{optional=false,future=false}={}){
+ if((v===undefined||v===null||v===0)&&optional)return null;
+ if(v===undefined||v===null||v==='')throw new Malformed('timestamp_missing');
+ let t;
+ if(typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/.test(v))t=Date.parse(v);
+ else if(typeof v==='number'&&Number.isSafeInteger(v))t=v;
+ else throw new Malformed('timestamp_invalid');
+ if(!Number.isFinite(t)||t<EARLIEST)throw new Malformed('timestamp_invalid');
+ if(!future&&t>now+FUTURE_TOLERANCE_MS)throw new Malformed('timestamp_in_future');
+ return t;
+}
 // ---------- the checks ----------
-function evaluateHealth({now,inventory,files={},runs={},drift=null,previous=null}={}){
- const NOW=ts(now);if(NOW===null)throw Error('now_required');
+function evaluateHealth({now,inventory,scheduleSource='checkouts',files={},runs={},drift=null,previous=null}={}){
+ const NOW=typeof now==='string'&&ISO.test(now)?Date.parse(now):NaN;if(!Number.isFinite(NOW))throw Error('now_required');
  const checks=[];
  const add=(id,area,repo,status,reason,evidence={})=>{
-  if(!STATES.includes(status))throw Error('bad_state');if(!TOKEN.test(reason))throw Error('bad_reason');
+  if(!STATES.includes(status))throw Error('bad_state');if(!/^[a-z][a-z0-9_]{0,60}$/.test(reason))throw Error('bad_reason');
   checks.push({id,area,repo,status,reason,evidence:safeEvidence(evidence)});
  };
- const file=(repo,f)=>files[repo+':'+f]||{ok:false,reason:'not_read'};
- const wfInv=repo=>(inventory&&inventory[repo]&&Array.isArray(inventory[repo].workflows))?inventory[repo].workflows:null;
- const wfRuns=(repo,wf)=>runs[repo+':.github/workflows/'+wf]||{ok:false,reason:'not_read'};
- const lastSuccess=(repo,wfs)=>{let best=null;for(const wf of wfs){const r=wfRuns(repo,wf);if(!r.ok)continue;
-  for(const x of r.runs)if(x.conclusion==='success'){const t=ts(x.createdAt);if(t!==null&&(best===null||t>best))best=t}}return best};
- // 1. Freshness against the real schedules.
- for(const f of FRESHNESS){
-  const inv=wfInv(f.repo);
-  const crons=inv?inv.filter(w=>f.workflows.includes(w.file.split('/').pop())).flatMap(w=>w.schedules||[]):null;
-  const gap=crons&&crons.length?maxGapMinutes(crons):null;
-  const src=file(f.repo,f.file);
-  if(!src.ok){add(f.id,f.area,f.repo,'unknown','source_unreadable',{readProblem:src.reason});continue}
-  const t=ts(pick(src.json,f.field));
-  if(t===null){add(f.id,f.area,f.repo,'unknown','timestamp_missing');continue}
-  if(gap===null){add(f.id,f.area,f.repo,'unknown','no_measurable_schedule',{updatedAt:iso(t)});continue}
-  const age=NOW-t,limit=(2*gap+GRACE_MIN)*MIN;
-  const ev={updatedAt:iso(t),ageHours:hours(age),scheduleGapHours:hours(gap*MIN),staleAfterHours:hours(limit)};
-  if(age<=limit){add(f.id,f.area,f.repo,'ok','fresh',ev);continue}
-  // Old data, but the producer ran successfully lately: nothing new to commit is possible (warning, not stale).
-  const ok=lastSuccess(f.repo,f.workflows);
-  if(ok!==null&&NOW-ok<=limit)add(f.id,f.area,f.repo,'warning','producer_ran_data_not_updated',{...ev,lastSuccessfulRunAt:iso(ok)});
-  else add(f.id,f.area,f.repo,'stale','data_older_than_two_intervals',{...ev,...(ok!==null?{lastSuccessfulRunAt:iso(ok)}:{})});
- }
- // 2. GitHub Actions: scheduled workflows and data writers on push.
- for(const repo of ['concerts','friends']){
-  const inv=wfInv(repo);
-  if(!inv){add('actions.'+repo,'actions',repo,'unknown','inventory_missing');continue}
-  const watched=inv.filter(w=>(w.schedules||[]).length||((w.triggers||[]).includes('push')&&w.declaredPermissions&&w.declaredPermissions.contents==='write'));
-  for(const w of watched){
-   const id='actions.'+repo+'.'+w.file.split('/').pop().replace(/\.ya?ml$/,'').replace(/-/g,'_');
-   const scheduled=(w.schedules||[]).length>0,gap=scheduled?maxGapMinutes(w.schedules):null;
-   const r=runs[repo+':'+w.file]||{ok:false,reason:'not_read'};
-   if(!r.ok){add(id,'actions',repo,'unknown','runs_unreadable',{workflow:w.file,readProblem:r.reason});continue}
-   const done=r.runs.filter(x=>x.status==='completed').sort((a,b)=>ts(b.createdAt)-ts(a.createdAt));
-   if(!done.length){add(id,'actions',repo,scheduled?'stale':'unknown',scheduled?'no_recent_runs':'no_runs_to_judge',{workflow:w.file,runsConsidered:0});continue}
-   const latest=done[0],lt=ts(latest.createdAt);
-   let consecutive=0;for(const x of done){if(FAILED.has(x.conclusion))consecutive++;else break}
-   const success=done.find(x=>x.conclusion==='success');
-   const ev={workflow:w.file,latestConclusion:TOKEN.test(latest.conclusion||'')?latest.conclusion:'other',latestAt:iso(lt),
-    consecutiveFailures:consecutive,runsConsidered:done.length,...(success?{lastSuccessAt:iso(ts(success.createdAt))}:{})};
-   if(scheduled&&gap!==null&&NOW-lt>(2*gap+GRACE_MIN)*MIN){
-    // GitHub delays or drops very frequent schedules: under an hour, missing runs are a
-    // warning ("runs less often than declared") until a whole day passes without any run.
-    const sched={...ev,scheduleGapHours:hours(gap*MIN),sinceLatestRunHours:hours(NOW-lt)};
-    if(gap<HIGH_FREQUENCY_MIN&&NOW-lt<=DAY_MS)add(id,'actions',repo,'warning','schedule_runs_less_often_than_declared',sched);
-    else add(id,'actions',repo,'stale','schedule_not_running',sched);
-    continue;
-   }
-   if(consecutive>=2)add(id,'actions',repo,'fail','consecutive_failed_runs',ev);
-   else if(consecutive===1)add(id,'actions',repo,'warning','latest_run_failed_once',ev);
-   else if(latest.conclusion==='success')add(id,'actions',repo,'ok','latest_run_succeeded',ev);
-   else add(id,'actions',repo,'warning','latest_run_not_successful',ev);
+ // Run one check; malformed input becomes `unknown` with the problem, never a crash.
+ const guard=(id,area,repo,fn)=>{
+  try{fn()}catch(e){
+   if(e instanceof Malformed)add(id,area,repo,'unknown','malformed_data',{problem:e.problem});
+   else if(/^unsafe_evidence|^bad_/.test(e.message))throw e;
+   else add(id,area,repo,'unknown','evaluation_error');
   }
+ };
+ const file=(repo,f)=>files[repo+':'+f]||{ok:false,reason:'not_read'};
+ const unreadable=(id,area,repo,src)=>add(id,area,repo,'unknown','source_unreadable',{readProblem:READ_PROBLEMS.includes(src.reason)?src.reason:'not_read'});
+ const verified=scheduleSource==='checkouts';
+ const invWf=(repo,wf)=>{const l=inventory&&inventory[repo]&&Array.isArray(inventory[repo].workflows)?inventory[repo].workflows:null;
+  return l?l.find(w=>w&&w.file==='.github/workflows/'+wf)||null:undefined};
+ // Completed runs of a workflow on main, newest first; malformed rows are dropped.
+ const runList=(repo,wf)=>{
+  const r=runs[repo+':.github/workflows/'+wf];
+  if(!r||!r.ok)return {ok:false,reason:r&&READ_PROBLEMS.includes(r.reason)?r.reason:'not_read'};
+  const rows=(Array.isArray(r.runs)?r.runs:[]).filter(x=>isObj(x)&&x.status==='completed'&&['schedule','push','workflow_dispatch'].includes(x.event))
+   .map(x=>{let t=null;try{t=time(x.createdAt,NOW)}catch(_){t=null}return t===null?null:{...x,t}}).filter(Boolean).sort((a,b)=>b.t-a.t);
+  return {ok:true,rows};
+ };
+ const runEvidence=x=>({latestConclusion:CONCLUSIONS.includes(x.conclusion)?x.conclusion:'other',latestEvent:x.event,latestAt:iso(x.t),
+  ...(Number.isSafeInteger(x.id)&&x.id>0?{latestRunId:x.id}:{}),...(typeof x.headSha==='string'&&/^[0-9a-f]{40}$/.test(x.headSha)?{latestHeadSha:x.headSha}:{})});
+ const streak=rows=>{let n=0;for(const x of rows){if(FAILED.has(x.conclusion))n++;else break}return n};
+ const gapOf=(repo,wfs)=>{
+  const crons=[];
+  for(const wf of wfs){const w=invWf(repo,wf);if(!w||!Array.isArray(w.schedules)||!w.schedules.length)return null;crons.push(...w.schedules)}
+  return maxGapMinutes(crons);
+ };
+ const lastSuccess=(repo,wfs)=>{let best=null;for(const wf of wfs){const r=runList(repo,wf);if(!r.ok)continue;
+  for(const x of r.rows)if(x.conclusion==='success'&&(best===null||x.t>best))best=x.t}return best};
+ const schedEv={scheduleVerified:verified,scheduleFrom:verified?'checkouts':(inventory?'stored_inventory':'none')};
+ // 1. Freshness against the real (verified) schedules.
+ for(const f of FRESHNESS)guard(f.id,f.area,f.repo,()=>{
+  const src=file(f.repo,f.file);if(!src.ok)return unreadable(f.id,f.area,f.repo,src);
+  if(!isObj(src.json))throw new Malformed('unexpected_shape');
+  const parts=f.field.split('.');let holder=src.json;for(const p of parts.slice(0,-1))holder=obj(holder[p]);
+  const t=time(holder[parts[parts.length-1]],NOW);
+  const gap=gapOf(f.repo,f.workflows);
+  if(gap===null)return add(f.id,f.area,f.repo,'unknown','no_measurable_schedule',{updatedAt:iso(t),...schedEv});
+  const age=NOW-t,limit=(2*gap+GRACE_MIN)*MIN;
+  const ev={updatedAt:iso(t),ageHours:hours(age),scheduleGapHours:hours(gap*MIN),staleAfterHours:hours(limit),...schedEv};
+  // A schedule read from the stored inventory may be out of date: nothing is concluded from it.
+  if(!verified)return add(f.id,f.area,f.repo,'unknown','schedule_not_verified',ev);
+  if(age<=limit)return add(f.id,f.area,f.repo,'ok','fresh',ev);
+  const ok=lastSuccess(f.repo,f.workflows);
+  if(ok!==null&&NOW-ok<=limit)return add(f.id,f.area,f.repo,'warning','producer_ran_data_not_updated',{...ev,lastSuccessfulRunAt:iso(ok)});
+  add(f.id,f.area,f.repo,'stale','data_older_than_two_intervals',{...ev,...(ok!==null?{lastSuccessfulRunAt:iso(ok)}:{})});
+ });
+ // 2. GitHub Actions, per registered producer: RUNS (any event) and SCHEDULE (scheduled runs only), separately.
+ for(const repo of Object.keys(PRODUCERS))for(const [wf,meta] of Object.entries(PRODUCERS[repo])){
+  const base='actions.'+repo+'.'+wf.replace(/\.yml$/,'').replace(/-/g,'_'),path='.github/workflows/'+wf;
+  const r=runList(repo,wf);
+  guard(base+'.runs','actions',repo,()=>{
+   if(!r.ok)return add(base+'.runs','actions',repo,'unknown','runs_unreadable',{workflow:path,readProblem:r.reason});
+   if(!r.rows.length)return add(base+'.runs','actions',repo,'unknown','no_runs_to_judge',{workflow:path,runsConsidered:0});
+   const n=streak(r.rows),latest=r.rows[0],success=r.rows.find(x=>x.conclusion==='success');
+   const ev={workflow:path,runsConsidered:r.rows.length,consecutiveFailures:n,...runEvidence(latest),...(success?{lastSuccessAt:iso(success.t)}:{})};
+   if(n>=2)add(base+'.runs','actions',repo,'fail','consecutive_failed_runs',ev);
+   else if(n===1)add(base+'.runs','actions',repo,'warning','latest_run_failed_once',ev);
+   else if(latest.conclusion==='success')add(base+'.runs','actions',repo,'ok','latest_run_succeeded',ev);
+   else add(base+'.runs','actions',repo,'warning','latest_run_not_successful',ev);
+  });
+  if(!meta.scheduled)continue;
+  guard(base+'.schedule','actions',repo,()=>{
+   // An unverified (stored) inventory is not consulted for schedules at all.
+   if(!verified)return add(base+'.schedule','actions',repo,'unknown','schedule_not_verified',{workflow:path,...schedEv});
+   const w=invWf(repo,wf);
+   if(w===undefined)return add(base+'.schedule','actions',repo,'unknown','inventory_missing',{workflow:path,...schedEv});
+   if(w===null)return add(base+'.schedule','actions',repo,'unknown','producer_not_in_inventory',{workflow:path,...schedEv});
+   const gap=Array.isArray(w.schedules)&&w.schedules.length?maxGapMinutes(w.schedules):null;
+   if(gap===null)return add(base+'.schedule','actions',repo,'unknown','no_measurable_schedule',{workflow:path,...schedEv});
+   if(!r.ok)return add(base+'.schedule','actions',repo,'unknown','runs_unreadable',{workflow:path,readProblem:r.reason,...schedEv});
+   const sched=r.rows.filter(x=>x.event==='schedule');
+   const ev={workflow:path,scheduleGapHours:hours(gap*MIN),scheduledRunsConsidered:sched.length,...schedEv};
+   if(!sched.length)return add(base+'.schedule','actions',repo,'stale','no_scheduled_runs',ev);
+   const latest=sched[0],n=streak(sched);
+   const full={...ev,consecutiveFailures:n,sinceLatestRunHours:hours(NOW-latest.t),...runEvidence(latest)};
+   // Consecutive SCHEDULED failures first: a late schedule never hides them.
+   if(n>=2)return add(base+'.schedule','actions',repo,'fail','consecutive_failed_scheduled_runs',full);
+   if(NOW-latest.t>(2*gap+GRACE_MIN)*MIN){
+    // GitHub delays or drops very frequent schedules: under an hour, a warning until a day passes.
+    if(gap<HIGH_FREQUENCY_MIN&&NOW-latest.t<=DAY_MS)return add(base+'.schedule','actions',repo,'warning','schedule_runs_less_often_than_declared',full);
+    return add(base+'.schedule','actions',repo,'stale','schedule_not_running',full);
+   }
+   if(n===1)return add(base+'.schedule','actions',repo,'warning','latest_scheduled_run_failed',full);
+   add(base+'.schedule','actions',repo,'ok','schedule_running',full);
+  });
  }
  // 3. Concert discovery (the run's own report).
- {
-  const src=file('concerts','data/recommendations.json');
-  if(!src.ok)add('discovery.run','discovery','concerts','unknown','source_unreadable',{readProblem:src.reason});
-  else{
-   const m=src.json&&src.json.meta||{},c=m.crawl||{},f=m.festivals||{};
-   const status=typeof m.runStatus==='string'?m.runStatus:null;
-   const n=list(src.json.concerts);
-   const ev={runStatus:status&&/^(SUCCESS|PARTIAL|DEGRADED|FAILED|ERROR)$/.test(status)?status:status===null?null:'OTHER',
-    daysTotal:int(c.daysTotal)?c.daysTotal:null,daysMissing:int(c.daysMissing)?c.daysMissing:null,daysStale:int(c.daysStale)?c.daysStale:null,
-    concertsFailed:int(c.concertsFailed)?c.concertsFailed:null,festivalMonthsMissing:int(f.monthsMissing)?f.monthsMissing:null,
-    festivalEditionsFailed:int(f.editionsFailed)?f.editionsFailed:null,recommendations:n?n.length:null};
-   if(status===null||!int(c.daysTotal))add('discovery.run','discovery','concerts','unknown','run_report_missing',ev);
-   else if(/^(FAILED|ERROR)$/.test(status))add('discovery.run','discovery','concerts','fail','run_status_failed',ev);
-   else if(c.daysTotal>0&&int(c.daysMissing)&&c.daysMissing*2>=c.daysTotal)add('discovery.run','discovery','concerts','fail','most_days_missing',ev);
-   else if(status!=='SUCCESS'||c.daysMissing>0||c.daysStale>0||c.concertsFailed>0||f.monthsMissing>0||f.editionsFailed>0)
-    add('discovery.run','discovery','concerts','warning','partial_run',ev);
-   else if(n&&n.length===0)add('discovery.run','discovery','concerts','warning','no_recommendations',ev);
-   else add('discovery.run','discovery','concerts','ok','run_complete',ev);
-  }
- }
+ guard('discovery.run','discovery','concerts',()=>{
+  const src=file('concerts','data/recommendations.json');if(!src.ok)return unreadable('discovery.run','discovery','concerts',src);
+  const j=obj(src.json),m=obj(j.meta),c=obj(m.crawl),f=m.festivals===undefined?{}:obj(m.festivals);
+  if(typeof m.runStatus!=='string')throw new Malformed(m.runStatus===undefined?'metadata_missing':'wrong_type');
+  const status=m.runStatus,rec=arr(j.concerts);
+  const ev={runStatus:/^(SUCCESS|PARTIAL|DEGRADED|FAILED|ERROR)$/.test(status)?status:'OTHER',daysTotal:count(c.daysTotal),daysMissing:count(c.daysMissing),
+   daysStale:count(c.daysStale),concertsFailed:count(c.concertsFailed),festivalMonthsMissing:count(f.monthsMissing,{optional:true})??0,
+   festivalEditionsFailed:count(f.editionsFailed,{optional:true})??0,recommendations:rec.length};
+  if(ev.daysMissing>ev.daysTotal||ev.daysStale>ev.daysTotal)throw new Malformed('wrong_type');
+  if(/^(FAILED|ERROR)$/.test(status))add('discovery.run','discovery','concerts','fail','run_status_failed',ev);
+  else if(ev.daysTotal>0&&ev.daysMissing*2>=ev.daysTotal)add('discovery.run','discovery','concerts','fail','most_days_missing',ev);
+  else if(status!=='SUCCESS'||ev.daysMissing||ev.daysStale||ev.concertsFailed||ev.festivalMonthsMissing||ev.festivalEditionsFailed)
+   add('discovery.run','discovery','concerts','warning','partial_run',ev);
+  else if(ev.recommendations===0)add('discovery.run','discovery','concerts','warning','no_recommendations',ev);
+  else add('discovery.run','discovery','concerts','ok','run_complete',ev);
+ });
  // 4. Last.fm and Self.
- {
-  const id=file('concerts','data/identity.json'),hist=file('concerts','data/listening-timeseries.json');
-  if(!id.ok)add('lastfm.identity','lastfm','concerts','unknown','source_unreadable',{readProblem:id.reason});
-  else{
-   const top=list(id.json.topArtistsOverall),complete=id.json.meta&&id.json.meta.artistCountsComplete;
-   const ev={topArtists:top?top.length:null,artistCountsComplete:typeof complete==='boolean'?complete:null};
-   if(!top)add('lastfm.identity','lastfm','concerts','unknown','profile_missing',ev);
-   else if(top.length===0)add('lastfm.identity','lastfm','concerts','fail','empty_profile',ev);
-   else if(complete===false)add('lastfm.identity','lastfm','concerts','warning','artist_counts_incomplete',ev);
-   else add('lastfm.identity','lastfm','concerts','ok','profile_present',ev);
-  }
-  if(!hist.ok)add('lastfm.history','lastfm','concerts','unknown','source_unreadable',{readProblem:hist.reason});
-  else{
-   const m=hist.json.meta||{};const ev={weeksFetched:int(m.weeksFetched)?m.weeksFetched:null,weeksAvailable:int(m.weeksAvailable)?m.weeksAvailable:null,
-    backfillComplete:typeof m.backfillComplete==='boolean'?m.backfillComplete:null};
-   if(ev.weeksFetched===null||ev.weeksAvailable===null)add('lastfm.history','lastfm','concerts','unknown','history_report_missing',ev);
-   else if(ev.weeksFetched<ev.weeksAvailable||ev.backfillComplete===false)add('lastfm.history','lastfm','concerts','warning','history_incomplete',ev);
-   else add('lastfm.history','lastfm','concerts','ok','history_complete',ev);
-  }
- }
+ guard('lastfm.identity','lastfm','concerts',()=>{
+  const src=file('concerts','data/identity.json');if(!src.ok)return unreadable('lastfm.identity','lastfm','concerts',src);
+  const j=obj(src.json),m=obj(j.meta),top=arr(j.topArtistsOverall);
+  const ev={topArtists:top.length,artistCountsComplete:bool(m.artistCountsComplete)};
+  if(top.length===0)add('lastfm.identity','lastfm','concerts','fail','empty_profile',ev);
+  else if(!ev.artistCountsComplete)add('lastfm.identity','lastfm','concerts','warning','artist_counts_incomplete',ev);
+  else add('lastfm.identity','lastfm','concerts','ok','profile_present',ev);
+ });
+ guard('lastfm.history','lastfm','concerts',()=>{
+  const src=file('concerts','data/listening-timeseries.json');if(!src.ok)return unreadable('lastfm.history','lastfm','concerts',src);
+  const m=obj(obj(src.json).meta);
+  const ev={weeksFetched:count(m.weeksFetched),weeksAvailable:count(m.weeksAvailable),backfillComplete:bool(m.backfillComplete)};
+  if(ev.weeksFetched>ev.weeksAvailable)throw new Malformed('wrong_type');
+  if(ev.weeksFetched<ev.weeksAvailable||!ev.backfillComplete)add('lastfm.history','lastfm','concerts','warning','history_incomplete',ev);
+  else add('lastfm.history','lastfm','concerts','ok','history_complete',ev);
+ });
  // 5. TicketSwap and official ticket offers (a paused budget is not a fault).
- {
+ guard('tickets.ticketswap','tickets','concerts',()=>{
   const cr=file('concerts','data/ticketswap-credits.json'),tw=file('concerts','data/ticketswap.json');
-  if(!cr.ok||!tw.ok)add('tickets.ticketswap','tickets','concerts','unknown','source_unreadable',{readProblem:(!cr.ok?cr:tw).reason});
-  else{
-   const blocked=ts(cr.json.blockedUntil),remaining=cr.json.remaining,entries=list(tw.json.entries);
-   const ev={creditsRemaining:int(remaining)?remaining:null,budgetPausedUntil:blocked&&blocked>NOW?iso(blocked):null,entries:entries?entries.length:null};
-   if(!int(remaining)||!entries)add('tickets.ticketswap','tickets','concerts','unknown','ticketswap_report_missing',ev);
-   else if(blocked&&blocked>NOW)add('tickets.ticketswap','tickets','concerts','warning','budget_paused',ev);
-   else if(remaining===0)add('tickets.ticketswap','tickets','concerts','warning','credits_exhausted',ev);
-   else add('tickets.ticketswap','tickets','concerts','ok','ticketswap_available',ev);
-  }
-  const of=file('concerts','data/official-ticket-offers.json');
-  if(!of.ok)add('tickets.official','tickets','concerts','unknown','source_unreadable',{readProblem:of.reason});
-  else{
-   const b=of.json.providerBackoff,entries=list(of.json.entries);
-   const active=b&&typeof b==='object'?Object.values(b).filter(v=>{const t=ts(v);return t!==null&&t>NOW}).length:null;
-   const ev={entries:entries?entries.length:null,providersBackingOff:active};
-   if(!entries||active===null)add('tickets.official','tickets','concerts','unknown','offers_report_missing',ev);
-   else if(active>0)add('tickets.official','tickets','concerts','warning','providers_backing_off',ev);
-   else add('tickets.official','tickets','concerts','ok','offers_available',ev);
-  }
- }
+  if(!cr.ok)return unreadable('tickets.ticketswap','tickets','concerts',cr);if(!tw.ok)return unreadable('tickets.ticketswap','tickets','concerts',tw);
+  const c=obj(cr.json),blocked=time(c.blockedUntil,NOW,{optional:true,future:true}),remaining=count(c.remaining),entries=arr(obj(tw.json).entries);
+  const ev={creditsRemaining:remaining,budgetPausedUntil:blocked!==null&&blocked>NOW?iso(blocked):null,entries:entries.length};
+  if(ev.budgetPausedUntil)add('tickets.ticketswap','tickets','concerts','warning','budget_paused',ev);
+  else if(remaining===0)add('tickets.ticketswap','tickets','concerts','warning','credits_exhausted',ev);
+  else add('tickets.ticketswap','tickets','concerts','ok','ticketswap_available',ev);
+ });
+ guard('tickets.official','tickets','concerts',()=>{
+  const of=file('concerts','data/official-ticket-offers.json');if(!of.ok)return unreadable('tickets.official','tickets','concerts',of);
+  const j=obj(of.json),b=j.providerBackoff===undefined?{}:obj(j.providerBackoff),entries=arr(j.entries);
+  let active=0;for(const v of Object.values(b)){const t=time(v,NOW,{future:true});if(t>NOW)active++}
+  const ev={entries:entries.length,providersBackingOff:active};
+  if(active>0)add('tickets.official','tickets','concerts','warning','providers_backing_off',ev);
+  else add('tickets.official','tickets','concerts','ok','offers_available',ev);
+ });
  // 6. Setlists and warm-up setlists (a few errors are partial, not a breakdown).
- {
-  const s=file('concerts','data/setlists.json');
-  if(!s.ok)add('setlists.archive','setlists','concerts','unknown','source_unreadable',{readProblem:s.reason});
-  else{
-   const m=s.json.meta||{};const ev={checked:int(m.checked)?m.checked:null,withSetlist:int(m.withSetlist)?m.withSetlist:null,
-    errors:int(m.errors)?m.errors:null,remaining:int(m.remaining)?m.remaining:null,stopped:m.stoppedReason!=null&&m.stoppedReason!==''};
-   if(ev.checked===null||ev.errors===null)add('setlists.archive','setlists','concerts','unknown','setlist_report_missing',ev);
-   else if(ev.checked>0&&ev.errors*2>=ev.checked)add('setlists.archive','setlists','concerts','fail','most_lookups_failed',ev);
-   else if(ev.errors>0||ev.stopped)add('setlists.archive','setlists','concerts','warning','some_lookups_failed',ev);
-   else add('setlists.archive','setlists','concerts','ok','setlists_complete',ev);
-  }
-  const w=file('concerts','data/warmup-setlists.json');
-  if(!w.ok)add('setlists.warmup','setlists','concerts','unknown','source_unreadable',{readProblem:w.reason});
-  else{
-   const m=w.json.meta||{};const ev={checked:int(m.checked)?m.checked:null,errors:int(m.errors)?m.errors:null,pending:int(m.pending)?m.pending:null};
-   if(ev.checked===null||ev.errors===null)add('setlists.warmup','setlists','concerts','unknown','warmup_report_missing',ev);
-   else if(ev.checked>0&&ev.errors*2>=ev.checked)add('setlists.warmup','setlists','concerts','fail','most_lookups_failed',ev);
-   else if(ev.errors>0)add('setlists.warmup','setlists','concerts','warning','some_lookups_failed',ev);
-   else add('setlists.warmup','setlists','concerts','ok','warmup_complete',ev);
-  }
- }
+ guard('setlists.archive','setlists','concerts',()=>{
+  const s=file('concerts','data/setlists.json');if(!s.ok)return unreadable('setlists.archive','setlists','concerts',s);
+  const m=obj(obj(s.json).meta);
+  if(!(m.stoppedReason===undefined||m.stoppedReason===null||typeof m.stoppedReason==='string'))throw new Malformed('wrong_type');
+  const ev={checked:count(m.checked),withSetlist:count(m.withSetlist,{optional:true})??0,errors:count(m.errors),remaining:count(m.remaining,{optional:true})??0,
+   stopped:typeof m.stoppedReason==='string'&&m.stoppedReason!==''};
+  if(ev.errors>ev.checked)throw new Malformed('wrong_type');
+  if(ev.checked>0&&ev.errors*2>=ev.checked)add('setlists.archive','setlists','concerts','fail','most_lookups_failed',ev);
+  else if(ev.errors>0||ev.stopped)add('setlists.archive','setlists','concerts','warning','some_lookups_failed',ev);
+  else add('setlists.archive','setlists','concerts','ok','setlists_complete',ev);
+ });
+ guard('setlists.warmup','setlists','concerts',()=>{
+  const w=file('concerts','data/warmup-setlists.json');if(!w.ok)return unreadable('setlists.warmup','setlists','concerts',w);
+  const m=obj(obj(w.json).meta);
+  const ev={checked:count(m.checked),errors:count(m.errors),pending:count(m.pending,{optional:true})??0};
+  if(ev.errors>ev.checked)throw new Malformed('wrong_type');
+  if(ev.checked>0&&ev.errors*2>=ev.checked)add('setlists.warmup','setlists','concerts','fail','most_lookups_failed',ev);
+  else if(ev.errors>0)add('setlists.warmup','setlists','concerts','warning','some_lookups_failed',ev);
+  else add('setlists.warmup','setlists','concerts','ok','warmup_complete',ev);
+ });
  // 7. Duplicates and completeness (counts only; ids and names never leave this function).
- const norm=v=>String(v==null?'':v).trim().toLowerCase().replace(/\s+/g,' ');
+ const norm=v=>typeof v==='string'||typeof v==='number'?String(v).trim().toLowerCase().replace(/\s+/g,' '):'';
  const dupCount=(items,key)=>{const seen=new Set();let d=0;for(const x of items){const k=key(x);if(!k)continue;if(seen.has(k))d++;else seen.add(k)}return d};
- const dataset=(id,repo,f,path_,required,extra)=>{
-  const src=file(repo,f);
-  if(!src.ok){add(id,'data',repo,'unknown','source_unreadable',{readProblem:src.reason});return}
-  const items=Array.isArray(pick(src.json,path_))?pick(src.json,path_):null;
-  if(!items){add(id,'data',repo,'unknown','records_missing');return}
-  const ev={records:items.length,duplicateIds:dupCount(items,x=>x&&x.id!=null?String(x.id):null),
-   duplicateEvents:dupCount(items,x=>x&&x.date&&x.venue?norm(x.date)+'|'+norm(x.venue)+'|'+norm(x.artist):null),
-   missingRequired:items.filter(x=>!x||required.some(k=>x[k]==null||x[k]==='')).length,...(extra?extra(src.json,items):{})};
-  const share=(n)=>items.length?n/items.length:0;
+ const dataset=(id,repo,f,key,required,extra)=>guard(id,'data',repo,()=>{
+  const src=file(repo,f);if(!src.ok)return unreadable(id,'data',repo,src);
+  const j=obj(src.json);if(!Array.isArray(j[key]))throw new Malformed(j[key]===undefined||j[key]===null?'metadata_missing':'wrong_type');
+  const items=j[key];
+  const ev={records:items.length,duplicateIds:dupCount(items,x=>isObj(x)&&(typeof x.id==='string'||typeof x.id==='number')?String(x.id):null),
+   duplicateEvents:dupCount(items,x=>isObj(x)&&norm(x.date)&&norm(x.venue)?norm(x.date)+'|'+norm(x.venue)+'|'+norm(x.artist):null),
+   missingRequired:items.filter(x=>!isObj(x)||required.some(k=>x[k]==null||x[k]==='')).length,...(extra?extra(j,items):{})};
+  const share=n=>items.length?n/items.length:0;
   if(ev.duplicateIds>0||share(ev.duplicateEvents)>0.02||share(ev.missingRequired)>0.02||ev.countMismatch)add(id,'data',repo,'warning','data_quality_issues',ev);
   else add(id,'data',repo,'ok','data_consistent',ev);
- };
+ });
  dataset('data.archive','concerts','data/archive.json','concerts',['id','date','artist'],(j,items)=>{
-  const total=j.meta&&int(j.meta.totalConcerts)?j.meta.totalConcerts:null;return {declaredTotal:total,countMismatch:total!==null&&total!==items.length}});
+  const total=count(obj(j.meta).totalConcerts);return {declaredTotal:total,countMismatch:total!==items.length}});
  dataset('data.planned','concerts','data/planned.json','concerts',['id','date','artist']);
  dataset('data.recommendations','concerts','data/recommendations.json','concerts',['id','date','artist']);
  dataset('data.friends_events','friends','data/events.json','events',['id','date','artist','venue']);
- // 8. Friends Edition source coverage.
- {
-  const ev_=file('friends','data/events.json'),au=file('friends','data/source-audit.json');
-  if(!ev_.ok||!au.ok)add('friends.coverage','friends','friends','unknown','source_unreadable',{readProblem:(!ev_.ok?ev_:au).reason});
-  else{
-   const events=list(ev_.json.events),cov=ev_.json.coverage||{},countries=Array.isArray(cov.countries)?cov.countries.filter(c=>/^[A-Z]{2}$/.test(c)):[];
-   const byCountry=au.json.imageCoverageByCountry&&typeof au.json.imageCoverageByCountry==='object'?au.json.imageCoverageByCountry:{};
-   const published=int(au.json.totalPublished)?au.json.totalPublished:null;
-   const empty=countries.filter(c=>!(byCountry[c]&&int(byCountry[c].events)&&byCountry[c].events>0));
-   const sources=au.json.sources&&typeof au.json.sources==='object'?Object.keys(au.json.sources).length:null;
-   const ev={events:events?events.length:null,auditPublished:published,countries:countries.length,countriesWithoutEvents:empty.length,
-    sources,feedError:typeof cov.greeceFeedError==='string'&&cov.greeceFeedError!=='',
-    auditMatchesCatalog:ts(au.json.catalogUpdatedAt)!==null&&ts(au.json.catalogUpdatedAt)===ts(ev_.json.updatedAt)};
-   const prev=previous&&previous.friendsEvents;
-   if(int(prev))ev.previousEvents=prev;
-   if(!events||published===null)add('friends.coverage','friends','friends','unknown','coverage_report_missing',ev);
-   else if(events.length===0)add('friends.coverage','friends','friends','fail','catalog_empty',ev);
-   else if(empty.length||ev.feedError||!ev.auditMatchesCatalog||Math.abs(events.length-published)>0.05*published||(int(prev)&&events.length<0.8*prev))
-    add('friends.coverage','friends','friends','warning','coverage_degraded',ev);
-   else add('friends.coverage','friends','friends','ok','coverage_complete',ev);
-  }
- }
+ // 8. Friends Edition source coverage. History is compared ONLY with a trusted previous snapshot (L4).
+ guard('friends.coverage','friends','friends',()=>{
+  const e=file('friends','data/events.json'),a=file('friends','data/source-audit.json');
+  if(!e.ok)return unreadable('friends.coverage','friends','friends',e);if(!a.ok)return unreadable('friends.coverage','friends','friends',a);
+  const ej=obj(e.json),aj=obj(a.json),events=arr(ej.events),cov=obj(ej.coverage),byCountry=obj(aj.imageCoverageByCountry);
+  if(!Array.isArray(cov.countries)||!cov.countries.every(c=>typeof c==='string'&&/^[A-Z]{2}$/.test(c)))throw new Malformed('wrong_type');
+  if(!(cov.greeceFeedError===undefined||typeof cov.greeceFeedError==='string'))throw new Malformed('wrong_type');
+  const empty=cov.countries.filter(c=>!(isObj(byCountry[c])&&isCount(byCountry[c].events)&&byCountry[c].events>0));
+  const updated=time(ej.updatedAt,NOW),audited=time(aj.catalogUpdatedAt,NOW);
+  const prev=previous&&isCount(previous.friendsEvents)?previous.friendsEvents:null;
+  const ev={events:events.length,auditPublished:count(aj.totalPublished),countries:cov.countries.length,countriesWithoutEvents:empty.length,
+   sources:Object.keys(obj(aj.sources)).length,feedError:typeof cov.greeceFeedError==='string'&&cov.greeceFeedError!=='',auditMatchesCatalog:updated===audited,
+   coverageHistory:prev===null?'not_tested':'compared',...(prev!==null?{previousEvents:prev}:{})};
+  if(events.length===0)add('friends.coverage','friends','friends','fail','catalog_empty',ev);
+  else if(empty.length||ev.feedError||!ev.auditMatchesCatalog||Math.abs(events.length-ev.auditPublished)>0.05*ev.auditPublished||(prev!==null&&events.length<0.8*prev))
+   add('friends.coverage','friends','friends','warning','coverage_degraded',ev);
+  else add('friends.coverage','friends','friends','ok','coverage_complete',ev);
+ });
  // 9. Inventory drift (L1): Luna's knowledge vs the app.
- if(!drift||drift.valid!==true)add('knowledge.drift','knowledge','*','unknown','drift_not_comparable',{why:drift&&TOKEN.test(drift.reason||'')?drift.reason:'not_run'});
- else if(drift.drift.length)add('knowledge.drift','knowledge','*','warning','knowledge_out_of_date',{changes:drift.drift.length,
-  areas:[...new Set(drift.drift.map(d=>String(d.area).replace(/\./g,'_')))].sort().filter(a=>TOKEN.test(a))});
- else add('knowledge.drift','knowledge','*','ok','knowledge_current',{changes:0});
+ guard('knowledge.drift','knowledge','*',()=>{
+  if(!drift||drift.valid!==true)return add('knowledge.drift','knowledge','*','unknown','drift_not_comparable',
+   {why:drift&&EVIDENCE.why(drift.reason)?drift.reason:'not_run'});
+  if(!Array.isArray(drift.drift))throw new Malformed('wrong_type');
+  if(drift.drift.length)add('knowledge.drift','knowledge','*','warning','knowledge_out_of_date',{changes:drift.drift.length,
+   areas:[...new Set(drift.drift.map(d=>String(d&&d.area).replace(/\./g,'_')))].filter(x=>DRIFT_AREAS.includes(x)).sort()});
+  else add('knowledge.drift','knowledge','*','ok','knowledge_current',{changes:0});
+ });
  checks.sort((a,b)=>a.id.localeCompare(b.id));
  const summary=Object.fromEntries(STATES.map(s=>[s,checks.filter(c=>c.status===s).length]));
- return {schema:REPORT_SCHEMA,generatedAt:iso(NOW),summary,checks};
+ return {schema:REPORT_SCHEMA,generatedAt:iso(NOW),scheduleSource:schedEv.scheduleFrom,summary,checks};
 }
-module.exports=Object.freeze({evaluateHealth,maxGapMinutes,parseCron,safeEvidence,FRESHNESS,STATES,REPORT_SCHEMA});
+module.exports=Object.freeze({evaluateHealth,maxGapMinutes,parseCron,safeEvidence,PRODUCERS,FRESHNESS,EVIDENCE,STATES,REPORT_SCHEMA});

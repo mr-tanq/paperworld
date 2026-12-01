@@ -1585,3 +1585,28 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - the workflow is manual, read-only and has no secrets.
   - `tests/listening-inventory.test.cjs` has a new symlinked-folder test.
 - `npm test` passes 1266/1266. Golden baseline unchanged (24 cases).
+- **Review fixes for #368** (independent review). Still manual-only; no new permission, secret, AI call or schedule.
+  1. **Schedules are judged on scheduled runs only.** Each scheduled producer now has two separate checks.
+     - `.schedule` uses `event: schedule` runs only. A manual or push success never proves the schedule.
+     - `.runs` covers any event.
+     - Consecutive scheduled failures are reported as `fail` **before** any staleness, so a late schedule never hides them.
+     - No scheduled runs at all is `stale` (`no_scheduled_runs`).
+  2. **An explicit registry of data producers** (`PRODUCERS`, reviewed, frozen) replaces inference from workflow permissions.
+     - `refresh-official-tickets.yml` (top-level `contents: read`, job-level write) is now watched.
+     - Build and test workflows are not producers.
+     - A registered producer missing from the app is `unknown` (`producer_not_in_inventory`), not skipped.
+  3. **Malformed data is `unknown`** (`malformed_data` with `metadata_missing`, `wrong_type`, `timestamp_missing`, `timestamp_invalid` or `timestamp_in_future`), never a crash or a false `ok`.
+     - Strict readers check counts, booleans, objects and arrays.
+     - Times must be ISO-8601 with a zone or epoch milliseconds, after 2000 and not in the future. A budget pause may be in the future.
+     - Impossible relations (errors over checked, missing days over total) are refused.
+     - Malformed run rows are dropped.
+  4. **Evidence:**
+     - Verified findings keep `latestRunId`, `latestHeadSha`, `latestAt` and `latestEvent`.
+     - The evidence is a strict ALLOWLIST of field names, each with its own validator or enum. Workflow paths must be registered producers, SHAs 40 hex, run ids positive integers, read problems and drift areas fixed lists. Anything else is refused, fail-closed.
+  5. **Friends coverage history** is `coverageHistory: not_tested` unless a trusted previous snapshot is given. The collector never passes one; L4 will.
+  6. **Schedules from the stored inventory are unverified:**
+     - the report says `scheduleSource: stored_inventory` and each check says `scheduleVerified: false`;
+     - freshness and schedule checks are `unknown` (`schedule_not_verified`), with the facts still shown;
+     - run outcomes are still judged.
+  - The CLI prints `health_failed: <code>` and exits 2 on an unexpected error. This surfaced a path-length bug in the workflow validator, which failed closed and is now fixed.
+  - Report schema is now `paperworld-listening-health-v2`. Tests: `tests/listening-health.test.cjs` has 18, with regression tests for all six points, including an incomplete current inventory falling back to the stored one. `npm test` passes 1269/1269. Golden baseline unchanged (24 cases).
