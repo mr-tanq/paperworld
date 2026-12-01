@@ -256,6 +256,29 @@ test('a timeout really ends the SDK session and client (abort, disconnect, stop)
  const g3=R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory:async()=>({start:async()=>{},stop:async()=>{},createSession:async()=>{created++;return s2}})});
  await assert.rejects(g3({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal}));assert.equal(created,0);
 });
+test('an abort DURING startup or createSession still closes everything created later (no lost cleanup)',async()=>{
+ const gate=()=>{let open;const p=new Promise(r=>{open=r});return {p,open}};
+ const mk=(log,{factoryGate,startGate,sessionGate}={})=>{
+  const session={on:()=>()=>{},sendAndWait:async()=>{log.push('send');return {data:{content:'never'}}},abort:async()=>log.push('session.abort'),
+   disconnect:async()=>log.push('session.disconnect'),rpc:{usage:{getMetrics:async()=>null}}};
+  const client={start:async()=>{log.push('start');if(startGate)await startGate.p},stop:async()=>log.push('client.stop'),
+   createSession:async()=>{log.push('createSession');if(sessionGate)await sessionGate.p;return session}};
+  return R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory:async()=>{log.push('factory');if(factoryGate)await factoryGate.p;return client}});
+ };
+ // 1. Abort while the client is being created: it is stopped once it exists, and never started.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{factoryGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','client.stop'])}
+ // 2. Abort during client.start(): no session is created; the client is stopped exactly once.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{startGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();await new Promise(r=>setTimeout(r,5));g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','start','client.stop'])}
+ // 3. Abort during createSession: the session that arrives AFTER the abort is still aborted and disconnected; nothing is sent.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{sessionGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();await new Promise(r=>setTimeout(r,5));g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','start','createSession','client.stop','session.abort','session.disconnect']);
+  assert.ok(!log.includes('send'),'no model call after the abort')}
+});
 test('the validators judge EXACTLY the stored reply: no truncation; a too-long reply fails the slot',async()=>{
  const long=REPLIES['en-night-ferry']+'\n'+'x'.repeat(R.MAX_REPLY);
  let n=0;const x=setup({generate:async()=>{n++;return {content:long,...ONE()}}});

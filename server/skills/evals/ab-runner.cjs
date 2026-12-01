@@ -70,12 +70,19 @@ function makeCopilotGenerate({oauth,clientFactory}){
   let client,session;const usage=new Map();
   // A timeout (or any abort) really ends the SDK session and client: the in-flight
   // request is aborted and nothing keeps running (or billing) in the background.
-  let ended=false;const end=async()=>{if(ended)return;ended=true;
-   try{await session?.abort?.()}catch(_){}try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}};
+  // Each resource is closed ONCE, whenever it exists: an abort during startup or
+  // createSession closes what exists then, and the finally closes what was created
+  // after it (no single "ended" flag that would skip the later cleanup).
+  let sessionClosed=false,clientClosed=false;
+  const end=async()=>{
+   if(session&&!sessionClosed){sessionClosed=true;const s=session;try{await s.abort?.()}catch(_){}try{await s.disconnect?.()}catch(_){}}
+   if(client&&!clientClosed){clientClosed=true;try{await client.stop?.()}catch(_){}}
+  };
   const onAbort=()=>{void end()};
   if(signal){if(signal.aborted)throw Error('aborted');signal.addEventListener('abort',onAbort,{once:true})}
   try{
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,mode:'empty',baseDirectory:dir});
+   if(signal?.aborted)throw Error('aborted');
    await client.start();
    if(signal?.aborted)throw Error('aborted');
    session=await client.createSession(createSafeSessionConfig({model,gitHubToken:githubToken,probeMinimal:true}));

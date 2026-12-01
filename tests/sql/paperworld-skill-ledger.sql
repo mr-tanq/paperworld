@@ -918,6 +918,21 @@ DO $$ BEGIN ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_analysis_v1 
 \ir ../../sql/paperworld_skill_ledger_v8.sql
 \ir ../../sql/paperworld_skill_ledger_v8.sql
 INSERT INTO auth.users VALUES ('abababab-abab-4bab-8bab-abababababab') ON CONFLICT DO NOTHING;
+-- A production run (synthetic): returns its start time.
+CREATE OR REPLACE FUNCTION pg_temp.prun8(p_owner uuid,p_version text,p_sha text,p_status text DEFAULT 'succeeded',p_purpose text DEFAULT 'production',p_engine text DEFAULT 'on')
+RETURNS timestamptz LANGUAGE plpgsql AS $$ DECLARE t timestamptz:=clock_timestamp(); BEGIN
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,skills,requested_model,technical_status,error_code,started_at,finished_at,run_purpose)
+ VALUES (gen_random_uuid(),p_owner,'studio-director','chat',p_engine,
+  jsonb_build_array(jsonb_build_object('name','songwriting','version',p_version,'contentSha256',p_sha,'source','skill')),'model-a',p_status,
+  CASE WHEN p_status='failed' THEN 'synthetic' END,t,t,p_purpose);
+ RETURN t; END $$;
+-- Rollback evidence (one deployment epoch; aggregates only).
+CREATE OR REPLACE FUNCTION pg_temp.ev8(p_seq bigint,p_cr int,p_cn int,p_ca int,p_pr int DEFAULT 20,p_pn int DEFAULT 4,p_pa int DEFAULT 2,p_reason text DEFAULT 'weak_lyrics',p_ci int DEFAULT 24)
+RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('state','regression','complete',true,'reason',p_reason,'deployedSeq',p_seq,'model','model-a','surface','chat',
+  'current',jsonb_build_object('version','1.2','contentSha256',repeat('f',64),'independentRequests',p_ci,'rated',p_cr,'needsWork',p_cn,'reasonAttributed',p_ca),
+  'previous',jsonb_build_object('version','1.1','contentSha256',repeat('a',64),'independentRequests',24,'rated',p_pr,'needsWork',p_pn,'reasonAttributed',p_pa),
+  'causality','possible_cause_not_proven') $$;
 -- The checks carry the sha256 of exactly the stored reply.
 CREATE OR REPLACE FUNCTION pg_temp.run8b(p_owner uuid,p_eval uuid,p_bad_hash boolean DEFAULT false) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE r jsonb;k int;reply text; BEGIN
@@ -986,23 +1001,66 @@ DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_apply_binding_immutable'; END;
  BEGIN UPDATE public.paperworld_skill_proposal_details_v1 SET apply_status='not_approved' WHERE proposal_id=P; RAISE EXCEPTION 'approval undone';
   EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_apply_binding_immutable'; END;
- -- 3. nothing is recorded while the old version still runs; the exact new hash running = deployed (once).
+ -- 3. the old version running records nothing; no rollback before a deployment.
  ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded')=0;
- ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),jsonb_build_object('state','regression','current',jsonb_build_object('contentSha256',repeat('f',64)),
-  'previous',jsonb_build_object('contentSha256',repeat('a',64))))->>'state'='not_deployed','no rollback before a deployment';
- ASSERT public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->'recorded'->0->>'event'='deployed';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(1,20,9,8))->>'state'='not_deployed','no rollback before a deployment';
+ -- 6. the server's manifest alone is only 'loaded' (not proof of use): no deployment yet.
+ r:=public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64));
+ ASSERT r->'recorded'->0->>'event'='loaded' AND jsonb_array_length(r->'recorded')=1,r::text;
+ ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->'recorded')=0,'loaded once';
+ -- Not real production use: an evaluation run, a failed run, an engine-off run, another version.
+ PERFORM pg_temp.prun8(O,'1.2',repeat('f',64),'succeeded','evaluation');
+ PERFORM pg_temp.prun8(O,'1.2',repeat('f',64),'failed');
+ PERFORM pg_temp.prun8(O,'1.2',repeat('f',64),'succeeded','production','off');
+ PERFORM pg_temp.prun8(O,'1.2',repeat('e',64));
+ ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->'recorded')=0,'no deployment without real use';
+END $$;
+DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab-8bab-abababababab';r jsonb;t timestamptz; BEGIN
+ -- A real succeeded production run with exactly the new version: deployed, at THAT run's time (the epoch start).
+ t:=pg_temp.prun8(O,'1.2',repeat('f',64));
+ r:=public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64));
+ ASSERT r->'recorded'->0->>'event'='deployed',r::text;
  ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->'recorded')=0,'idempotent';
  ASSERT (SELECT version||'|'||previous_version||'|'||previous_content_sha256 FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P AND event='deployed')='1.2|1.1|'||repeat('a',64);
- -- 4. rollback proposal: only with a regression on the exact versions, while the new one runs, one open at a time.
+ ASSERT (SELECT at FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P AND event='deployed')=t,'the epoch starts at the first real use';
+ PERFORM set_config('pw.dseq',(SELECT seq FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P AND event='deployed')::text,false);
+END $$;
+RESET ROLE;
+-- The evidence rules, exact (integers): +15 points exactly is a regression, +10 is not; the reason's share up is.
+DO $$ DECLARE P public.paperworld_skill_proposals_v1;D public.paperworld_skill_evolution_v1;S bigint:=current_setting('pw.dseq')::bigint; BEGIN
+ SELECT * INTO P FROM public.paperworld_skill_proposals_v1 WHERE id=current_setting('pw.pa')::uuid;
+ SELECT * INTO D FROM public.paperworld_skill_evolution_v1 WHERE seq=S;
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,7,2)) IS NULL,'+15 points exactly';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,6,2))='not_a_regression','+10 points';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,4,3)) IS NULL,'the reason rose';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,9,8,20,4,2,'wrong_style'))='reason_unknown','not the proposal''s reason';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,9,8)-'reason')='reason_unknown','no reason: no rollback';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,9,8)-'complete')='not_a_regression','incomplete';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S-1,20,9,8))='other_epoch';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,9,9,8))='sample_too_small';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,9,8,20,4,2,'weak_lyrics',41))='sample_too_small','under 50% rated';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,pg_temp.ev8(S,20,9,10))='counts_invalid';
+ ASSERT public.paperworld_skill_rollback_evidence_problem(P,D,jsonb_set(pg_temp.ev8(S,20,9,8),'{current,rated}','"20"'))='counts_missing';
+END $$;
+SET ROLE service_role;
+DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab-8bab-abababababab';S bigint:=current_setting('pw.dseq')::bigint;r jsonb; BEGIN
+ -- 4. rollback proposal: only with re-checked evidence, while the new one is active, one open at a time.
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),'{"state":"no_clear_change"}')->>'state'='bad_evidence';
- ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('a',64),jsonb_build_object('state','regression'))->>'state'='not_active';
- r:=public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),jsonb_build_object('state','regression','current',jsonb_build_object('contentSha256',repeat('f',64)),
-  'previous',jsonb_build_object('contentSha256',repeat('a',64)),'model','model-a','surface','chat'));
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,20,9,8)-'reason')->>'problem'='reason_unknown';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('a',64),pg_temp.ev8(S,20,9,8))->>'state'='not_active';
+ r:=public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,20,9,8));
  ASSERT r->>'state'='proposed',r::text;PERFORM set_config('pw.rb',r->>'id',false);
- ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),jsonb_build_object('state','regression','current',jsonb_build_object('contentSha256',repeat('f',64)),
-  'previous',jsonb_build_object('contentSha256',repeat('a',64))))->>'state'='rollback_open';
+ ASSERT (SELECT deployed_seq FROM public.paperworld_skill_rollbacks_v1 WHERE id=(r->>'id')::uuid)=S;
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,20,9,8))->>'state'='rollback_open';
  -- An approved application with the new hash running is not rolled back by observation alone.
  ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded')=0,'no rolled_back without an approved rollback';
+ -- 5. evidence and identity are immutable; only forward moves.
+ BEGIN UPDATE public.paperworld_skill_rollbacks_v1 SET evidence='{}' WHERE id=current_setting('pw.rb')::uuid; RAISE EXCEPTION 'evidence edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_rollback_immutable',SQLERRM; END;
+ BEGIN UPDATE public.paperworld_skill_rollbacks_v1 SET deployed_seq=1 WHERE id=current_setting('pw.rb')::uuid; RAISE EXCEPTION 'epoch edited';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_rollback_immutable',SQLERRM; END;
+ BEGIN UPDATE public.paperworld_skill_rollbacks_v1 SET status='done',decided_at=now() WHERE id=current_setting('pw.rb')::uuid; RAISE EXCEPTION 'skipped approval';
+  EXCEPTION WHEN raise_exception THEN ASSERT SQLERRM='skill_rollback_bad_transition',SQLERRM; END;
 END $$;
 RESET ROLE;
 SET ROLE authenticated;
@@ -1017,25 +1075,72 @@ DO $$ DECLARE r jsonb; BEGIN
   RAISE EXCEPTION 'owner recorded a deployment'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN UPDATE public.paperworld_skill_rollbacks_v1 SET status='done'; RAISE EXCEPTION 'owner edited a rollback'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  ASSERT public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb')::uuid,'undo')->>'state'='bad_decision';
- r:=public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb')::uuid,'approve');
- ASSERT r->>'state'='rollback_approved' AND r->'target'->>'version'='1.1' AND r->'target'->>'contentSha256'=repeat('a',64) AND r->>'next'='a_person_opens_a_git_revert_pr',r::text;
- ASSERT public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb')::uuid,'reject')->>'state'='already_decided';
+ -- 4. the owner keeps the new version.
+ r:=public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb')::uuid,'reject');
+ ASSERT r->>'state'='rollback_rejected' AND r->>'cooldownDays'='28',r::text;
+ ASSERT public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb')::uuid,'approve')->>'state'='already_decided';
 END $$;
 RESET ROLE;
 SET ROLE service_role;
-DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab';P uuid:=current_setting('pw.pa')::uuid; BEGIN
+DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab-8bab-abababababab';S bigint:=current_setting('pw.dseq')::bigint; BEGIN
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,30,13,12,20,4,2,'weak_lyrics',40))->>'state'='rollback_cooldown','28 days after a rejection';
+END $$;
+RESET ROLE;
+-- 28 days later (synthetic clock: the decision is moved back; the guard is off only for this).
+ALTER TABLE public.paperworld_skill_rollbacks_v1 DISABLE TRIGGER paperworld_skill_rollback_guard;
+UPDATE public.paperworld_skill_rollbacks_v1 SET decided_at=now()-interval '29 days' WHERE id=current_setting('pw.rb')::uuid;
+ALTER TABLE public.paperworld_skill_rollbacks_v1 ENABLE TRIGGER paperworld_skill_rollback_guard;
+SET ROLE service_role;
+DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab-8bab-abababababab';S bigint:=current_setting('pw.dseq')::bigint;r jsonb; BEGIN
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,20,9,8))->>'state'='no_new_evidence','the same evidence again';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,29,13,12,20,4,2,'weak_lyrics',40))->>'state'='no_new_evidence','9 new ratings';
+ r:=public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,30,13,12,20,4,2,'weak_lyrics',40));
+ ASSERT r->>'state'='proposed',r::text;PERFORM set_config('pw.rb2',r->>'id',false);
+ -- Meanwhile the previous hash is what really runs (no approval was given): the proposal is stale.
+ PERFORM pg_temp.prun8(O,'1.1',repeat('a',64));
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ BEGIN
+ ASSERT public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb2')::uuid,'approve')->>'state'='rollback_stale';
+ ASSERT (SELECT status FROM public.paperworld_skill_rollbacks_v1 WHERE id=current_setting('pw.rb2')::uuid)='superseded';
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ DECLARE P uuid:=current_setting('pw.pa')::uuid;O uuid:='abababab-abab-4bab-8bab-abababababab';S bigint:=current_setting('pw.dseq')::bigint;r jsonb; BEGIN
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,30,13,12,20,4,2,'weak_lyrics',40))->>'state'='not_active','the old hash ran last';
+ PERFORM pg_temp.prun8(O,'1.2',repeat('f',64));
+ r:=public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(S,30,13,12,20,4,2,'weak_lyrics',40));
+ ASSERT r->>'state'='proposed',r::text;PERFORM set_config('pw.rb3',r->>'id',false);
+END $$;
+RESET ROLE;
+SET ROLE authenticated;
+DO $$ DECLARE r jsonb; BEGIN
+ r:=public.paperworld_skill_rollback_decide_v1(current_setting('pw.rb3')::uuid,'approve');
+ ASSERT r->>'state'='rollback_approved' AND r->'target'->>'version'='1.1' AND r->'target'->>'contentSha256'=repeat('a',64) AND r->>'next'='a_person_opens_a_git_revert_pr',r::text;
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab';P uuid:=current_setting('pw.pa')::uuid;r jsonb; BEGIN
  -- Still the new version running: nothing happened (no automatic rollback).
  ASSERT jsonb_array_length(public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->'recorded')=0;
- ASSERT (SELECT status FROM public.paperworld_skill_rollbacks_v1 WHERE id=current_setting('pw.rb')::uuid)='approved';
- -- After a person's Git revert, the exact previous version runs: rolled_back, with both hashes.
+ -- The server loads the previous version: 'loaded' only; the old run BEFORE the approval does not count.
+ r:=public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64));
+ ASSERT jsonb_array_length(r->'recorded')=1 AND r->'recorded'->0->>'event'='loaded',r::text;
+ ASSERT (SELECT status FROM public.paperworld_skill_rollbacks_v1 WHERE id=current_setting('pw.rb3')::uuid)='approved';
+END $$;
+DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab';P uuid:=current_setting('pw.pa')::uuid;t timestamptz; BEGIN
+ -- After a person's Git revert, a real production run uses the exact previous version: rolled_back, with both hashes.
+ t:=pg_temp.prun8(O,'1.1',repeat('a',64));
  ASSERT public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.1',repeat('a',64))->'recorded'->0->>'event'='rolled_back';
- ASSERT (SELECT status FROM public.paperworld_skill_rollbacks_v1 WHERE id=current_setting('pw.rb')::uuid)='done';
+ ASSERT (SELECT status FROM public.paperworld_skill_rollbacks_v1 WHERE id=current_setting('pw.rb3')::uuid)='done';
  ASSERT (SELECT version||'|'||content_sha256||'|'||previous_version||'|'||previous_content_sha256 FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P AND event='rolled_back')
   ='1.1|'||repeat('a',64)||'|1.2|'||repeat('f',64);
+ ASSERT (SELECT at FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P AND event='rolled_back')=t;
  ASSERT (SELECT string_agg(event,',' ORDER BY seq) FROM public.paperworld_skill_evolution_v1 WHERE proposal_id=P)=
-  'proposed,ab_requested,approved,public_text_approved,ab_prepared,ab_cost_approved,evaluated,apply_approved,deployed,rollback_proposed,rollback_approved,rolled_back';
- ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),jsonb_build_object('state','regression','current',jsonb_build_object('contentSha256',repeat('f',64)),
-  'previous',jsonb_build_object('contentSha256',repeat('a',64))))->>'state'='already_rolled_back';
+  'proposed,ab_requested,approved,public_text_approved,ab_prepared,ab_cost_approved,evaluated,apply_approved,loaded,deployed,rollback_proposed,rollback_rejected,'||
+  'rollback_proposed,rollback_superseded,rollback_proposed,rollback_approved,loaded,rolled_back';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),pg_temp.ev8(current_setting('pw.dseq')::bigint,30,13,12,20,4,2,'weak_lyrics',40))->>'state'='already_rolled_back';
  UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
  ASSERT public.paperworld_skill_observe_active_v1(O,'studio-director','songwriting','1.2',repeat('f',64))->>'state'='disabled';
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),'{}')->>'state'='disabled';

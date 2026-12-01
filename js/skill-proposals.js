@@ -41,19 +41,20 @@ const RESULT={approved:'Η πρόταση εγκρίθηκε. Η εφαρμογ�
  verify_github_zero_overage_budget:'Πρώτα χρειάζεται επιβεβαίωση του ορίου χρέωσης.',proposals_disabled:'Οι προτάσεις είναι απενεργοποιημένες.',
  evaluation_not_accepted:'Η σύγκριση δεν πέρασε τον κανόνα αποδοχής· η εφαρμογή δεν επιτρέπεται.',evaluation_required:'Χρειάζεται ολοκληρωμένη σύγκριση.',
  call_in_progress:'Μια κλήση είναι ήδη σε εξέλιξη.',proposal_closed:'Η πρόταση έκλεισε· καμία νέα κλήση.',settings_changed:'Οι ρυθμίσεις άλλαξαν· η σύγκριση ακυρώθηκε χωρίς κλήση.',
- rollback_approved:'Εγκρίθηκε η επιστροφή. Ένας άνθρωπος ανοίγει Git revert PR· τίποτα δεν γίνεται αυτόματα.',rollback_rejected:'Μένει η νέα έκδοση.',
+ rollback_stale:'Η έκδοση άλλαξε στο μεταξύ· η πρόταση επιστροφής έληξε. Τίποτα δεν έγινε.',
+ rollback_approved:'Εγκρίθηκε η επιστροφή. Ένας άνθρωπος ανοίγει Git revert PR· τίποτα δεν γίνεται αυτόματα.',rollback_rejected:'Μένει η νέα έκδοση. Ίδια πρόταση ξανά μόνο μετά από 28 ημέρες και με νέα δεδομένα.',
  store_failed_not_retried:'Η απάντηση δεν αποθηκεύτηκε. Η κλήση δεν επαναλαμβάνεται· ακύρωσε τη σύγκριση.',mapping_reused:'Δοκίμασε ξανά την προετοιμασία.'};
 const CHOICE=[['a','A'],['b','B'],['tie','Ισοπαλία'],['both_insufficient','Και τα δύο ανεπαρκή']];
 // V2 PR 8: rollback proposals (a regression found by the monitor on comparable data).
 const ROLLBACK_STATUS={proposed:'Πρόταση επιστροφής: περιμένει την απόφασή σου',approved:'Εγκρίθηκε η επιστροφή: περιμένει Git revert από άνθρωπο',
- rejected:'Απορρίφθηκε: μένει η νέα έκδοση',done:'Ολοκληρώθηκε: τρέχει ξανά η προηγούμενη έκδοση'};
+ rejected:'Απορρίφθηκε: μένει η νέα έκδοση',superseded:'Έληξε: η έκδοση άλλαξε στο μεταξύ',done:'Ολοκληρώθηκε: τρέχει ξανά η προηγούμενη έκδοση'};
 const pp=x=>typeof x==='number'&&Number.isFinite(x)?(x>0?'+':'')+Math.round(x*100)+' μονάδες':'—';
 function toRollbacks(data){
  if(!data||data.enabled!==true)return [];
  return (data.rollbacks||[]).map(r=>{const e=r.evidence||{},c=e.current||{},p=e.previous||{};
   return {id:r.id,status:r.status,label:ROLLBACK_STATUS[r.status]||r.status,
    title:'Πιθανή χειροτέρευση: '+r.skill_name+' v'+r.from_version+' → επιστροφή σε v'+r.to_version,
-   evidence:'Ίδιο μοντέλο ('+(e.model||'—')+') και σημείο ('+(e.surface||'—')+'). Νέα v'+c.version+': «θέλει δουλειά» '+c.needsWork+' από '+c.rated+
+   evidence:'Ίδιο μοντέλο ('+(e.model||'—')+') και σημείο ('+(e.surface||'—')+'), κάθε έκδοση μόνο στη δική της περίοδο χρήσης. Νέα v'+c.version+': «θέλει δουλειά» '+c.needsWork+' από '+c.rated+
     ' αξιολογημένα · προηγούμενη v'+p.version+': '+p.needsWork+' από '+p.rated+'. Μεταβολή: '+pp(e.delta?.needsWorkShare)+
     (e.reason?' · ίδιος λόγος: '+pp(e.delta?.reasonShare):'')+'. Πιθανή αιτία, όχι απόδειξη.',
    target:'Στόχος: ακριβώς v'+r.to_version+' (αποτύπωμα '+String(r.to_content_sha256||'').slice(0,12)+').',

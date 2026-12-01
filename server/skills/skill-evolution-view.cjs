@@ -148,17 +148,36 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
    skill_version:a.skill_version,content_sha256:a.content_sha256,active_since:since[a.skill_name].at}))});
   const analyses=res.analyses.map(x=>runs.complete?{...x,dataComplete:true}:partial(x));
   // V2 PR 8: monitoring of a deployed version against the previous one (read-only; comparable data only).
-  const deployedFor=a=>{const last=history.rows.filter(h=>h.skill_name===a.skill_name&&['deployed','rolled_back','baseline'].includes(h.event)).sort((x,y)=>x.seq-y.seq).pop();
-   return last&&last.event==='deployed'&&last.content_sha256===a.content_sha256?last:null};
+  // Per EPOCH, never a lifetime total per hash: the new version only from its deployment (its first real
+  // production use) on; the previous version only during its own last activation, up to that deployment.
+  // Fail-closed: incomplete history or runs, a history that does not match, or an unknown targeted reason
+  // -> no comparison is decided (and so no rollback can be proposed).
+  const ACT=['deployed','rolled_back','baseline'];
+  const acts=n=>history.rows.filter(h=>h.skill_name===n&&ACT.includes(h.event)).sort((x,y)=>x.seq-y.seq);
+  const deployedFor=a=>{const last=acts(a.skill_name).pop();return last&&last.event==='deployed'&&last.content_sha256===a.content_sha256?last:null};
   const deployed=active.map(deployedFor).filter(Boolean);
-  let reasons={};
+  let reasons={},reasonsRead=true;
   if(deployed.length){try{const ids=[...new Set(deployed.map(d=>d.proposal_id).filter(id=>UUID.test(id||'')))];
-   if(ids.length)for(const p of await get(bearer,'paperworld_skill_proposals_v1?select=id,evidence&id=in.('+ids.join(',')+')'))reasons[p.id]=p?.evidence?.reason||null}catch(_){reasons={}}}
-  const monitorFor=a=>{const d=deployedFor(a);if(!d)return null;
-   const list=analyses.filter(x=>x.skill_name===a.skill_name);
-   return {proposalId:d.proposal_id||null,deployedAt:d.at,reason:reasons[d.proposal_id]||null,rules:MONITOR_RULES,
-    current:{version:d.version,contentSha256:d.content_sha256},previous:{version:d.previous_version,contentSha256:d.previous_content_sha256},
-    comparisons:compareVersions({analyses:list,current:{sha:d.content_sha256},previous:{sha:d.previous_content_sha256},reason:reasons[d.proposal_id]||null})}};
+   if(ids.length)for(const p of await get(bearer,'paperworld_skill_proposals_v1?select=id,evidence&id=in.('+ids.join(',')+')'))reasons[p.id]=p?.evidence?.reason||null}catch(_){reasons={};reasonsRead=false}}
+  const inWindow=(r,from,to)=>{const t=Date.parse(r.started_at);return Number.isFinite(t)&&t>=Date.parse(from)&&(to==null||t<Date.parse(to))};
+  const epochAnalyses=(name,sha,from,to)=>analyse({rows:runs.rows.filter(r=>inWindow(r,from,to)),now})
+   .analyses.filter(x=>x.skill_name===name&&x.content_sha256===sha).map(x=>({...x,dataComplete:true}));
+  const monitorFor=a=>{
+   // Without the full history no epoch is known: nothing is concluded for any skill file.
+   if(history.unavailable||!history.complete)return a.source==='skill'?{state:'history_incomplete',comparisons:[]}:null;
+   const d=deployedFor(a);if(!d)return null;
+   const reason=reasons[d.proposal_id]||null;
+   const prev=acts(a.skill_name).filter(h=>h.seq<d.seq).pop();
+   const head={proposalId:d.proposal_id||null,deployedSeq:d.seq,deployedAt:d.at,reason,rules:MONITOR_RULES,
+    current:{version:d.version,contentSha256:d.content_sha256},previous:{version:d.previous_version,contentSha256:d.previous_content_sha256}};
+   if(!prev)return {...head,state:'history_incomplete',comparisons:[]};
+   if(prev.content_sha256!==d.previous_content_sha256||prev.version!==d.previous_version)return {...head,state:'history_mismatch',comparisons:[]};
+   const epochs={current:{from:d.at,to:null},previous:{from:prev.at,to:d.at}};
+   if(!runs.complete)return {...head,epochs,state:'runs_incomplete',comparisons:[]};
+   if(!reasonsRead||!reason||!d.proposal_id)return {...head,epochs,state:'reason_unknown',comparisons:[]};
+   const list=[...epochAnalyses(a.skill_name,d.content_sha256,d.at,null),...epochAnalyses(a.skill_name,prev.content_sha256,prev.at,d.at)];
+   return {...head,epochs,state:'ok',
+    comparisons:compareVersions({analyses:list,current:{sha:d.content_sha256},previous:{sha:prev.content_sha256},reason})}};
   const skills=active.map(a=>({name:a.skill_name,monitoring:monitorFor(a),active:{version:a.skill_version||null,contentSha256:a.content_sha256||null,source:a.source,
     since:since[a.skill_name]||{at:null,source:a.source==='skill'?'unknown':'not_from_skill_file'}},
    analyses:analyses.filter(x=>x.skill_name===a.skill_name).map(({director_id,skill_name,...x})=>x),

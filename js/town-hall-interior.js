@@ -86,7 +86,10 @@ function paintRoom(ctx,w,h){
 // Warm only the scene for the current time, well after the village has loaded.
 try{if(root.Image&&root.document&&root.setTimeout)root.setTimeout(()=>{const k=(root.PaperworldVillageAmbience?.darkness?.()??0)>=.5?'night':'day';
  const i=new root.Image();i.decoding='async';i.src=SCENE[k]},20000)}catch(_){}
-function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null,proposals=null}={}){
+// V2 PR 8: the monitor re-checks with new data on a controlled cadence (shared by every room instance; the server
+// also refuses more than one observation per 10 minutes). No AI is ever called by it.
+const OBSERVE_EVERY_MS=10*60*1000;let lastObserveAt=-Infinity;
+function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null,proposals=null,observeEveryMs=OBSERVE_EVERY_MS,now=()=>Date.now()}={}){
  if(!host)throw Error('host required');
  const doc=host.ownerDocument||root.document;
  const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
@@ -178,12 +181,13 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   try{const t=await skills();skillsText=typeof t==='string'?t.slice(0,600):'';if(!wrap.hidden)render()}catch(_){}
  }
  // Proposal cards (private, owner-only): decisions are database RPCs; nothing merges or deploys.
- let propsMounted=null,observed=false;
+ let propsMounted=null,recheck=null;
  async function loadProposals(){
   if(!proposals||typeof proposals.load!=='function'){props.hidden=true;return}
   try{
-   // V2 PR 8: observe the running versions first (deployed / rolled back; a regression -> a rollback proposal). Off by default.
-   if(typeof proposals.observe==='function'&&!observed){observed=true;try{await proposals.observe()}catch(_){}}
+   // V2 PR 8: observe first (loaded / really used versions; a regression -> a rollback PROPOSAL). Off by default.
+   // Again whenever the room is used after the interval: new data is picked up, never more often.
+   if(typeof proposals.observe==='function'&&now()-lastObserveAt>=observeEveryMs){lastObserveAt=now();try{await proposals.observe()}catch(_){}}
    const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
    const problems=d?.enabled===true&&Array.isArray(d.rollbacks)?d.rollbacks.filter(r=>r.status==='proposed').length:0;
    props.hidden=!(n||problems);props.textContent='Προτάσεις skills ('+n+')'+(problems?' · ⚠ '+problems+' '+(problems===1?'πρόβλημα':'προβλήματα'):'');
@@ -203,8 +207,10 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
  agenda.addEventListener('click',()=>onAgenda?.());
  done.addEventListener('click',()=>{close();onEnd?.()});
  root.addEventListener?.('resize',()=>{if(!wrap.hidden){draw();place()}});
- function open(){wrap.hidden=false;sheet.hidden=true;render();draw();place();done.focus?.();void loadSkills();void loadProposals()}
- function close(){wrap.hidden=true}
+ function open(){wrap.hidden=false;sheet.hidden=true;render();draw();place();done.focus?.();void loadSkills();void loadProposals();
+  // While the room stays open: re-check on the same cadence.
+  if(proposals&&typeof proposals.observe==='function'&&!recheck&&typeof root.setInterval==='function')recheck=root.setInterval(()=>{if(!wrap.hidden)void loadProposals()},observeEveryMs)}
+ function close(){wrap.hidden=true;if(recheck){try{root.clearInterval(recheck)}catch(_){}recheck=null}}
  return Object.freeze({open,close,render,isOpen:()=>!wrap.hidden});
 }
 return Object.freeze({create,SEATS,ART,SCENE,PEOPLE,coverRect,seatLines,ORDER});

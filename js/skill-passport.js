@@ -90,23 +90,32 @@ const SINCE={evolution_history:'από το ιστορικό εξέλιξης',f
  history_mismatch:'άγνωστο: το ιστορικό δεν συμφωνεί με την ενεργή έκδοση',runs_incomplete:'άγνωστο: ελλιπή δεδομένα',
  history_unavailable:'άγνωστο: το ιστορικό δεν διαβάστηκε',unknown:'άγνωστο: καμία εκτέλεση ακόμα',not_from_skill_file:'άγνωστο: δεν φορτώθηκε από το SKILL.md'};
 const EVENT={baseline:'Αρχική έκδοση',proposed:'Πρόταση',approved:'Εγκρίθηκε',rejected:'Απορρίφθηκε',evaluated:'Αξιολογήθηκε',
- deployed:'Μπήκε σε χρήση',rolled_back:'Επιστροφή (rollback)',no_change_needed:'Δεν χρειάστηκε αλλαγή',
+ deployed:'Σε πραγματική χρήση (πρώτη εκτέλεση)',loaded:'Φορτώθηκε στον server (όχι ακόμα απόδειξη χρήσης)',rolled_back:'Επιστροφή (rollback)',no_change_needed:'Δεν χρειάστηκε αλλαγή',
  reclassified:'Άλλαξε κατηγορία',withdrawn:'Αποσύρθηκε',ab_requested:'Ζητήθηκε σύγκριση A/B',ab_prepared:'Ετοιμάστηκε σύγκριση A/B',
  ab_cost_approved:'Εγκρίθηκε κόστος A/B',ab_cancelled:'Ακυρώθηκε σύγκριση A/B',public_text_approved:'Εγκρίθηκε δημόσιο κείμενο',
  public_text_changes_requested:'Αλλαγές σε δημόσιο κείμενο',public_text_revised:'Νέα έκδοση δημόσιου κειμένου',apply_approved:'Εγκρίθηκε η εφαρμογή',
- rollback_proposed:'Πρόταση επιστροφής (πιθανή χειροτέρευση)',rollback_approved:'Εγκρίθηκε επιστροφή',rollback_rejected:'Κρατήθηκε η νέα έκδοση'};
+ rollback_proposed:'Πρόταση επιστροφής (πιθανή χειροτέρευση)',rollback_approved:'Εγκρίθηκε επιστροφή',rollback_rejected:'Κρατήθηκε η νέα έκδοση (28 ημέρες αναμονή)',rollback_superseded:'Η πρόταση επιστροφής έληξε (η έκδοση άλλαξε)'};
 // V2 PR 8: the new version against the previous one, on comparable data.
-const MONITOR={collecting:'Συλλογή συγκρίσιμων στοιχείων',improved:'Βελτίωση',no_clear_change:'Καμία σαφής αλλαγή',regression:'Πιθανή χειροτέρευση'};
+const MONITOR={collecting:'Συλλογή συγκρίσιμων στοιχείων',improved:'Βελτίωση',no_clear_change:'Καμία σαφής αλλαγή',regression:'Πιθανή χειροτέρευση',
+ reason_unknown:'Άγνωστος ο στοχευμένος λόγος: κανένα συμπέρασμα'};
+// Fail-closed: without the full history, runs or the targeted reason nothing is concluded (and nothing can be proposed).
+const MONITOR_BLOCKED={history_incomplete:'Το ιστορικό εκδόσεων δεν είναι πλήρες: καμία σύγκριση, κανένα συμπέρασμα.',
+ history_mismatch:'Το ιστορικό δεν ταιριάζει με την προηγούμενη έκδοση: καμία σύγκριση, κανένα συμπέρασμα.',
+ runs_incomplete:'Δεν διαβάστηκαν όλες οι εκτελέσεις: καμία σύγκριση, κανένα συμπέρασμα.',
+ reason_unknown:'Δεν βρέθηκε ο λόγος που στόχευε η αλλαγή: καμία σύγκριση, κανένα συμπέρασμα.'};
 const sharePct=(n,d)=>Number.isSafeInteger(n)&&Number.isSafeInteger(d)&&d>0?n+' από '+d+' ('+Math.round(n*100/d)+'%)':DASH;
 function monitorView(m){
  if(!m)return null;
- return {title:'v'+m.current.version+' έναντι v'+m.previous.version,deployedAt:m.deployedAt||null,
-  rows:(m.comparisons||[]).map(c=>({key:c.model+' · '+(SURFACE[c.surface]||c.surface),state:c.state,status:MONITOR[c.state]||c.state,
+ const title=m.current?.version&&m.previous?.version?'v'+m.current.version+' έναντι v'+m.previous.version:'νέα έναντι προηγούμενης';
+ const blocked=m.state&&m.state!=='ok'?MONITOR_BLOCKED[m.state]||MONITOR_BLOCKED.history_incomplete:null;
+ return {title,deployedAt:m.deployedAt||null,blocked,
+  epoch:m.epochs?.previous?.from?'Νέα: μόνο από την πρώτη πραγματική χρήση της · προηγούμενη: μόνο στη δική της τελευταία περίοδο.':null,
+  rows:blocked?[]:(m.comparisons||[]).map(c=>({key:c.model+' · '+(SURFACE[c.surface]||c.surface),state:c.state,status:MONITOR[c.state]||c.state,
    text:c.state==='collecting'?'Νέα: '+(c.current?fmt(c.current.independentRequests)+' αιτήματα, '+fmt(c.current.rated)+' αξιολογημένα':DASH)+
      ' · προηγούμενη: '+(c.previous?fmt(c.previous.independentRequests)+' αιτήματα, '+fmt(c.previous.rated)+' αξιολογημένα':DASH)+
      ' · χρειάζονται και στις δύο τουλάχιστον 20 αιτήματα και 10 αξιολογήσεις.':
     '«Θέλει δουλειά»: νέα '+sharePct(c.current.needsWork,c.current.rated)+' · προηγούμενη '+sharePct(c.previous.needsWork,c.previous.rated)+
-    (c.reason?' · «'+(REASON[c.reason]||c.reason)+'»: νέα '+sharePct(c.current.reasonNeedsWork,c.current.rated)+' · προηγούμενη '+sharePct(c.previous.reasonNeedsWork,c.previous.rated):'')}))};
+    (c.reason?' · «'+(REASON[c.reason]||c.reason)+'» (αποδιδόμενο στο skill): νέα '+sharePct(c.current.reasonAttributed,c.current.rated)+' · προηγούμενη '+sharePct(c.previous.reasonAttributed,c.previous.rated):'')}))};
 }
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
@@ -199,10 +208,12 @@ function evolutionSection(evo){
   }
   if(s.monitor){
    const m=el('div','pw-pp-evo-group pw-pp-monitor');
-   m.append(el('p','pw-pp-meta','Παρακολούθηση νέας έκδοσης: '+s.monitor.title+(s.monitor.deployedAt?' · σε χρήση από '+day(s.monitor.deployedAt):'')));
+   m.append(el('p','pw-pp-meta','Παρακολούθηση νέας έκδοσης: '+s.monitor.title+(s.monitor.deployedAt?' · σε πραγματική χρήση από '+day(s.monitor.deployedAt):'')));
+   if(s.monitor.blocked)m.append(el('p','pw-pp-status pw-pp-status-blocked',s.monitor.blocked));
+   if(s.monitor.epoch)m.append(el('p','pw-pp-meta',s.monitor.epoch));
    for(const r of s.monitor.rows){const g=el('div','');g.dataset.state=r.state;
     g.append(el('p','pw-pp-status pw-pp-status-'+r.state,r.status+' · '+r.key),el('p','pw-pp-meta',r.text));m.append(g)}
-   if(!s.monitor.rows.length)m.append(el('p','pw-pp-meta','Καμία εκτέλεση της νέας έκδοσης ακόμα.'));
+   if(!s.monitor.rows.length&&!s.monitor.blocked)m.append(el('p','pw-pp-meta','Καμία εκτέλεση της νέας έκδοσης ακόμα.'));
    m.append(el('p','pw-pp-meta','Μόνο συγκρίσιμα στοιχεία (ίδιο μοντέλο και σημείο). Χειροτέρευση φέρνει μόνο πρόταση επιστροφής για σένα· ποτέ αυτόματη επιστροφή.'));
    card.append(m);
   }
