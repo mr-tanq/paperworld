@@ -1,5 +1,6 @@
 {
- "schema": "paperworld-listening-inventory-v1",
+ "schema": "paperworld-listening-inventory-v2",
+ "complete": true,
  "concerts": {
   "repository": "mr-tanq/concerts",
   "sha": "dbeee9f5fc1ede85dbb68c5d4899cc4d458dd544",
@@ -417,7 +418,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": null,
+    "declaredPermissions": null,
     "secrets": []
    },
    {
@@ -428,7 +429,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -446,7 +447,7 @@
     "schedules": [
      "45 5 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -461,7 +462,7 @@
     "schedules": [
      "0 7 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -479,7 +480,7 @@
     "schedules": [
      "0 13,19 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -494,7 +495,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -510,7 +511,7 @@
     "schedules": [
      "30 5 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -526,7 +527,7 @@
     "schedules": [
      "17,47 * * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -543,7 +544,7 @@
     "schedules": [
      "0 3 * * 1"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -558,7 +559,7 @@
     "schedules": [
      "15 6,18 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -576,7 +577,7 @@
     "schedules": [
      "30 4 * * 1"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -595,7 +596,7 @@
     "schedules": [
      "0 4 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -613,7 +614,7 @@
     "schedules": [
      "25 4 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -627,7 +628,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -639,7 +640,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -651,7 +652,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -663,7 +664,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -676,7 +677,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -689,7 +690,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -705,7 +706,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -721,7 +722,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -733,7 +734,7 @@
      "pull_request"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -745,7 +746,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -761,7 +762,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -773,7 +774,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": [
@@ -786,6 +787,7 @@
    {
     "file": "data/archive.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "concerts",
@@ -803,6 +805,7 @@
    {
     "file": "data/artist-images.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "artists",
@@ -820,6 +823,7 @@
    {
     "file": "data/artist-origins.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "artists"
@@ -829,6 +833,7 @@
    {
     "file": "data/concert-search-request.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artist",
      "id",
@@ -842,6 +847,7 @@
    {
     "file": "data/config.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "discovery",
      "location",
@@ -852,6 +858,7 @@
    {
     "file": "data/festival-images.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "editions",
      "version"
@@ -861,6 +868,7 @@
    {
     "file": "data/festivalinfo-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "editions",
      "months"
@@ -870,6 +878,7 @@
    {
     "file": "data/identity.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "artistCounts",
@@ -894,6 +903,7 @@
    {
     "file": "data/listening-timeseries.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "artists",
@@ -914,6 +924,7 @@
    {
     "file": "data/official-festival-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "editions",
      "version"
@@ -923,6 +934,7 @@
    {
     "file": "data/official-ticket-offers.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "entries",
      "providerBackoff",
@@ -936,6 +948,7 @@
    {
     "file": "data/official-ticket-requests.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "requests",
      "version"
@@ -945,6 +958,7 @@
    {
     "file": "data/planned.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "concerts",
@@ -961,6 +975,7 @@
    {
     "file": "data/podiuminfo-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "entries",
@@ -971,6 +986,7 @@
    {
     "file": "data/podiuminfo-day-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "entries",
@@ -981,6 +997,7 @@
    {
     "file": "data/recommendation-history.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "dismissed",
@@ -994,6 +1011,7 @@
    {
     "file": "data/recommendations.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "concerts",
@@ -1013,6 +1031,7 @@
    {
     "file": "data/setlists.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "$schema",
      "meta",
@@ -1034,6 +1053,7 @@
    {
     "file": "data/share-photos.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "photos",
      "version"
@@ -1043,6 +1063,7 @@
    {
     "file": "data/ticketswap-credits.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "blockedUntil",
      "days",
@@ -1055,6 +1076,7 @@
    {
     "file": "data/ticketswap-requests.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "requests",
      "version"
@@ -1064,6 +1086,7 @@
    {
     "file": "data/ticketswap.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "entries",
      "updatedAt",
@@ -1076,6 +1099,7 @@
    {
     "file": "data/warmup-setlist-requests.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "requests",
      "version"
@@ -1085,6 +1109,7 @@
    {
     "file": "data/warmup-setlists.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "concerts",
      "meta",
@@ -1173,7 +1198,9 @@
     "setlist_resolver"
    ],
    "maxFiles": 10
-  }
+  },
+  "issues": [],
+  "complete": true
  },
  "friends": {
   "repository": "mr-tanq/listening-mirror-friends",
@@ -1261,7 +1288,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1273,7 +1300,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1286,7 +1313,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1299,7 +1326,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1312,7 +1339,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1325,7 +1352,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1338,7 +1365,7 @@
      "push"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1351,7 +1378,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1364,7 +1391,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1377,7 +1404,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1390,7 +1417,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1403,7 +1430,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1419,7 +1446,7 @@
     "schedules": [
      "19 5 * * *"
     ],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "write"
     },
     "secrets": []
@@ -1432,7 +1459,7 @@
      "workflow_dispatch"
     ],
     "schedules": [],
-    "permissions": {
+    "declaredPermissions": {
      "contents": "read"
     },
     "secrets": []
@@ -1442,6 +1469,7 @@
    {
     "file": "data/artist-identities.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artists",
      "attempted",
@@ -1452,6 +1480,7 @@
    {
     "file": "data/artist-image-overrides.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "block",
      "note",
@@ -1462,6 +1491,7 @@
    {
     "file": "data/artist-images.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artists",
      "attempted",
@@ -1474,6 +1504,7 @@
    {
     "file": "data/artist-tags.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artists"
     ],
@@ -1482,6 +1513,7 @@
    {
     "file": "data/artist-watchlist.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artists"
     ],
@@ -1490,6 +1522,7 @@
    {
     "file": "data/curated-genres.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "artists",
      "note",
@@ -1500,6 +1533,7 @@
    {
     "file": "data/discovery-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "concert",
      "day",
@@ -1510,6 +1544,7 @@
    {
     "file": "data/display-image-audit.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "auditedFor",
      "byCountry",
@@ -1534,6 +1569,7 @@
    {
     "file": "data/editorial-supplements.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "events",
      "notes",
@@ -1544,6 +1580,7 @@
    {
     "file": "data/events.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "coverage",
      "events",
@@ -1558,6 +1595,7 @@
    {
     "file": "data/nl-venue-sources.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "note",
      "venues"
@@ -1567,6 +1605,7 @@
    {
     "file": "data/partner-feeds.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "providers"
     ],
@@ -1575,6 +1614,7 @@
    {
     "file": "data/podiuminfo-image-cache.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "entries",
      "hostAccess"
@@ -1584,6 +1624,7 @@
    {
     "file": "data/source-audit.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "auditedFor",
      "catalogUpdatedAt",
@@ -1604,6 +1645,7 @@
    {
     "file": "data/venue-events.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "venues",
      "version"
@@ -1613,6 +1655,7 @@
    {
     "file": "data/venue-image-candidates.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "candidates",
      "generatedAt",
@@ -1625,6 +1668,7 @@
    {
     "file": "data/venue-registry.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "note",
      "schema",
@@ -1635,6 +1679,7 @@
    {
     "file": "data/verified-event-images.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "note",
      "records",
@@ -1645,6 +1690,7 @@
    {
     "file": "data/verified-events.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "events",
      "note"
@@ -1654,6 +1700,7 @@
    {
     "file": "data/verified-official-artwork.json",
     "shape": "object",
+    "schema": "known",
     "keys": [
      "note",
      "records",
@@ -1705,6 +1752,8 @@
   "android": {
    "companion": false,
    "webWrapper": false
-  }
+  },
+  "issues": [],
+  "complete": true
  }
 }

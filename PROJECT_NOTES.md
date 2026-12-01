@@ -1520,3 +1520,18 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **`server/project-knowledge/listening-mirror.inventory.json`:** generated from concerts `dbeee9f5fc1e` and listening-mirror-friends `08bd68d8af68`. It has 5 tabs, Settings, 56 modules, 25 workflows and 24 data files (concerts), and 2 views, 14 workflows and 20 data files (Friends). It is not read by any prompt yet; that is L11, with the approved, separately reviewed golden refresh of Luna's 6 cases.
 - **Tests:** `tests/listening-inventory.test.cjs` (8) on synthetic fixtures (`tests/fixtures/listening-inventory/`). They cover extraction, no value leaks, determinism, drift (new tab, schedule, workflow, data file or key, host, module, Android), the CLI exit codes, the workflow reader shapes, the invariants of the stored inventory, and no network/process/AI in the generator.
 - `npm test` passes 1241/1241. Golden baseline unchanged (24 cases).
+- **Review fixes for #366** (independent review). Still offline: no prompt change, no schedule, no activation.
+  1. **Source provenance (CLI only; the pure generator stays usable with synthetic fixtures).** Before reading, `scripts/listening-inventory.cjs` proves each checkout with read-only git queries (`rev-parse`, `config --get`, `status`; any other git command is refused):
+     - the directory is the repository root;
+     - `HEAD` is exactly the given SHA;
+     - `remote.origin.url` is `github.com/<owner>/<repo>` of the expected repository (https or ssh form; look-alike hosts refused);
+     - the work tree is clean: no modified, staged, untracked or ignored file, except `node_modules/` and `.source/`, which are never read.
+     - Otherwise the CLI stops with exit 2 (`unproven_checkout: <repo>: <reason>`).
+  2. **Privacy by allowlist.** A reviewed per-repository, per-file schema allowlist (`server/project-knowledge/listening-data-schema.cjs`) replaces the 40-key heuristic. A field name is written only when it is listed for that exact repository and file. Unknown keys of a known file are only counted (`unknownKeyCount`, `unknownMetaKeyCount`). Unknown files keep only their shape (`schema: unknown`), whatever their size, so a small map keyed by names never leaks. Symlinks are never followed.
+  3. **Incomplete is never empty.** Every read problem is recorded in `issues` and sets `complete:false`. That covers missing required files or folders (`index.html`, `js/app.js`, `.paperworld/project.json` for concerts; `js`, `data`, `.github/workflows`, `scripts`), unreadable files, symlinks, non-files, invalid JSON and an invalid contract.
+     - `diffInventory` returns `{valid:false}` when either side is incomplete or of another schema.
+     - `check` exits 2 (no result, never "no drift") on an incomplete current or stored inventory.
+     - `build` refuses to write an incomplete one.
+  - The workflow reader is documented and named as a LIMITED inventory parser: `declaredPermissions` holds top-level only, and it is not a permission or security validator (tested).
+  - Inventory schema is now `paperworld-listening-inventory-v2`, regenerated through the proven CLI. It is complete, with no issues; every data file is known, with no unknown keys.
+  - `tests/listening-inventory.test.cjs` now has 12 tests. New ones cover real local git checkouts for provenance (wrong HEAD, wrong origin, sub-folder, not git, modified/untracked/staged/ignored files, `node_modules` allowed), small data-keyed maps (known and unknown files), per-repo allowlist, symlinked files and folders, incomplete inventories in diff and CLI, and read-only git usage.
