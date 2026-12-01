@@ -414,6 +414,8 @@ jobs:
         run: node tests/browser/skills-v2-ab.browser.cjs
       - name: V2 monitoring and rollback proposals on a phone viewport
         run: node tests/browser/skills-v2-monitoring.browser.cjs
+      - name: Dave private training dashboard on a phone viewport
+        run: node tests/browser/dave-dashboard.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)
