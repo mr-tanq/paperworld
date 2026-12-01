@@ -59,7 +59,7 @@ function preview(draft,existing=null){
 function review(doc,text){
  return new Promise(resolve=>{
   const dialog=doc.createElement('dialog');dialog.className='pw-dave-draft-dialog';
-  const heading=doc.createElement('h2');heading.textContent='Έλεγχος καταχώρισης Dave';
+  const heading=doc.createElement('h2');heading.id='pw-dave-draft-heading';heading.textContent='Έλεγχος καταχώρισης Dave';dialog.setAttribute('aria-labelledby',heading.id);
   const p=doc.createElement('p');p.textContent='Έλεγξε ότι όλα είναι ακριβή. Τίποτα δεν αποθηκεύεται χωρίς την έγκρισή σου.';
   const pre=doc.createElement('pre');pre.textContent=text;pre.tabIndex=0;
   const actions=doc.createElement('div');actions.className='pw-dave-draft-actions';
