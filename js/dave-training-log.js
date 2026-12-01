@@ -24,7 +24,7 @@ function normalize(v,date=today()){
  if(d===date&&(pain_next_day!==null||v.swelling_next_day!==null))throw Error('Ο έλεγχος επόμενης ημέρας συμπληρώνεται αργότερα.');
  return {session_date:d,status:v.status,exercises,pain_before:number(v.pain_before,0,10,true),pain_after:number(v.pain_after,0,10,true),pain_next_day,swelling_next_day:v.swelling_next_day,notes};
 }
-function mount(host,ui){
+function mount(host,ui,{onRows=()=>{}}={}){
  const doc=host.ownerDocument,el=(tag,txt)=>{const n=doc.createElement(tag);if(txt!==undefined)n.textContent=txt;return n};
  const btn=(txt,fn)=>{const b=el('button',txt);b.type='button';b.className='pw-btn-secondary';b.addEventListener('click',fn);return b};
  const owner=ui?.ownerId?.();if(!owner||typeof ui.listDaveTraining!=='function'||typeof ui.saveDaveTraining!=='function'){host.append(el('p','Σύνδεση απαιτείται.'));return}
@@ -78,8 +78,8 @@ function mount(host,ui){
  }
  async function load(){
   if(!same()||busy)return;busy=true;save.disabled=true;
-  try{const x=await ui.listDaveTraining();if(!same())return;rows=x;loaded=true;paint();msg.textContent='Το ιστορικό φορτώθηκε.'}
-  catch(_){if(same())msg.textContent='Δεν φορτώθηκε το ιστορικό. Ανανέωσε πριν αποθηκεύσεις.'}
+  try{const x=await ui.listDaveTraining();if(!same())return;rows=x;loaded=true;paint();onRows(rows);msg.textContent='Το ιστορικό φορτώθηκε.'}
+  catch(_){if(same()){loaded=false;onRows(null);msg.textContent='Δεν φορτώθηκε το ιστορικό. Ανανέωσε πριν αποθηκεύσεις.'}}
   finally{busy=false;save.disabled=!loaded}
  }
  form.addEventListener('submit',async e=>{
@@ -89,7 +89,7 @@ function mount(host,ui){
   if(!editing&&rows.some(r=>r.session_date===v.session_date)){msg.textContent='Υπάρχει εγγραφή γι’ αυτή την ημέρα. Άνοιξέ την από το ιστορικό.';return}
   busy=true;save.disabled=true;
   try{const row=await ui.saveDaveTraining(v,{existing:!!editing,expectedUpdatedAt:editing?.updated_at});if(!same())return;
-   rows=[row,...rows.filter(r=>r.session_date!==row.session_date)].sort((a,b)=>b.session_date.localeCompare(a.session_date));paint();edit(row);msg.textContent='Αποθηκεύτηκε στη βάση.';
+   rows=[row,...rows.filter(r=>r.session_date!==row.session_date)].sort((a,b)=>b.session_date.localeCompare(a.session_date));paint();onRows(rows);edit(row);msg.textContent='Αποθηκεύτηκε στη βάση.';
   }catch(_){if(same())msg.textContent='Δεν επιβεβαιώθηκε η αποθήκευση. Φόρτωσε ξανά το ιστορικό πριν δοκιμάσεις.'}
   finally{busy=false;save.disabled=false}
  });
