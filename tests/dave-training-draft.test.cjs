@@ -25,13 +25,14 @@ const options={agentId:'wellbeing-director'};
 const action={type:'training_draft',entry};
 function fixture(old=null){
  let owner='fixture';const calls=[];
- const cloud={ownerId:()=>owner,getDaveTraining:async()=>old,saveDaveTraining:async(e,o)=>{calls.push({entry:e,options:o});return e}};
+ const cloud={ownerId:()=>owner,getDaveTraining:async()=>old,saveDaveTraining:async(e,o)=>{calls.push({entry:e,options:o});return e},updateDaveFollowup:async(e,revision)=>{calls.push({entry:e,revision});return {...old,...e}}};
  return {cloud,calls,switchOwner:()=>{owner='other'}};
 }
 test('new training requires explicit review, refuses duplicate or different actor',async()=>{
  const x=fixture();await run([action],{...options,cloud:x.cloud});assert.equal(x.calls.length,0);
  await run([action],{...options,cloud:x.cloud,confirmTraining:()=>false});assert.equal(x.calls.length,0);
- await run([action],{agentId:'matt',cloud:x.cloud,confirmTraining:()=>assert.fail('wrong actor')});assert.equal(x.calls.length,0);
+ await run([action],{agentId:'matt',cloud:x.cloud,confirmTraining:()=>assert.fail('wrong actor')});
+ await run([action,{type:'add_task',title:'bad'}],{...options,cloud:x.cloud,confirmTraining:()=>assert.fail('mixed actions')});assert.equal(x.calls.length,0);
  const d=fixture({...entry,updated_at:'version'});await run([action],{...options,cloud:d.cloud,confirmTraining:()=>assert.fail('duplicate')});assert.equal(d.calls.length,0);
  const lines=await run([action],{...options,cloud:x.cloud,confirmTraining:txt=>{assert.match(txt,/Synthetic movement/);return true}});
  assert.equal(x.calls.length,1);assert.equal(x.calls[0].options.existing,false);assert.equal(x.calls[0].entry.mode,undefined);assert.match(lines[0],/καταχωρίστηκε/);
@@ -42,8 +43,7 @@ test('next-day followup updates only stated values, preserves prior data and rev
  assert.throws(()=>normalizeDraft({...d,exercises:[]},now));assert.throws(()=>normalizeDraft({...d,session_date:now},now));
  const x=fixture(old);
  const lines=await run([{type:'training_draft',entry:d}],{...options,cloud:x.cloud,confirmTraining:txt=>{assert.match(txt,/4 → 0/);return true}});
- assert.equal(x.calls.length,1);assert.equal(x.calls[0].entry.pain_next_day,0);assert.equal(x.calls[0].entry.swelling_next_day,true);
- assert.deepEqual(x.calls[0].entry.exercises,entry.exercises);assert.equal(x.calls[0].options.expectedUpdatedAt,'old-revision');assert.equal(x.calls[0].options.existing,true);assert.match(lines[0],/ενημερώθηκε/);
+ assert.equal(x.calls.length,1);assert.equal(x.calls[0].entry.pain_next_day,0);assert.deepEqual(x.calls[0].entry,{session_date:date,pain_next_day:0});assert.equal(x.calls[0].revision,'old-revision');assert.match(lines[0],/ενημερώθηκε/);
 });
 test('owner changes during approval and unverified write never report completion',async()=>{
  const x=fixture();await run([action],{...options,cloud:x.cloud,confirmTraining:()=>{x.switchOwner();return true}});assert.equal(x.calls.length,0);
