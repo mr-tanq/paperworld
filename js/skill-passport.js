@@ -90,7 +90,24 @@ const SINCE={evolution_history:'από το ιστορικό εξέλιξης',f
  history_mismatch:'άγνωστο: το ιστορικό δεν συμφωνεί με την ενεργή έκδοση',runs_incomplete:'άγνωστο: ελλιπή δεδομένα',
  history_unavailable:'άγνωστο: το ιστορικό δεν διαβάστηκε',unknown:'άγνωστο: καμία εκτέλεση ακόμα',not_from_skill_file:'άγνωστο: δεν φορτώθηκε από το SKILL.md'};
 const EVENT={baseline:'Αρχική έκδοση',proposed:'Πρόταση',approved:'Εγκρίθηκε',rejected:'Απορρίφθηκε',evaluated:'Αξιολογήθηκε',
- deployed:'Μπήκε σε χρήση',rolled_back:'Επιστροφή (rollback)',no_change_needed:'Δεν χρειάστηκε αλλαγή'};
+ deployed:'Μπήκε σε χρήση',rolled_back:'Επιστροφή (rollback)',no_change_needed:'Δεν χρειάστηκε αλλαγή',
+ reclassified:'Άλλαξε κατηγορία',withdrawn:'Αποσύρθηκε',ab_requested:'Ζητήθηκε σύγκριση A/B',ab_prepared:'Ετοιμάστηκε σύγκριση A/B',
+ ab_cost_approved:'Εγκρίθηκε κόστος A/B',ab_cancelled:'Ακυρώθηκε σύγκριση A/B',public_text_approved:'Εγκρίθηκε δημόσιο κείμενο',
+ public_text_changes_requested:'Αλλαγές σε δημόσιο κείμενο',public_text_revised:'Νέα έκδοση δημόσιου κειμένου',apply_approved:'Εγκρίθηκε η εφαρμογή',
+ rollback_proposed:'Πρόταση επιστροφής (πιθανή χειροτέρευση)',rollback_approved:'Εγκρίθηκε επιστροφή',rollback_rejected:'Κρατήθηκε η νέα έκδοση'};
+// V2 PR 8: the new version against the previous one, on comparable data.
+const MONITOR={collecting:'Συλλογή συγκρίσιμων στοιχείων',improved:'Βελτίωση',no_clear_change:'Καμία σαφής αλλαγή',regression:'Πιθανή χειροτέρευση'};
+const sharePct=(n,d)=>Number.isSafeInteger(n)&&Number.isSafeInteger(d)&&d>0?n+' από '+d+' ('+Math.round(n*100/d)+'%)':DASH;
+function monitorView(m){
+ if(!m)return null;
+ return {title:'v'+m.current.version+' έναντι v'+m.previous.version,deployedAt:m.deployedAt||null,
+  rows:(m.comparisons||[]).map(c=>({key:c.model+' · '+(SURFACE[c.surface]||c.surface),state:c.state,status:MONITOR[c.state]||c.state,
+   text:c.state==='collecting'?'Νέα: '+(c.current?fmt(c.current.independentRequests)+' αιτήματα, '+fmt(c.current.rated)+' αξιολογημένα':DASH)+
+     ' · προηγούμενη: '+(c.previous?fmt(c.previous.independentRequests)+' αιτήματα, '+fmt(c.previous.rated)+' αξιολογημένα':DASH)+
+     ' · χρειάζονται και στις δύο τουλάχιστον 20 αιτήματα και 10 αξιολογήσεις.':
+    '«Θέλει δουλειά»: νέα '+sharePct(c.current.needsWork,c.current.rated)+' · προηγούμενη '+sharePct(c.previous.needsWork,c.previous.rated)+
+    (c.reason?' · «'+(REASON[c.reason]||c.reason)+'»: νέα '+sharePct(c.current.reasonNeedsWork,c.current.rated)+' · προηγούμενη '+sharePct(c.previous.reasonNeedsWork,c.previous.rated):'')}))};
+}
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
  incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
@@ -113,7 +130,7 @@ function toEvolutionView(e){
  const excluded=Object.entries(e.excluded||{}).filter(([,n])=>num(n)>0).map(([k,n])=>({label:EXCLUDED[k]||k,count:fmt(n)}));
  const skills=(e.skills||[]).map(s=>{
   const since=s.active?.since||{};
-  return {name:s.name,title:title(s.name),icon:ICON[s.name]||'✦',
+  return {name:s.name,title:title(s.name),icon:ICON[s.name]||'✦',monitor:monitorView(s.monitoring),
    version:s.active?.version?'v'+s.active.version:DASH,sha:s.active?.contentSha256?String(s.active.contentSha256).slice(0,8):DASH,
    since:{date:since.at||null,label:SINCE[since.source]||SINCE.unknown,lowerBound:since.lowerBound===true},
    analyses:(s.analyses||[]).map(a=>({label:'v'+a.skill_version+' · '+String(a.content_sha256||'').slice(0,8)+' · '+a.model+' · '+(SURFACE[a.surface]||a.surface),
@@ -179,6 +196,15 @@ function evolutionSection(evo){
    if(a.why.length)g.append(el('p','pw-pp-meta','Γιατί: '+a.why.join(' · ')));
    if(a.reasons.length)g.append(el('p','pw-pp-meta','Επαναλαμβανόμενος λόγος: «'+a.reasons.join('», «')+'». Μόνο ένδειξη· καμία πρόταση δεν δημιουργείται.'));
    card.append(g);
+  }
+  if(s.monitor){
+   const m=el('div','pw-pp-evo-group pw-pp-monitor');
+   m.append(el('p','pw-pp-meta','Παρακολούθηση νέας έκδοσης: '+s.monitor.title+(s.monitor.deployedAt?' · σε χρήση από '+day(s.monitor.deployedAt):'')));
+   for(const r of s.monitor.rows){const g=el('div','');g.dataset.state=r.state;
+    g.append(el('p','pw-pp-status pw-pp-status-'+r.state,r.status+' · '+r.key),el('p','pw-pp-meta',r.text));m.append(g)}
+   if(!s.monitor.rows.length)m.append(el('p','pw-pp-meta','Καμία εκτέλεση της νέας έκδοσης ακόμα.'));
+   m.append(el('p','pw-pp-meta','Μόνο συγκρίσιμα στοιχεία (ίδιο μοντέλο και σημείο). Χειροτέρευση φέρνει μόνο πρόταση επιστροφής για σένα· ποτέ αυτόματη επιστροφή.'));
+   card.append(m);
   }
   const h=el('details','pw-pp-versions');h.append(el('summary','','Ιστορικό εξέλιξης ('+s.history.length+')'));
   if(!s.history.length)h.append(el('p','pw-pp-meta','Κανένα γεγονός ακόμα: δεν έχει γίνει καμία πρόταση ή αλλαγή.'));

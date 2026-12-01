@@ -27,6 +27,7 @@
  *  3. otherwise unknown. Unknown means: no candidate (the analyzer requires it). */
 const {createSupabaseGuard}=require('../supabase-identity-guard.cjs');
 const {analyse,THRESHOLDS,EXCLUSIONS,ANALYZER_VERSION}=require('./signal-analyzer.cjs');
+const {compareVersions,RULES:MONITOR_RULES}=require('./monitoring/version-monitor.cjs');
 const {DIRECTORS}=require('./skill-registry.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLISHABLE='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
@@ -36,7 +37,7 @@ const PRIVATE=Object.freeze(['wellbeing-director','markets-director']);
 const PAGE=1000,MAX_RUN_PAGES=20,MAX_HISTORY_PAGES=10;
 const RUN_FIELDS='run_id,director_id,surface,engine,started_at,effective_status,usage_status,usage_reconciliation,skills,fallbacks,'+
  'result_link_status,latest_verdict,latest_reasons,run_purpose,brief_fingerprint,request_key_sha256,requested_model,models';
-const HISTORY_FIELDS='seq,skill_name,event,version,content_sha256,previous_version,previous_content_sha256,pr_number,reason_code,at';
+const HISTORY_FIELDS='seq,proposal_id,skill_name,event,version,content_sha256,previous_version,previous_content_sha256,pr_number,reason_code,at';
 const ACTIVATION=Object.freeze(['baseline','deployed','rolled_back']);
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,TS=/^\d{4}-\d{2}-\d{2}T[0-9:.]+(?:Z|[+-]\d{2}:?\d{2})?$/,
  SHA=/^[0-9a-f]{64}$/,VERSION=/^\d+\.\d+(?:\.\d+)?$/;
@@ -146,7 +147,19 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   const res=analyse({rows:runs.rows,now,active:fromSkill.map(a=>({director_id:directorId,skill_name:a.skill_name,
    skill_version:a.skill_version,content_sha256:a.content_sha256,active_since:since[a.skill_name].at}))});
   const analyses=res.analyses.map(x=>runs.complete?{...x,dataComplete:true}:partial(x));
-  const skills=active.map(a=>({name:a.skill_name,active:{version:a.skill_version||null,contentSha256:a.content_sha256||null,source:a.source,
+  // V2 PR 8: monitoring of a deployed version against the previous one (read-only; comparable data only).
+  const deployedFor=a=>{const last=history.rows.filter(h=>h.skill_name===a.skill_name&&['deployed','rolled_back','baseline'].includes(h.event)).sort((x,y)=>x.seq-y.seq).pop();
+   return last&&last.event==='deployed'&&last.content_sha256===a.content_sha256?last:null};
+  const deployed=active.map(deployedFor).filter(Boolean);
+  let reasons={};
+  if(deployed.length){try{const ids=[...new Set(deployed.map(d=>d.proposal_id).filter(id=>UUID.test(id||'')))];
+   if(ids.length)for(const p of await get(bearer,'paperworld_skill_proposals_v1?select=id,evidence&id=in.('+ids.join(',')+')'))reasons[p.id]=p?.evidence?.reason||null}catch(_){reasons={}}}
+  const monitorFor=a=>{const d=deployedFor(a);if(!d)return null;
+   const list=analyses.filter(x=>x.skill_name===a.skill_name);
+   return {proposalId:d.proposal_id||null,deployedAt:d.at,reason:reasons[d.proposal_id]||null,rules:MONITOR_RULES,
+    current:{version:d.version,contentSha256:d.content_sha256},previous:{version:d.previous_version,contentSha256:d.previous_content_sha256},
+    comparisons:compareVersions({analyses:list,current:{sha:d.content_sha256},previous:{sha:d.previous_content_sha256},reason:reasons[d.proposal_id]||null})}};
+  const skills=active.map(a=>({name:a.skill_name,monitoring:monitorFor(a),active:{version:a.skill_version||null,contentSha256:a.content_sha256||null,source:a.source,
     since:since[a.skill_name]||{at:null,source:a.source==='skill'?'unknown':'not_from_skill_file'}},
    analyses:analyses.filter(x=>x.skill_name===a.skill_name).map(({director_id,skill_name,...x})=>x),
    history:history.rows.filter(h=>h.skill_name===a.skill_name).map(h=>({seq:h.seq,event:h.event,version:h.version,contentSha256:h.content_sha256,

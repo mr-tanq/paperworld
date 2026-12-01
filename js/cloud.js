@@ -572,7 +572,12 @@
    if(!Array.isArray(s)||s[0]?.proposals_enabled!==true)return {enabled:false,proposals:[]};
    const rows=await withAuth('/rest/v1/paperworld_skill_proposals_v1?select='+SKILL_PROPOSAL_FIELDS+'&director_id=eq.'+encodeURIComponent(directorId)+
     '&order=created_at.desc&limit=20');
-   return {enabled:true,proposals:Array.isArray(rows)?rows.filter(r=>SKILL_UUID.test(r?.id||'')):[]};
+   // V2 PR 8: rollback proposals (owner-only), newest first.
+   let rollbacks=[];
+   try{rollbacks=await withAuth('/rest/v1/paperworld_skill_rollbacks_v1?select=id,proposal_id,skill_name,from_version,from_content_sha256,to_version,to_content_sha256,'+
+    'evidence,status,created_at&director_id=eq.'+encodeURIComponent(directorId)+'&order=created_at.desc&limit=20')}catch(_){rollbacks=[]}
+   return {enabled:true,proposals:Array.isArray(rows)?rows.filter(r=>SKILL_UUID.test(r?.id||'')):[],
+    rollbacks:Array.isArray(rollbacks)?rollbacks.filter(r=>SKILL_UUID.test(r?.id||'')):[]};
   }
   const rev=v=>{if(!Number.isSafeInteger(v)||v<0)throw Error('Bad revision');return v};
   // Owner decisions: database RPCs only (ownership, integrity, revision and the append-only history are checked there).
@@ -607,6 +612,12 @@
   }
   async function skillAbFinalize(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_finalize_v1',{p_eval:id})}
   async function skillAbCancel(id){if(!SKILL_UUID.test(id||''))throw Error('Bad evaluation');return abRpc('paperworld_skill_ab_cancel_v1',{p_eval:id})}
+  // V2 PR 8: observe the running versions (server), and the owner's rollback decision (RPC; records only).
+  async function skillMonitorObserve(directorId){return skillAbServer('/skills/monitor/observe',{directorId})}
+  async function skillRollbackDecide({id,decision}={}){
+   if(!SKILL_UUID.test(id||'')||!['approve','reject'].includes(decision))throw Error('Bad decision');
+   return abRpc('paperworld_skill_rollback_decide_v1',{p_id:id,p_decision:decision});
+  }
   // Approval to apply names ONE evaluation; the database verifies its frozen records and the acceptance rule.
   async function skillProposalApply({id,revision,evaluationId}={}){
    if(!SKILL_UUID.test(id||'')||!SKILL_UUID.test(evaluationId||''))throw Error('Bad proposal');
@@ -1187,7 +1198,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillRunsForMessages,skillRunFeedback,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

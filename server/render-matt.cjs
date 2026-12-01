@@ -34,6 +34,7 @@ const {makeSkillPassport}=require('./skills/skill-passport.cjs');
 const {makeSkillEvolution}=require('./skills/skill-evolution-view.cjs');
 const {makeProposalSubmit}=require('./skills/proposals/proposal-submit.cjs');
 const {makeAbRunner,makeCopilotGenerate}=require('./skills/evals/ab-runner.cjs');
+const {makeMonitorObserve}=require('./skills/monitoring/monitor-observe.cjs');
 function response(res,status,body){
  res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
   'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
@@ -64,13 +65,14 @@ function createRenderMattServer({oauth=createGithubOAuth({
  proposalSubmitFactory=()=>makeProposalSubmit(),
  // The model call exists only when the proposals switch is on (closed by default).
  abRunnerFactory=({oauth})=>makeAbRunner({generate:String(process.env.PAPERWORLD_SKILL_PROPOSALS||'').toLowerCase()==='on'?
-  makeCopilotGenerate({oauth,clientFactory:createCopilotClient}):null})}={}){
+  makeCopilotGenerate({oauth,clientFactory:createCopilotClient}):null}),
+ monitorFactory=()=>makeMonitorObserve()}={}){
  let live,directorChat,delegation,worker,pokemonWorker,history,proposalApi,crowSunoPreview,sunoStatus,sunoOAuth;
  let teamLedger,learningProposalApi;
  let sourceFactWorker;
  let proposalMemory,approvalStore;
  let pokemonProposalStore,pokemonProposalApi;
- let autonomousMissionApi,routineOwnerApi,systemHealth,nativeSpike,passport,evolution,proposalSubmit,abRunner;
+ let autonomousMissionApi,routineOwnerApi,systemHealth,nativeSpike,passport,evolution,proposalSubmit,abRunner,monitor;
  let chatCredential;
  const getChatCredential=()=>{
   if(!chatCredential)chatCredential=typeof oauth?.getLinkedToken==='function'?
@@ -91,6 +93,7 @@ function createRenderMattServer({oauth=createGithubOAuth({
  function getPassport(){if(!passport)passport=passportFactory();return passport}
  function getEvolution(){if(!evolution)evolution=evolutionFactory();return evolution}
  function getProposalSubmit(){if(!proposalSubmit)proposalSubmit=proposalSubmitFactory();return proposalSubmit}
+ function getMonitor(){if(!monitor)monitor=monitorFactory();return monitor}
  function getAbRunner(){if(!abRunner)abRunner=abRunnerFactory({oauth:getChatCredential()});return abRunner}
  function getNativeSpike(){if(!nativeSpike)nativeSpike=nativeSpikeFactory({oauth:getChatCredential()});return nativeSpike}
  function getSystemHealth(){if(!systemHealth)systemHealth=systemHealthFactory();return systemHealth}
@@ -368,6 +371,27 @@ function createRenderMattServer({oauth=createGithubOAuth({
    }catch(_){
     try{console.warn('[skill-proposal-submit] route',stage)}catch(__){}
     return reply(503,{error:'submit_unavailable',stage});
+   }
+  }
+  // Skills Engine V2 PR 8: observe the running versions and propose (never perform) a rollback. DISABLED by default.
+  if(req.url==='/skills/monitor/observe'){
+   const reply=(status,body)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8',
+     'Access-Control-Allow-Origin':APP_ORIGIN,'Cache-Control':'no-store',
+     'Vary':'Origin','X-Content-Type-Options':'nosniff'});res.end(JSON.stringify(body))};
+   if(req.method==='OPTIONS'&&req.headers.origin===APP_ORIGIN){
+    res.writeHead(204,{'Access-Control-Allow-Origin':APP_ORIGIN,'Access-Control-Allow-Methods':'POST, OPTIONS',
+     'Access-Control-Allow-Headers':'authorization,content-type','Vary':'Origin','Access-Control-Max-Age':'600'});res.end();return;
+   }
+   if(req.method!=='POST')return reply(405,{error:'method_not_allowed'});
+   let body='',stage='read_body';
+   try{
+    for await(const chunk of req){body+=chunk;if(body.length>128)return reply(413,{error:'invalid_body'})}
+    stage='init';const api=getMonitor();
+    stage='handle';const result=await api.handle({headers:req.headers,body});
+    return reply(result.status,result.body);
+   }catch(_){
+    try{console.warn('[skill-monitor] route',stage)}catch(__){}
+    return reply(503,{error:'monitor_unavailable',stage});
    }
   }
   // Skills Engine V2 PR 7: blind A/B (DISABLED by default). One model call per request, only after the

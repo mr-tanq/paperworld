@@ -1221,7 +1221,10 @@ function openMeetingRoom(){
    // V2 PR 7: blind A/B (cost approval and choices are the owner's; calls run one per request on the server).
    ab:{prepare:id=>window.PaperworldCloudUI.skillAbPrepare(id),next:id=>window.PaperworldCloudUI.skillAbNext(id),
     approveCost:id=>window.PaperworldCloudUI.skillAbApproveCost(id),choose:(i,c)=>window.PaperworldCloudUI.skillAbChoose(i,c),
-    finalize:id=>window.PaperworldCloudUI.skillAbFinalize(id),cancel:id=>window.PaperworldCloudUI.skillAbCancel(id)}},
+    finalize:id=>window.PaperworldCloudUI.skillAbFinalize(id),cancel:id=>window.PaperworldCloudUI.skillAbCancel(id)},
+   // V2 PR 8: observe deployments/rollbacks (server; off by default) and the owner's rollback decision.
+   observe:()=>window.PaperworldCloudUI.skillMonitorObserve?.('studio-director'),
+   rollbackDecide:a=>window.PaperworldCloudUI.skillRollbackDecide(a)},
   onEnd:leaveTownHall});
  meetingRoom.open();
 }

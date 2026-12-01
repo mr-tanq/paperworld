@@ -178,11 +178,16 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   try{const t=await skills();skillsText=typeof t==='string'?t.slice(0,600):'';if(!wrap.hidden)render()}catch(_){}
  }
  // Proposal cards (private, owner-only): decisions are database RPCs; nothing merges or deploys.
- let propsMounted=null;
+ let propsMounted=null,observed=false;
  async function loadProposals(){
   if(!proposals||typeof proposals.load!=='function'){props.hidden=true;return}
-  try{const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
-   props.hidden=!n;props.textContent='Προτάσεις skills ('+n+')'}catch(_){props.hidden=true}
+  try{
+   // V2 PR 8: observe the running versions first (deployed / rolled back; a regression -> a rollback proposal). Off by default.
+   if(typeof proposals.observe==='function'&&!observed){observed=true;try{await proposals.observe()}catch(_){}}
+   const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
+   const problems=d?.enabled===true&&Array.isArray(d.rollbacks)?d.rollbacks.filter(r=>r.status==='proposed').length:0;
+   props.hidden=!(n||problems);props.textContent='Προτάσεις skills ('+n+')'+(problems?' · ⚠ '+problems+' '+(problems===1?'πρόβλημα':'προβλήματα'):'');
+   props.classList.toggle('th-problem',problems>0)}catch(_){props.hidden=true}
  }
  function openSheet(){
   const M=root.PaperworldSkillProposals;if(!M||!proposals)return;
@@ -191,7 +196,8 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   close_.addEventListener('click',()=>{sheet.hidden=true;void loadProposals()});
   head.append(el('strong','','Προτάσεις skills · ιδιωτικό'),close_);
   const body=el('div','th-sheet-body');sheet.append(head,body);sheet.hidden=false;
-  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply,ab:proposals.ab||null});
+  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply,ab:proposals.ab||null,
+   rollbackDecide:proposals.rollbackDecide||null});
  }
  props.addEventListener('click',openSheet);
  agenda.addEventListener('click',()=>onAgenda?.());

@@ -74,6 +74,13 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
  // (js/skill-proposals.js only READS the embedded rows the app loaded; it has no network of its own.)
  assert.deepEqual(hits.sort(),[path.join('js','cloud.js'),path.join('js','skill-proposals.js'),path.join('server','skills','evals','ab-runner.cjs'),path.join('server','skills','proposals','proposal-submit.cjs'),
   path.join('server','skills','skill-evolution-view.cjs')],'V2 stays off until the owner approves activation');
+ // V2 PR 8: the monitor touches no proposal/history table directly; it calls exactly two service-role RPCs (observe, propose a rollback),
+ // behind the same two switches. It never applies a version and never rolls one back.
+ const monitor=fs.readFileSync(path.join('server','skills','monitoring','monitor-observe.cjs'),'utf8');
+ assert.match(monitor,/if\(!isEnabled\(env\)\)return \{status:404/);assert.match(monitor,/proposals_enabled!==true\)return deny\(403/);
+ assert.deepEqual([...monitor.matchAll(/rpc\('(paperworld_skill_[a-z0-9_]+)'/g)].map(m=>m[1]),['paperworld_skill_observe_active_v1','paperworld_skill_rollback_propose_v1']);
+ assert.equal([...monitor.matchAll(/\/rest\/v1\/rpc\//g)].length,1,'one RPC helper');
+ assert.doesNotMatch(monitor,/apply_approve|rollback_decide|git |child_process|execSync|spawn\(/);
  const runner=fs.readFileSync(path.join('server','skills','evals','ab-runner.cjs'),'utf8');
  assert.match(runner,/if\(!isEnabled\(env\)\)return \{stop:\{status:404/);assert.match(runner,/proposals_enabled!==true\)return \{stop:deny\(403/);
  const submit=fs.readFileSync(path.join('server','skills','proposals','proposal-submit.cjs'),'utf8');
@@ -83,10 +90,12 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
  const app=fs.readFileSync(path.join('js','cloud.js'),'utf8');
  assert.deepEqual([...new Set([...app.matchAll(/(?:rpc\/|abRpc\(')(paperworld_skill_[a-z0-9_]+)/g)].map(m=>m[1]))].sort(),
   ['paperworld_skill_ab_cancel_v1','paperworld_skill_ab_choose','paperworld_skill_ab_cost_approve_v1','paperworld_skill_ab_finalize_v1',
-   'paperworld_skill_apply_approve_v1','paperworld_skill_proposal_decide_v2','paperworld_skill_public_text_decide_v1','paperworld_skill_run_feedback'],
+   'paperworld_skill_apply_approve_v1','paperworld_skill_proposal_decide_v2','paperworld_skill_public_text_decide_v1','paperworld_skill_rollback_decide_v1','paperworld_skill_run_feedback'],
   'the app only calls the owner RPCs (the unchecked v4 decide is never called)');
  const view=fs.readFileSync(path.join('server','skills','skill-evolution-view.cjs'),'utf8');
- assert.doesNotMatch(view,/method:'(POST|PATCH|PUT|DELETE)'|\/rpc\/|skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|service_role|SERVICE_ROLE/);
+ assert.doesNotMatch(view,/method:'(POST|PATCH|PUT|DELETE)'|\/rpc\/|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|service_role|SERVICE_ROLE/);
+ // V2 PR 8: the view also READS the deployed proposals' reason (owner token, GET, two columns) for monitoring.
+ assert.deepEqual([...view.matchAll(/paperworld_skill_proposals_v1\?select=([a-z_,]+)/g)].map(m=>m[1]),['id,evidence']);
  assert.equal([...view.matchAll(/method:'GET'/g)].length,1,'one GET reader');
 });
 test('SQL v5 hardening: additive, fixed empty search_path on every v4/v5 function, ownership-checked evaluation links',()=>{

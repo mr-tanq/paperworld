@@ -155,7 +155,7 @@ test('wiring: disabled by default everywhere; no GitHub, merge, deploy or model 
   assert.doesNotMatch(code,/api\.github\.com|github\.com\/repos|\/pulls|\/merges|git push|render\.com|deploy_hook|createSession|sendAndWait|copilot|suno\.com/i,f);
   if(f.startsWith('js/'))assert.doesNotMatch(code,/fetch\(|XMLHttpRequest/,'the cards call only the injected cloud functions');
  }
- assert.match(src('js/town-hall-interior.js'),/props\.hidden=!n/,'the Town Hall button only appears when there are proposals');
+ assert.match(src('js/town-hall-interior.js'),/props\.hidden=!\(n\|\|problems\)/,'the Town Hall button only appears when there are proposals');
  assert.match(src('index.html'),/js\/skill-proposals\.js\?v=\d+/);
 });
 
