@@ -2059,7 +2059,7 @@
     if(openId===id)paint();
     const done=await window.PaperworldDirectorActions.run(result.actions,{
      cloud:cloud(),requestId:result.requestId,agentId:id,
-     confirmTraining:preview=>openId===id&&id==='wellbeing-director'&&cloud()?.ownerId?.()===ownerId&&window.PaperworldDaveDraft?.review(document,preview),
+     confirmTraining:async preview=>openId===id&&id==='wellbeing-director'&&cloud()?.ownerId?.()===ownerId&&await window.PaperworldDaveDraft?.review(document,preview)===true&&openId===id&&cloud()?.ownerId?.()===ownerId,
      confirmSuno:({title,voice})=>openId===id&&window.confirm('Να στείλω το νέο τραγούδι «'+
       title+'» στο Suno με φωνή «'+voice+'»; Μπορεί να χρησιμοποιηθούν Suno credits.')
     });
