@@ -40,14 +40,15 @@ test('storage failure and paused plan handled explicitly',async()=>{
 
 test('live reminder settings and recent owner-reported log go only to Dave',async()=>{
  const log={owner_id:OWNER,session_date:'2029-12-31',status:'partial',exercises:[],pain_before:2,pain_after:3,pain_next_day:null,notes:'synthetic only'};
+ const strength={owner_id:OWNER,measured_on:'2029-12-30',muscle:'quadriceps',method:'vald_dynamo_isometric_peak',left_n:250,right_n:300,target_left_n:270,notes:'synthetic protocol'};
  const calls=[];
  const store=createDaveCalendar({identity:{authenticate:async()=>({ownerId:OWNER})},baseUrl:'https://example.test',publicKey:'public_fixture',
-  fetcher:async(url)=>{calls.push(url);return {ok:true,json:async()=>url.includes('reminder_settings')?[{owner_id:OWNER,enabled:true,lead_minutes:30}]:url.includes('training_log')?[log]:[row]}}});
+  fetcher:async(url)=>{calls.push(url);return {ok:true,json:async()=>url.includes('reminder_settings')?[{owner_id:OWNER,enabled:true,lead_minutes:30}]:url.includes('training_log')?[log]:url.includes('dave_strength')?[strength]:[row]}}});
  const args={actor:'wellbeing-director',ownerId:OWNER,token:TOKEN,instant:new Date('2030-01-01T22:00:00Z')};
  const x=await store.load(args);
  assert.deepEqual(x.reminder,{enabled:true,leadMinutes:30});assert.equal(x.history[0].status,'partial');
- assert.equal(x.history[0].owner_id,undefined);assert.equal(x.history[0].pain_next_day,null);
+ assert.equal(x.strength[0].left_n,250);assert.equal(x.strength[0].owner_id,undefined);assert.equal(x.history[0].owner_id,undefined);assert.equal(x.history[0].pain_next_day,null);
  const p=formatDaveCalendar(x);assert.match(p,/synthetic only/);assert.match(p,/Missing rows and null measurements are unknown/);
  await assert.rejects(store.load({...args,actor:'matt'}),/scope_denied/);
- assert.equal(calls.length,3);
+ assert.equal(calls.length,4);
 });
