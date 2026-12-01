@@ -14,6 +14,7 @@ const SUNO_REASONS={suno_oauth_required:'πρώτα σύνδεσε το Suno α�
  audio_create_already_submitted:'αυτό το τραγούδι έχει ήδη σταλεί'};
 function valid(a){
  if(!a||typeof a!=='object')return false;
+ if(a.type==='training_draft')return !!a.entry&&typeof a.entry==='object';
  if(a.type==='suno_song')return typeof a.brief?.title==='string'&&typeof a.brief?.style==='string'&&typeof a.brief?.lyrics==='string';
  if(a.type==='add_task')return typeof a.title==='string'&&a.title.trim().length>0&&a.title.length<=160;
  if(a.type==='weekly_reminder')return Number.isInteger(a.dayOfWeek)&&a.dayOfWeek>=0&&a.dayOfWeek<=6&&
@@ -41,12 +42,32 @@ function blockedWords(brief){
   return d?.sunoBlockedWords?.(brief)||[]}catch(_){return globalThis.PaperworldCrowStudioDraft?.sunoBlockedWords?.(brief)||[]}
 }
 const unverified='🎵 Η υποβολή δεν επαληθεύτηκε. Έλεγξε πρώτα τη βιβλιοθήκη σου στο Suno.';
-async function run(actions,{cloud,requestId,confirmSuno,storage=(typeof localStorage!=='undefined'?localStorage:null)}={}){
+async function run(actions,{cloud,requestId,confirmSuno,confirmTraining,agentId,storage=(typeof localStorage!=='undefined'?localStorage:null)}={}){
  const lines=[];
  for(const a of Array.isArray(actions)?actions.slice(0,8):[]){
   if(!valid(a))continue;
   try{
-   if(a.type==='suno_song'){
+   if(a.type==='training_draft'){
+    const owner=cloud?.ownerId?.();
+    if(agentId!=='wellbeing-director'||!owner||typeof confirmTraining!=='function')continue;
+    const draftApi=typeof module==='object'&&module.exports?require('./dave-training-draft.js'):globalThis.PaperworldDaveDraft;
+    const logApi=typeof module==='object'&&module.exports?require('./dave-training-log.js'):globalThis.PaperworldDaveLog;
+    if(!draftApi||!logApi)throw Error('draft_module_missing');
+    const d=draftApi.normalizeDraft(a.entry);
+    const old=await cloud.getDaveTraining(d.session_date);
+    if(cloud.ownerId()!==owner)continue;
+    if(d.mode==='new'&&old){lines.push('Υπάρχει ήδη καταχώριση για '+d.session_date+'. Άνοιξέ την στο Training Log για διόρθωση. Δεν άλλαξα τίποτα.');continue}
+    if(d.mode==='followup'&&(!old||old.status==='skipped'||!old.updated_at)){lines.push('Δεν βρήκα επιβεβαιωμένη προπόνηση για αυτή την ενημέρωση. Δεν άλλαξα τίποτα.');continue}
+    const {mode,...fields}=d;
+    const entry=logApi.normalize(mode==='new'?fields:{...old,...fields});
+    if(await confirmTraining(draftApi.preview(d,old))!==true||cloud.ownerId()!==owner){
+     lines.push('Η καταχώριση δεν εγκρίθηκε. Μπορείς να μου πεις τι να διορθώσω.');continue
+    }
+    const saved=await cloud.saveDaveTraining(entry,{existing:mode==='followup',expectedUpdatedAt:old?.updated_at??null});
+    if(cloud.ownerId()!==owner)continue;
+    if(saved?.session_date!==d.session_date)throw Error('unverified_save');
+    lines.push('✓ '+(mode==='new'?'Η προπόνηση καταχωρίστηκε':'Η αντίδραση επόμενης ημέρας ενημερώθηκε')+' στο ιδιωτικό Training Log για '+d.session_date+'.');
+   }else if(a.type==='suno_song'){
     if(typeof confirmSuno!=='function')continue;
     const blocked=blockedWords(a.brief);
     if(blocked.length){lines.push('🎵 Δεν στάλθηκε: το Suno απορρίπτει τη λέξη «'+blocked.join('», «')+
@@ -72,7 +93,7 @@ async function run(actions,{cloud,requestId,confirmSuno,storage=(typeof localSto
     lines.push('⏰ Υπενθύμιση κάθε '+DAY[a.dayOfWeek]+' στις '+two(a.hour)+':'+two(a.minute)+'. Θα σου έρχεται και στο κινητό.');
    }
   }catch(_){
-   lines.push(a.type==='suno_song'?unverified:
+   lines.push(a.type==='training_draft'?'Η αποθήκευση δεν επιβεβαιώθηκε. Έλεγξε το Training Log πριν ξαναδοκιμάσεις.':a.type==='suno_song'?unverified:
     a.type==='add_task'?'Δεν μπόρεσα να το προσθέσω στη λίστα: «'+a.title+'».':
     'Δεν μπόρεσα να βάλω την υπενθύμιση. Δοκίμασε ξανά σε λίγο.');
   }
