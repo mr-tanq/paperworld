@@ -49,6 +49,13 @@
    try{return await request(path,{...opts,auth:true})}
    catch(e){if(/HTTP 401/.test(e.message)){await refresh();return request(path,{...opts,auth:true})}throw e}
   }
+  // Private writes bind the exact current session before starting a request.
+  // Never silently retry a write with a different session after HTTP 401.
+  async function daveOwnerWrite(owner,path,opts){
+   await ensureAuth();
+   if(ownerId()!==owner)throw Error('Owner changed');
+   return request(path,{...opts,auth:true});
+  }
   async function daveOwnerRows(table,fields,suffix=''){
    const owner=ownerId();if(!owner)throw Error('Sign in first');
    const rows=await withAuth('/rest/v1/'+table+'?select='+fields+'&owner_id=eq.'+encodeURIComponent(owner)+suffix);
@@ -75,7 +82,7 @@
    const key={measured_on:entry.measured_on,muscle:entry.muscle,method:entry.method};
    const data=Object.fromEntries(['left_n','right_n','target_left_n','notes'].map(k=>[k,entry[k]]));
    const filter=Object.entries({...key,owner_id:owner,updated_at:expectedUpdatedAt}).map(([k,v])=>'&'+k+'=eq.'+encodeURIComponent(v)).join('');
-   const rows=await withAuth(strengthPath+'?select='+strengthFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{...key,...data},extra:{Prefer:'return=representation'}});
+   const rows=await daveOwnerWrite(owner,strengthPath+'?select='+strengthFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{...key,...data},extra:{Prefer:'return=representation'}});
    if(ownerId()!==owner||!Array.isArray(rows)||rows.length!==1||Object.keys(key).some(k=>rows[0][k]!==key[k]))throw Error('Save not verified');
    return rows[0];
   }
@@ -93,7 +100,7 @@
    const data=Object.fromEntries(['status','exercises','pain_before','pain_after','pain_next_day','swelling_next_day','notes'].map(k=>[k,entry[k]]));
    if(existing&&typeof expectedUpdatedAt!=='string')throw Error('Reload session first');
    const filter='&owner_id=eq.'+encodeURIComponent(owner)+'&session_date=eq.'+encodeURIComponent(date)+'&updated_at=eq.'+encodeURIComponent(expectedUpdatedAt||'');
-   const rows=await withAuth(daveLogPath+'?select='+daveLogFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{session_date:date,...data},extra:{Prefer:'return=representation'}});
+   const rows=await daveOwnerWrite(owner,daveLogPath+'?select='+daveLogFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{session_date:date,...data},extra:{Prefer:'return=representation'}});
    if(ownerId()!==owner||!Array.isArray(rows)||rows.length!==1||rows[0].session_date!==date)throw Error('Save not verified; reload first');
    return rows[0];
   }
