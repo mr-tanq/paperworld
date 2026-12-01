@@ -35,5 +35,19 @@ test('storage failure and paused plan handled explicitly',async()=>{
  const a=setup([],OWNER,false);assert.equal((await a.store.load(a.args)).state,'unavailable');
  const b=setup([{...row,paused:true}]);const x=await b.store.load(b.args);
  assert.equal(x.state,'paused');assert.match(formatDaveCalendar(x),/"next":null/);
- assert.match(formatDaveCalendar(x),/rotating delivery is not implemented/);
+ assert.match(formatDaveCalendar(x),/delivery status must come from verified reminder settings/);
+});
+
+test('live reminder settings and recent owner-reported log go only to Dave',async()=>{
+ const log={owner_id:OWNER,session_date:'2029-12-31',status:'partial',exercises:[],pain_before:2,pain_after:3,pain_next_day:null,notes:'synthetic only'};
+ const calls=[];
+ const store=createDaveCalendar({identity:{authenticate:async()=>({ownerId:OWNER})},baseUrl:'https://example.test',publicKey:'public_fixture',
+  fetcher:async(url)=>{calls.push(url);return {ok:true,json:async()=>url.includes('reminder_settings')?[{owner_id:OWNER,enabled:true,lead_minutes:30}]:url.includes('training_log')?[log]:[row]}}});
+ const args={actor:'wellbeing-director',ownerId:OWNER,token:TOKEN,instant:new Date('2030-01-01T22:00:00Z')};
+ const x=await store.load(args);
+ assert.deepEqual(x.reminder,{enabled:true,leadMinutes:30});assert.equal(x.history[0].status,'partial');
+ assert.equal(x.history[0].owner_id,undefined);assert.equal(x.history[0].pain_next_day,null);
+ const p=formatDaveCalendar(x);assert.match(p,/synthetic only/);assert.match(p,/Missing rows and null measurements are unknown/);
+ await assert.rejects(store.load({...args,actor:'matt'}),/scope_denied/);
+ assert.equal(calls.length,3);
 });
