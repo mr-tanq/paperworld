@@ -260,6 +260,13 @@ const s=document.createElement('script');s.src='https://evil-script.example/s.js
   assert.deepEqual(checks.map(x=>x.status+':'+x.reason),['inspector_error:browser_unavailable']);
   const down=judgeRun(await inspectOnce({chromium,devices,target:'concerts',viewport:'mobile',views:VIEWS,transport:async()=>{throw Error('network down')},timeouts:FAST}));
   assert.equal(down[0].status,'not_tested','an unreachable site is not a failure of the app');assert.equal(down[0].reason,'site_unreachable');
+  assert.equal(c(down,'inspect.concerts.mobile.network').status,'pass','network safety is judged even when the page never loaded');
+  // A 404 document: the load fails, the forbidden requests of its page are still reported.
+  const nf=recorder({});const nfObs=await inspectOnce({chromium,devices,target:'concerts',viewport:'mobile',views:VIEWS,
+   transport:async(route,url)=>url===BASE?{status:404,headers:{'content-type':'text/html'},body:Buffer.from('<body>x<script>fetch("https://api.github.com/user").catch(()=>{})</script>')}:nf.transport(route,url),timeouts:FAST});
+  const nfChecks=judgeRun(nfObs);
+  assert.equal(c(nfChecks,'inspect.concerts.mobile.load').reason,'document_http_error');
+  const nn=c(nfChecks,'inspect.concerts.mobile.network');assert.equal(nn.status,'blocked');assert.ok(nn.evidence.blockedAuth>=1);assert.equal(nn.evidence.undecidedRequests,0);
  }
  console.log('luna inspector browser test: ok');
 })().catch(e=>{console.error(e);process.exit(1)});

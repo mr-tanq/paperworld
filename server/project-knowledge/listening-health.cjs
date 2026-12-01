@@ -88,6 +88,8 @@ const oneOf=list=>v=>list.includes(v);
 const READ_PROBLEMS=Object.freeze(['not_read','missing','unreadable','symlink','not_a_file','too_large','invalid_json','checkout_unproven',
  'network_error','invalid_response','host_not_allowed','not_a_directory',...[400,401,403,404,408,409,410,422,429,500,502,503,504,0].map(c=>'http_'+c),'http_other']);
 const DRIFT_AREAS=Object.freeze(['android','dataFiles','hosts_client','hosts_scripts','modules','paperworld','repository','settings','views','workflows']);
+// Every reason code an L2 check may carry (the report contract accepts no other).
+const REASONS=Object.freeze(['artist_counts_incomplete','budget_paused','catalog_empty','consecutive_failed_runs','consecutive_failed_scheduled_runs','coverage_complete','coverage_degraded','credits_exhausted','data_consistent','data_older_than_two_intervals','data_quality_issues','drift_not_comparable','empty_profile','evaluation_error','fresh','history_complete','history_incomplete','inventory_missing','knowledge_current','knowledge_out_of_date','latest_run_failed_once','latest_run_not_successful','latest_run_succeeded','latest_scheduled_run_failed','malformed_data','most_days_missing','most_lookups_failed','no_measurable_schedule','no_recommendations','no_runs_to_judge','no_scheduled_runs','offers_available','partial_run','producer_not_in_inventory','producer_ran_data_not_updated','profile_present','providers_backing_off','run_complete','run_status_failed','runs_unreadable','schedule_not_running','schedule_not_verified','schedule_running','schedule_runs_less_often_than_declared','setlists_complete','some_lookups_failed','source_unreadable','ticketswap_available','warmup_complete']);
 const EVIDENCE=Object.freeze({
  readProblem:oneOf(READ_PROBLEMS),problem:oneOf(['unexpected_shape','wrong_type','timestamp_missing','timestamp_invalid','timestamp_in_future','metadata_missing']),
  updatedAt:isIso,ageHours:isHours,scheduleGapHours:isHours,staleAfterHours:isHours,sinceLatestRunHours:isHours,
@@ -141,7 +143,7 @@ function evaluateHealth({now,inventory,scheduleSource='checkouts',files={},runs=
  const NOW=typeof now==='string'&&ISO.test(now)?Date.parse(now):NaN;if(!Number.isFinite(NOW))throw Error('now_required');
  const checks=[];
  const add=(id,area,repo,status,reason,evidence={})=>{
-  if(!STATES.includes(status))throw Error('bad_state');if(!/^[a-z][a-z0-9_]{0,60}$/.test(reason))throw Error('bad_reason');
+  if(!STATES.includes(status))throw Error('bad_state');if(!REASONS.includes(reason))throw Error('bad_reason');
   // `state` = the shared Luna vocabulary (luna-report-contract.cjs); for L2 it equals the status.
   checks.push({id,area,repo,status,state:status,reason,evidence:safeEvidence(evidence)});
  };
@@ -357,4 +359,4 @@ function evaluateHealth({now,inventory,scheduleSource='checkouts',files={},runs=
  const summary=Object.fromEntries(STATES.map(s=>[s,checks.filter(c=>c.status===s).length]));
  return {schema:REPORT_SCHEMA,kind:'data_health',generatedAt:iso(NOW),scheduleSource:schedEv.scheduleFrom,summary,checks};
 }
-module.exports=Object.freeze({evaluateHealth,maxGapMinutes,parseCron,safeEvidence,PRODUCERS,FRESHNESS,EVIDENCE,STATES,REPORT_SCHEMA});
+module.exports=Object.freeze({REASONS,evaluateHealth,maxGapMinutes,parseCron,safeEvidence,PRODUCERS,FRESHNESS,EVIDENCE,STATES,REPORT_SCHEMA});

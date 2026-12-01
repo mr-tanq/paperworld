@@ -91,12 +91,12 @@ async function inspectOnce({chromium,devices,target,viewport,views,transport=liv
  const t=TARGETS[target],app=APPS[target];const start=url||t.origin+t.base;
  const obs={target,viewport,views:[],onboarding:null,network:{allowed:0,blocked:[],undecided:0,dependencyBlocked:0,loadDependencyBlocked:0},
   errors:{page:0,console:0,consoleFromBlocked:0},popupsClosed:0};
- let browser;
+ let browser,tracker=null;
  try{browser=await chromium.launch({args:launchArgs(sinkPort)})}catch(_){return {...obs,inspectorError:'browser_unavailable'}}
  try{
   const device=viewport==='mobile'?devices['Pixel 7']:{viewport:{width:1280,height:800},deviceScaleFactor:1,isMobile:false,hasTouch:false};
   const ctx=await browser.newContext({...device,serviceWorkers:'block',acceptDownloads:false,permissions:[],locale:'en-US',timezoneId:'Europe/Amsterdam'});
-  const tracker=trackRequests(ctx),blockedUrls=new Set();
+  tracker=trackRequests(ctx);const blockedUrls=new Set();
   let dep=0;
   const block=(reason,u,type)=>{obs.network.blocked.push({reason});if(DEPENDENCY_TYPES.includes(type))dep++;if(u)blockedUrls.add(u)};
   // 1. Every request: marked as seen FIRST (whatever path it takes below), then the policy;
@@ -150,7 +150,7 @@ async function inspectOnce({chromium,devices,target,viewport,views,transport=liv
    for(let i=0;i<counts.sw;i++)block('service_worker','','');
    for(let i=0;i<counts.ws;i++)block('websocket','','');
    for(let i=0;i<counts.rtc;i++)block('webrtc','','');
-   obs.network.undecided=tracker.undecided();
+   obs.network.undecided=tracker.undecided();obs.network.evaluated=true;
    obs.network.dependencyBlocked=dep;
    return obs;
   };
@@ -243,7 +243,11 @@ async function inspectOnce({chromium,devices,target,viewport,views,transport=liv
    obs.back={tested:true,returned:back};
   }
   return await finish();
- }catch(_){return {...obs,inspectorError:'inspector_exception'}}
+ }catch(_){
+  // The requests issued before the crash are still checked against the policy.
+  if(tracker){try{obs.network.undecided=tracker.undecided();obs.network.evaluated=true}catch(__){}}
+  return {...obs,inspectorError:'inspector_exception'};
+ }
  finally{try{await browser.close()}catch(_){}}
 }
 /* Run every target on both viewports; a failing run is repeated once in a fresh context
@@ -269,7 +273,10 @@ async function runInspection({chromium,devices,targets=['concerts','friends'],vi
   sources[target]={repository:TARGETS[target].repository,url:TARGETS[target].origin+TARGETS[target].base,
    latestMainSha:e.latestMainSha,checkoutProven:e.latestMainSha!==null,inventorySha:e.inventorySha,inventorySource:e.inventorySha===null?'none':e.inventorySource,
    deployedSha:e.deployedSha,deployedShaAfter:e.deployedShaAfter,deployedProven:proven,
-   deploymentStable:proven?e.deployedSha===e.deployedShaAfter:null,inspectedSha:proven&&e.deployedSha===e.deployedShaAfter?e.deployedSha:null};
+   deploymentStable:proven?e.deployedSha===e.deployedShaAfter:null,deploymentPending:e.deploymentPending,contentMatchesMain:e.contentMatchesMain,
+   // The inspected version is known only if the deployment was proven, did not change, had no
+   // newer deployment in progress, and the live content did not contradict it.
+   inspectedSha:proven&&e.deployedSha===e.deployedShaAfter&&e.deploymentPending===false&&e.contentMatchesMain!==false?e.deployedSha:null};
  }
  const report=buildReport({generatedAt:new Date(Date.parse(now)).toISOString(),sources,checks});
  validateReport(report);

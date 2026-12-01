@@ -11,7 +11,7 @@
  * validateReport() is STRICT and fail-closed, per kind:
  *  - evidence: only the kind's allowlisted keys, each with its own validator (the same
  *    allowlists the producers use), within size limits;
- *  - areas, ids and repos from fixed lists;
+ *  - reasons, areas, ids and repos from fixed lists per kind (the producers' own lists);
  *  - sources: an exact schema per kind (repository and URL fixed per app; SHAs as
  *    40-hex or null) with provenance rules (nothing is "proven" without its SHA; the
  *    inspected version exists only if the deployment was proven and did not change
@@ -40,7 +40,7 @@ function healthSources(s,_checks,bad){
 }
 // app_inspection sources: one per inspected app; provenance of what was inspected.
 const INSPECTION_SOURCE=Object.freeze(['repository','url','latestMainSha','checkoutProven','inventorySha','inventorySource',
- 'deployedSha','deployedShaAfter','deployedProven','deploymentStable','inspectedSha']);
+ 'deployedSha','deployedShaAfter','deployedProven','deploymentStable','deploymentPending','contentMatchesMain','inspectedSha']);
 function inspectionSources(s,checks,bad){
  if(!isObj(s))bad('sources');
  const keys=Object.keys(s);
@@ -51,7 +51,7 @@ function inspectionSources(s,checks,bad){
   if(x.repository!==REPOSITORY[k]||x.url!==URL_OF[k])bad('source_target');
   for(const f of ['latestMainSha','inventorySha','deployedSha','deployedShaAfter','inspectedSha'])if(!(x[f]===null||SHA(x[f])))bad('source_sha');
   for(const f of ['checkoutProven','deployedProven'])if(!isBool(x[f]))bad('source_flag');
-  if(!(x.deploymentStable===null||isBool(x.deploymentStable)))bad('source_flag');
+  for(const f of ['deploymentStable','deploymentPending','contentMatchesMain'])if(!(x[f]===null||isBool(x[f])))bad('source_flag');
   if(!['checkout','stored','none'].includes(x.inventorySource))bad('source_inventory');
   // Provenance: nothing is proven without its SHA, and nothing is inspected "at" a SHA
   // unless the deployment was proven before AND after and did not change.
@@ -60,14 +60,16 @@ function inspectionSources(s,checks,bad){
   if(x.inventorySource==='checkout'&&x.inventorySha!==x.latestMainSha)bad('source_provenance');
   if(x.deployedProven!==(SHA(x.deployedSha)&&SHA(x.deployedShaAfter)))bad('source_provenance');
   if(x.deploymentStable!==(x.deployedProven?x.deployedSha===x.deployedShaAfter:null))bad('source_provenance');
-  if(x.inspectedSha!==(x.deploymentStable===true?x.deployedSha:null))bad('source_provenance');
+  // ...and not while a newer deployment is in progress or the live content contradicts it.
+  if(x.inspectedSha!==(x.deploymentStable===true&&x.deploymentPending===false&&x.contentMatchesMain!==false?x.deployedSha:null))bad('source_provenance');
  }
  for(const c of checks){
   if(!Object.hasOwn(s,c.repo))bad('check_without_source');
   if(c.id==='deployment.'+c.repo){
    const x=s[c.repo];
    if(c.evidence.deployedSha!==x.deployedSha||c.evidence.deployedShaAfter!==x.deployedShaAfter||
-      c.evidence.latestMainSha!==x.latestMainSha||c.evidence.inventorySha!==x.inventorySha)bad('deployment_provenance');
+      c.evidence.latestMainSha!==x.latestMainSha||c.evidence.inventorySha!==x.inventorySha||
+      c.evidence.deploymentPending!==x.deploymentPending||c.evidence.contentMatchesMain!==x.contentMatchesMain)bad('deployment_provenance');
    if(c.status==='pass'&&!(x.inspectedSha!==null&&x.inspectedSha===x.latestMainSha&&x.inspectedSha===x.inventorySha))bad('deployment_provenance');
   }
  }
@@ -78,14 +80,14 @@ const KINDS=Object.freeze({
   areas:['actions','data','discovery','friends','knowledge','lastfm','setlists','tickets'],repos:['concerts','friends','*'],
   id:/^[a-z][a-z0-9_]{1,30}\.[a-z0-9_.]{2,80}$/,idRepo:null,
   top:{scheduleSource:v=>['checkouts','stored_inventory','none'].includes(v)},
-  evidence:()=>require('./listening-health.cjs').EVIDENCE,sources:healthSources}),
+  evidence:()=>require('./listening-health.cjs').EVIDENCE,reasons:()=>require('./listening-health.cjs').REASONS,sources:healthSources}),
  app_inspection:Object.freeze({schemas:['paperworld-listening-inspection-v1'],
   status:Object.freeze({pass:'ok',fail:'fail',not_tested:'unknown',blocked:'unknown',inspector_error:'unknown'}),
   areas:['load','onboarding','views','settings','navigation','errors','images','network','coverage','deployment'],repos:['concerts','friends'],
   id:/^(inspect\.(concerts|friends)\.(mobile|desktop)\.(load|onboarding|settings|back|errors|images|network|coverage|view\.[a-z]{2,20})|deployment\.(concerts|friends))$/,
   idRepo:id=>id.split('.')[1],
   top:{},
-  evidence:()=>require('./inspector-checks.cjs').EVIDENCE,sources:inspectionSources})
+  evidence:()=>require('./inspector-checks.cjs').EVIDENCE,reasons:()=>require('./inspector-checks.cjs').REASONS,sources:inspectionSources})
 });
 const stateOf=(kind,status)=>KINDS[kind]&&Object.hasOwn(KINDS[kind].status,status)?KINDS[kind].status[status]:null;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
@@ -102,7 +104,7 @@ function validateReport(r){
  if(!ISO.test(r.generatedAt||'')||!Number.isFinite(Date.parse(r.generatedAt)))bad('generatedAt');
  if(!Array.isArray(r.checks))bad('checks');
  if(r.checks.length>LIMITS.checks)bad('too_many_checks');
- const allowed=k.evidence(),ids=new Set();
+ const allowed=k.evidence(),reasons=k.reasons(),ids=new Set();
  for(const c of r.checks){
   if(!exactKeys(c,CHECK_KEYS))bad('check_keys');
   if(typeof c.id!=='string'||!k.id.test(c.id)||ids.has(c.id))bad('check_id');ids.add(c.id);
@@ -111,7 +113,7 @@ function validateReport(r){
   if(k.idRepo&&k.idRepo(c.id)!==c.repo)bad('repo');
   if(stateOf(r.kind,c.status)===null)bad('status');
   if(c.state!==stateOf(r.kind,c.status))bad('state');
-  if(typeof c.reason!=='string'||!/^[a-z][a-z0-9_]{0,60}$/.test(c.reason))bad('reason');
+  if(typeof c.reason!=='string'||!reasons.includes(c.reason))bad('reason');
   if(!isObj(c.evidence))bad('evidence');
   const ev=Object.entries(c.evidence);
   if(ev.length>LIMITS.evidenceKeys)bad('evidence_size');

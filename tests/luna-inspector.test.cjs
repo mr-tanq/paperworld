@@ -72,10 +72,24 @@ test('judging: pass, fail, not_tested, blocked and inspector_error stay distinct
  assert.equal(c.status,'blocked');assert.equal(c.evidence.blockedAuth,1);assert.equal(c.evidence.blockedRedirect,1);assert.equal(c.evidence.blockedRtc,1);
  c=by(judgeRun(obs({network:{allowed:3,undecided:1,blocked:[]}})),M+'network');
  assert.equal(c.status,'inspector_error');assert.equal(c.reason,'policy_bypass_detected','a bypass is the Inspector\'s fault, never hidden');
- assert.deepEqual(judgeRun(obs({load:{status:404,ms:5}})).map(x=>x.status+':'+x.reason),['fail:document_http_error']);
- assert.deepEqual(judgeRun(obs({load:{error:'timeout'}})).map(x=>x.status+':'+x.reason),['not_tested:navigation_timeout']);
- assert.deepEqual(judgeRun(obs({load:{error:'unreachable'}})).map(x=>x.status+':'+x.reason),['not_tested:site_unreachable']);
- assert.deepEqual(judgeRun(obs({inspectorError:'inspector_exception'})).map(x=>x.status),['inspector_error']);
+ assert.deepEqual(judgeRun(obs({load:{status:404,ms:5}})).map(x=>x.status+':'+x.reason),['fail:document_http_error','pass:policy_enforced']);
+ assert.deepEqual(judgeRun(obs({load:{error:'timeout'}})).map(x=>x.status+':'+x.reason),['not_tested:navigation_timeout','pass:policy_enforced']);
+ assert.deepEqual(judgeRun(obs({load:{error:'unreachable'}})).map(x=>x.status+':'+x.reason),['not_tested:site_unreachable','pass:policy_enforced']);
+ assert.deepEqual(judgeRun(obs({inspectorError:'inspector_exception'})).map(x=>x.status),['inspector_error'],'no network evidence collected: no network verdict');
+ assert.deepEqual(judgeRun(obs({inspectorError:'browser_unavailable'})).map(x=>x.reason),['browser_unavailable']);
+});
+test('network safety is always judged: a policy bypass is never hidden by a load failure or an Inspector crash',()=>{
+ const bypass={allowed:1,undecided:2,dependencyBlocked:0,loadDependencyBlocked:0,blocked:[],evaluated:true};
+ for(const o of [{load:{status:404,ms:5}},{load:{status:500,ms:5}},{load:{error:'timeout'}},{load:{error:'unreachable'}},{inspectorError:'inspector_exception'}]){
+  const c=by(judgeRun(obs({...o,network:bypass})),M+'network');
+  assert.ok(c,'network check present: '+JSON.stringify(o));assert.equal(c.status,'inspector_error');assert.equal(c.reason,'policy_bypass_detected');
+ }
+ const blockedOnFail=by(judgeRun(obs({load:{status:404,ms:5},network:{allowed:1,undecided:0,blocked:[{reason:'auth_endpoint'}]}})),M+'network');
+ assert.equal(blockedOnFail.status,'blocked','forbidden requests are reported even when the page failed');
+ // The bypass survives double confirmation when only the re-check (which failed to load) saw it.
+ const first=judgeRun(obs({views:[V('mirror',{panelEmpty:true})]}));
+ const second=judgeRun(obs({load:{error:'timeout'},network:bypass}));
+ const c=by(confirm(first,second),M+'network');assert.equal(c.status,'inspector_error');assert.equal(c.reason,'policy_bypass_detected');
 });
 test('navigation: a click alone is never success; the app\'s own active markers and the view\'s own content decide',()=>{
  let c=by(judgeRun(obs({views:[V('mirror',{opened:false})]})),M+'view.mirror');
@@ -189,7 +203,7 @@ test('one strict report contract for L2 and L3; each status maps to the shared s
  const rep=await l3();
  assert.equal(validateReport(rep),true);assert.equal(rep.kind,'app_inspection');
  assert.deepEqual(rep.sources.concerts,{repository:'mr-tanq/concerts',url:B,latestMainSha:SHA,checkoutProven:true,inventorySha:SHA,inventorySource:'checkout',
-  deployedSha:SHA,deployedShaAfter:SHA,deployedProven:true,deploymentStable:true,inspectedSha:SHA});
+  deployedSha:SHA,deployedShaAfter:SHA,deployedProven:true,deploymentStable:true,deploymentPending:false,contentMatchesMain:true,inspectedSha:SHA});
  assert.equal(by(rep.checks,'deployment.concerts').status,'pass');
  assert.equal(stateOf('app_inspection','not_tested'),'unknown');assert.equal(stateOf('app_inspection','blocked'),'unknown');
  assert.equal(stateOf('app_inspection','inspector_error'),'unknown');assert.equal(stateOf('app_inspection','pass'),'ok');
@@ -225,8 +239,38 @@ test('one strict report contract for L2 and L3; each status maps to the shared s
   ['pass without an inspected version',{...rep,sources:{concerts:{...src,deployedSha:null,deployedShaAfter:null,deployedProven:false,deploymentStable:null,inspectedSha:null}},
    checks:rep.checks.map(c=>c===dep?{...dep,evidence:{...dep.evidence,deployedSha:null,deployedShaAfter:null}}:c)}],
   ['L2 sources unchecked',{...h,sources:{}}],['L2 proven without sha',{...h,sources:{...h.sources,friends:{...h.sources.friends,proven:true}}}],
-  ['L2 unknown top-level field',{...h,extra:1}]];
+  ['L2 unknown top-level field',{...h,extra:1}],
+  ['inspected while a newer deployment was in progress',{...rep,sources:{concerts:{...src,deploymentPending:true}},checks:rep.checks.map(c=>c===dep?{...dep,evidence:{...dep.evidence,deploymentPending:true}}:c)}],
+  ['inspected although the live content differs',{...rep,sources:{concerts:{...src,contentMatchesMain:false}},checks:rep.checks.map(c=>c===dep?{...dep,evidence:{...dep.evidence,contentMatchesMain:false}}:c)}],
+  ['inspected with the pending state unknown',{...rep,sources:{concerts:{...src,deploymentPending:null}},checks:rep.checks.map(c=>c===dep?{...dep,evidence:{...dep.evidence,deploymentPending:null}}:c)}],
+  ['sources disagree with the deployment check (pending)',{...rep,sources:{concerts:{...src,deploymentPending:true,inspectedSha:null}}}],
+  ['L3 reason not in the L3 list',{...rep,checks:[{...ck,reason:'looks_fine_to_me'},...rep.checks.slice(1)]}],
+  ['L2 reason in an L3 report',{...rep,checks:[{...ck,reason:'fresh'},...rep.checks.slice(1)]}],
+  ['L3 reason in an L2 report',{...h,checks:[{...h.checks[0],reason:'view_rendered'},...h.checks.slice(1)]}],
+  ['L2 reason not in the L2 list',{...h,checks:[{...h.checks[0],reason:'all_good'},...h.checks.slice(1)]}]];
  for(const [why,r] of bad)assert.throws(()=>validateReport(r),/bad_report/,why);
+});
+test('the inspected version stays unknown while a deployment is pending or the live content differs (runner and contract agree)',async()=>{
+ const run=(before,after)=>runInspection({chromium:noBrowser,devices:{},targets:['concerts'],views:{concerts:[{id:'mirror'}]},deployment:{concerts:before},
+  recheckDeployment:async()=>after,provenance:P,now:'2026-12-01T12:00:00.000Z'});
+ for(const [why,before,after,reason] of [
+  ['pending before',{...proven,pending:true,contentMatchesMain:true,filesCompared:2},proven,'deployment_in_progress'],
+  ['pending after',{...proven,contentMatchesMain:true,filesCompared:2},{...proven,pending:true},'deployment_in_progress'],
+  ['content differs',{...proven,contentMatchesMain:false,filesCompared:2},proven,'content_differs_from_main']]){
+  const rep=await run(before,after);
+  assert.equal(validateReport(rep),true,why);
+  assert.equal(rep.sources.concerts.deploymentStable,true,why);assert.equal(rep.sources.concerts.inspectedSha,null,why);
+  assert.equal(by(rep.checks,'deployment.concerts').reason,reason,why);
+ }
+ const ok=await run({...proven,contentMatchesMain:null,filesCompared:0},proven);
+ assert.equal(ok.sources.concerts.inspectedSha,SHA,'content not compared is reported, but does not contradict the proven deployment');
+});
+test('reason codes are fixed lists per kind, enforced by the producers too',()=>{
+ const {REASONS:L3}=require('../server/project-knowledge/inspector-checks.cjs');const {REASONS:L2}=require('../server/project-knowledge/listening-health.cjs');
+ assert.ok(L3.includes('policy_bypass_detected')&&L2.includes('fresh'));
+ assert.ok(L3.every(r=>/^[a-z][a-z0-9_]{0,60}$/.test(r))&&L2.every(r=>/^[a-z][a-z0-9_]{0,60}$/.test(r)));
+ assert.equal(new Set(L3).size,L3.length);assert.equal(new Set(L2).size,L2.length);
+ assert.throws(()=>safeEvidence({firstReason:'made_up_reason'}),/unsafe_evidence_value/);
 });
 test('views come from the L1 inventory; the start view is visited first',()=>{
  const inv=JSON.parse(fs.readFileSync(path.join(__dirname,'..','server','project-knowledge','listening-mirror.inventory.json'),'utf8'));

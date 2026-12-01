@@ -17,7 +17,17 @@ const VIEWPORTS=Object.freeze(['mobile','desktop']);
 const isCount=v=>Number.isSafeInteger(v)&&v>=0,isBool=v=>typeof v==='boolean';
 const nullable=f=>v=>v===null||f(v),oneOf=l=>v=>l.includes(v);
 const SHA=v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
-const CODE=v=>typeof v==='string'&&/^[a-z][a-z0-9_]{0,60}$/.test(v);
+// Every reason code an L3 check may carry (the report contract accepts no other).
+const REASONS=Object.freeze(['document_loaded','document_http_error','navigation_timeout','site_unreachable','browser_unavailable','inspector_exception',
+ 'onboarding_rendered','onboarding_empty','dependency_blocked','behind_onboarding',
+ 'view_not_reachable','view_not_opened','view_not_shown','view_content_missing','loading_stuck','view_empty','horizontal_overflow','broken_images','view_rendered',
+ 'no_settings_button','settings_not_opened','settings_not_closed','settings_opened_and_closed',
+ 'back_not_tested','back_did_not_return','back_returned','page_errors','console_errors','no_app_errors',
+ 'images_not_allowed','no_view_checked','images_loaded','policy_bypass_detected','forbidden_requests_blocked','policy_enforced',
+ 'full_coverage','partial_coverage','failure_not_confirmed','failure_reason_changed','evidence_not_comparable','passed_on_recheck',
+ 'deployed_version_unknown','deployment_changed_during_inspection','deployment_in_progress','latest_main_unknown','deployed_differs_from_main',
+ 'inventory_version_unknown','deployed_differs_from_inventory','content_differs_from_main','deployed_is_latest_main']);
+const CODE=v=>REASONS.includes(v);
 const BLOCK_KEYS=Object.freeze(['blockedAuth','blockedMethod','blockedWebsocket','blockedServiceWorker','blockedRtc','blockedHost','blockedPath','blockedType','blockedRedirect','blockedOther']);
 const WHY=Object.freeze(['site_unreachable','navigation_timeout','needs_login','needs_device','writes_data','view_not_reachable','no_settings_button',
  'views_not_distinguishable','failure_not_confirmed','failure_reason_changed','evidence_not_comparable','browser_unavailable','inspector_exception',
@@ -49,7 +59,7 @@ function safeEvidence(e){
  return out;
 }
 const check=(id,area,repo,status,reason,evidence)=>{
- if(!STATUSES.includes(status))throw Error('bad_status');if(!/^[a-z][a-z0-9_]{0,60}$/.test(reason))throw Error('bad_reason');
+ if(!STATUSES.includes(status))throw Error('bad_status');if(!REASONS.includes(reason))throw Error('bad_reason');
  return {id,area,repo,status,state:stateOf('app_inspection',status),reason,evidence:safeEvidence(evidence)};
 };
 const BLOCK_MAP=Object.freeze({auth_endpoint:'blockedAuth',method_not_allowed:'blockedMethod',websocket:'blockedWebsocket',service_worker:'blockedServiceWorker',webrtc:'blockedRtc',
@@ -74,12 +84,25 @@ function blockCounts(blocked){
 function judgeRun(o){
  const t=o.target,vp=o.viewport,p=`inspect.${t}.${vp}`,base={viewport:vp},out=[];
  const add=(id,area,status,reason,ev={})=>out.push(check(id,area,t,status,reason,{...base,...ev}));
+ const N=o.network||{};
+ // Network safety is judged in EVERY run that opened a browser, whatever happened to the
+ // page: a policy bypass is never hidden behind a load failure or an Inspector problem.
+ const network=()=>{
+  const bc=blockCounts(N.blocked);
+  const forbidden=bc.blockedAuth+bc.blockedMethod+bc.blockedWebsocket+bc.blockedServiceWorker+bc.blockedRtc;
+  const nev={allowedRequests:N.allowed|0,undecidedRequests:N.undecided|0,...bc,popupsClosed:o.popupsClosed|0};
+  if(nev.undecidedRequests>0)add(p+'.network','network','inspector_error','policy_bypass_detected',{...nev,why:'policy_bypass_detected'});
+  else add(p+'.network','network',forbidden>0?'blocked':'pass',forbidden>0?'forbidden_requests_blocked':'policy_enforced',nev);
+ };
  if(o.inspectorError){add(p+'.load','load','inspector_error',o.inspectorError==='browser_unavailable'?'browser_unavailable':'inspector_exception',
-  {why:o.inspectorError==='browser_unavailable'?'browser_unavailable':'inspector_exception'});return out}
- const L=o.load||{},N=o.network||{};
- if(L.error)return add(p+'.load','load','not_tested',L.error==='timeout'?'navigation_timeout':'site_unreachable',{why:L.error==='timeout'?'navigation_timeout':'site_unreachable'}),out;
+  {why:o.inspectorError==='browser_unavailable'?'browser_unavailable':'inspector_exception'});
+  // An Inspector crash after the browser ran: the requests seen until then are still judged.
+  if(N.evaluated===true)network();
+  return out}
+ const L=o.load||{};
+ if(L.error){add(p+'.load','load','not_tested',L.error==='timeout'?'navigation_timeout':'site_unreachable',{why:L.error==='timeout'?'navigation_timeout':'site_unreachable'});network();return out}
  const loadDep=N.loadDependencyBlocked|0,allDep=N.dependencyBlocked|0;
- if(!(L.status>=200&&L.status<300)){add(p+'.load','load','fail','document_http_error',{documentStatus:isCount(L.status)?L.status:0,loadMs:L.ms||0});return out}
+ if(!(L.status>=200&&L.status<300)){add(p+'.load','load','fail','document_http_error',{documentStatus:isCount(L.status)?L.status:0,loadMs:L.ms||0});network();return out}
  add(p+'.load','load','pass','document_loaded',{documentStatus:L.status,loadMs:L.ms||0,loadDependencyBlocked:loadDep});
  // Onboarding (Friends Edition without a saved profile): rendered is checked; finishing it would
  // save a profile, so what lies behind it is not tested.
@@ -134,12 +157,8 @@ function judgeRun(o){
  else if(img.imagesBlocked>0)add(p+'.images','images','blocked','images_not_allowed',img);// some images never checked: not a full pass
  else if(behind||views.length===0)add(p+'.images','images','not_tested','no_view_checked',{...img,why:behind?'onboarding_required':'view_not_reachable'});
  else add(p+'.images','images','pass','images_loaded',img);
- const bc=blockCounts(N.blocked);
- const forbidden=bc.blockedAuth+bc.blockedMethod+bc.blockedWebsocket+bc.blockedServiceWorker+bc.blockedRtc;
- const nev={allowedRequests:N.allowed|0,undecidedRequests:N.undecided|0,...bc,popupsClosed:o.popupsClosed|0};
  // A request that bypassed the policy is a hole in the INSPECTOR: never hidden, never blamed on the app.
- if(nev.undecidedRequests>0)add(p+'.network','network','inspector_error','policy_bypass_detected',{...nev,why:'policy_bypass_detected'});
- else add(p+'.network','network',forbidden>0?'blocked':'pass',forbidden>0?'forbidden_requests_blocked':'policy_enforced',nev);
+ network();
  // Coverage: what was actually tested in this run, so partial coverage never reads as success.
  const total=(o.views||[]).length,backTested=!behind&&!!B.tested;
  const cev={viewsTotal:total,viewsTested:tested,viewsPassed:passed,settingsTested,backTested};
@@ -219,4 +238,4 @@ function buildReport({generatedAt,sources,checks}){
  return {schema:REPORT_SCHEMA,kind:'app_inspection',generatedAt,sources,
   summary:Object.fromEntries(STATUSES.map(s=>[s,sorted.filter(c=>c.status===s).length])),checks:sorted};
 }
-module.exports=Object.freeze({judgeRun,confirm,judgeDeployment,buildReport,safeEvidence,blockCounts,EVIDENCE,STATUSES,VIEWPORTS,REPORT_SCHEMA});
+module.exports=Object.freeze({REASONS,judgeRun,confirm,judgeDeployment,buildReport,safeEvidence,blockCounts,EVIDENCE,STATUSES,VIEWPORTS,REPORT_SCHEMA});
