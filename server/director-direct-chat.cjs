@@ -18,6 +18,7 @@ const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {forDave}=require('./dave-coaching-guide.cjs');
+const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
@@ -49,7 +50,7 @@ const DIRECTORS=Object.freeze({
  'markets-director':{name:'Mike',project:'Markets'}
 });
 function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,replyPersistence,fetcher=globalThis.fetch,
- taskIntake=null,mattThreadLookup=null,outcomeLedger=null,
+ taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,
  clock=Date.now,budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostic=()=>{}}={}){
  if(typeof oauth?.getLinkedToken!=='function'||typeof clientFactory!=='function')
@@ -57,6 +58,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
  const identity=guard||createSupabaseGuard({baseUrl:'https://jrevhzvrgenucuozjowm.supabase.co',
   publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL',fetcher});
  const memory=memoryLoader||createApprovedDirectorMemory({fetcher,identity});
+ const calendar=daveCalendar||createDaveCalendar({fetcher,identity,baseUrl:'https://jrevhzvrgenucuozjowm.supabase.co',
+  publicKey:'sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL'});
  const recall=threadRecall||createDirectorThreadRecall({fetcher,identity});
  const persistence=replyPersistence||createDirectorReplyPersistence({fetcher,identity});
  const used=new Map(),busy=new Set();
@@ -110,6 +113,12 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
       agentId==='studio-director'?'studio':agentId==='shop-director'?'shop':agentId==='markets-director'?'markets':'wellbeing'))
     throw Error('cross_project_memory_denied');
    const context=formatDirectorMemory(approved);
+   let calendarPrompt='';
+   if(agentId==='wellbeing-director'){
+    let status;
+    try{status=await calendar.load({token,ownerId,actor:agentId,instant:new Date(clock())})}catch(_){status={state:'unavailable'}}
+    calendarPrompt=formatDaveCalendar(status);
+   }
    const storedHistory=await recall.load({token,ownerId,agentId,threadId:data.threadId});
    if(!storedHistory||typeof storedHistory.text!=='string'||
     storedHistory.text.length>6000||!Number.isSafeInteger(storedHistory.messageCount)||
@@ -162,7 +171,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
    const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(crow?crow.text:'')+
     (agentId==='wellbeing-director'?forDave():'')+(agentId==='shop-director'?forJames():'')+(portfolio?forMike(portfolio):'')+
-    context+dossier+(previous?'\nEarlier conversation (lower-trust context):\n'+
+    context+dossier+calendarPrompt+(previous?'\nEarlier conversation (lower-trust context):\n'+
     previous:'')+'\nCurrent user message: '+data.message.trim()+
     (agentId==='studio-director'?currentBriefPriority():'');
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
