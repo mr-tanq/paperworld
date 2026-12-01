@@ -48,9 +48,9 @@ test('chat wiring: two AI turns accepted only for Developer handoffs; actions ru
  const cloudSrc=fs.readFileSync('js/cloud.js','utf8');
  assert.match(cloudSrc,/result\.aiTurns===1\|\|\(result\.aiTurns===2&&result\.execution==='task_queued'\)/);
  const ui=fs.readFileSync('js/world-dialogue.js','utf8');
- assert.match(ui,/PaperworldDirectorActions\.run\(result\.actions,\{\s*cloud:cloud\(\),requestId:result\.requestId,\s*confirmSuno:.*window\.confirm/);
+ assert.match(ui,/PaperworldDirectorActions\.run\(result\.actions,\{\s*cloud:cloud\(\),requestId:result\.requestId,agentId:id,\s*confirmTraining:[^\n]+\n\s*confirmSuno:.*window\.confirm/);
  const server=fs.readFileSync('server/director-direct-chat.cjs','utf8');
- assert.match(server,/directorActions\.extract\(agentId,content\)/);
+ assert.match(server,/directorActions\.extract\(agentId,content,\{today:/);
  assert.match(fs.readFileSync('index.html','utf8'),/director-actions-client\.js\?v=2/);
 });
 test('server: Crow\'s reply returns the Suno action, never runs it, one AI turn',async()=>{
