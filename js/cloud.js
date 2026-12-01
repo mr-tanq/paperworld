@@ -49,6 +49,24 @@
    try{return await request(path,{...opts,auth:true})}
    catch(e){if(/HTTP 401/.test(e.message)){await refresh();return request(path,{...opts,auth:true})}throw e}
   }
+  const daveLogFields='session_date,status,exercises,pain_before,pain_after,pain_next_day,swelling_next_day,notes,updated_at';
+  const daveLogPath='/rest/v1/paperworld_dave_training_log_v1';
+  async function listDaveTraining(){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const rows=await withAuth(daveLogPath+'?select='+daveLogFields+'&owner_id=eq.'+encodeURIComponent(owner)+'&order=session_date.desc&limit=90');
+   if(ownerId()!==owner||!Array.isArray(rows))throw Error('Training log unavailable');
+   return rows;
+  }
+  async function saveDaveTraining(entry,{existing=false,expectedUpdatedAt=null}={}){
+   const owner=ownerId();if(!owner||!/^\d{4}-\d{2}-\d{2}$/.test(entry?.session_date||''))throw Error('Invalid session');
+   const date=entry.session_date;
+   const data=Object.fromEntries(['status','exercises','pain_before','pain_after','pain_next_day','swelling_next_day','notes'].map(k=>[k,entry[k]]));
+   if(existing&&typeof expectedUpdatedAt!=='string')throw Error('Reload session first');
+   const filter='&owner_id=eq.'+encodeURIComponent(owner)+'&session_date=eq.'+encodeURIComponent(date)+'&updated_at=eq.'+encodeURIComponent(expectedUpdatedAt||'');
+   const rows=await withAuth(daveLogPath+'?select='+daveLogFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{session_date:date,...data},extra:{Prefer:'return=representation'}});
+   if(ownerId()!==owner||!Array.isArray(rows)||rows.length!==1||rows[0].session_date!==date)throw Error('Save not verified; reload first');
+   return rows[0];
+  }
   const fields='id,owner_id,room,title,notes,status,created_at,local_task_id';
   async function list(room){
    if(room&&!ROOMS.has(room))throw Error('Invalid room');
@@ -1194,7 +1212,7 @@
     throw error;
    }
   }
-  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,
+  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,saveDaveTraining,
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
