@@ -2058,13 +2058,16 @@
    if(Array.isArray(result.actions)&&result.actions.length&&window.PaperworldDirectorActions){
     if(openId===id)paint();
     const done=await window.PaperworldDirectorActions.run(result.actions,{
-     cloud:cloud(),requestId:result.requestId,
+     cloud:cloud(),requestId:result.requestId,agentId:id,
+     confirmTraining:async preview=>openId===id&&id==='wellbeing-director'&&cloud()?.ownerId?.()===ownerId&&await window.PaperworldDaveDraft?.review(document,preview)===true&&openId===id&&cloud()?.ownerId?.()===ownerId,
      confirmSuno:({title,voice})=>openId===id&&window.confirm('Να στείλω το νέο τραγούδι «'+
       title+'» στο Suno με φωνή «'+voice+'»; Μπορεί να χρησιμοποιηθούν Suno credits.')
     });
     if(done.length)directorReplies.set(id,[...(directorReplies.get(id)||[]),{id:null,
      content:done.join('\n'),time:new Date().toISOString()}].slice(-12));
-   }else if(result.actionError==='song_package_incomplete')
+   }else if(result.actionError==='training_draft_invalid')
+    directorReplies.set(id,[...(directorReplies.get(id)||[]),{id:null,content:'Δεν δημιουργήθηκε έγκυρο προσχέδιο. Πες μου τα στοιχεία που λείπουν ή διόρθωσέ τα στο Training Log.',time:new Date().toISOString()}].slice(-12));
+   else if(result.actionError==='song_package_incomplete')
     directorReplies.set(id,[...(directorReplies.get(id)||[]),{id:null,
      content:'🎵 Το τραγούδι δεν ήταν πλήρες (τίτλος, ύφος, στίχοι με [End]), οπότε δεν στάλθηκε στο Suno. Ζήτα από τον Crow να το ολοκληρώσει.',
      time:new Date().toISOString()}].slice(-12));

@@ -42,11 +42,37 @@ const ROOT=path.resolve(__dirname,'..','..');
   assert.equal(await center.evaluate(x=>x.scrollWidth<=x.clientWidth+2),true,'no horizontal overflow');
   await page.evaluate(()=>window.PaperworldWorkspace.close());
   assert.equal(await page.locator('.pw-dave-center').count(),0,'private panel removed on close');
+  // Test actual modal + client action in the real mobile page, no network/AI.
+  await page.waitForFunction(()=>window.PaperworldDaveDraft&&window.PaperworldDirectorActions);
+  await page.evaluate(()=>{
+   const entry={mode:'new',session_date:window.PaperworldDaveLog.today(),status:'completed',exercises:[{name:'fixture movement',side:'left',sets:3,reps:10,seconds:null,kg:0,rpe:null}],pain_before:null,pain_after:2,pain_next_day:null,swelling_next_day:null,notes:'synthetic only'};
+   window.__draftWrites=[];
+   window.__startDaveDraft=()=>{
+    window.__draftResult=window.PaperworldDirectorActions.run([{type:'training_draft',entry}],{agentId:'wellbeing-director',
+     cloud:{ownerId:()=>'fixture',getDaveTraining:async()=>null,saveDaveTraining:async row=>{window.__draftWrites.push(row);return row}},
+     confirmTraining:text=>window.PaperworldDaveDraft.review(document,text)});
+   };
+   window.__startDaveDraft();
+  });
+  const review=page.locator('.pw-dave-draft-dialog');
+  await review.waitFor();
+  assert.match(await review.locator('pre').textContent(),/κιλά: 0/);
+  assert.equal(await page.evaluate(()=>window.__draftWrites.length),0);
+  await review.getByRole('button',{name:'Ακύρωση / διόρθωση'}).click();
+  await page.evaluate(()=>window.__draftResult);
+  assert.equal(await page.evaluate(()=>window.__draftWrites.length),0);
+  await page.evaluate(()=>window.__startDaveDraft());
+  await review.waitFor();
+  await review.getByRole('button',{name:'Επιβεβαίωση αποθήκευσης'}).click();
+  await page.evaluate(()=>window.__draftResult);
+  assert.equal(await page.evaluate(()=>window.__draftWrites.length),1);
+  assert.equal(await page.evaluate(()=>window.__draftWrites[0].exercises[0].kg),0);
+  assert.equal(await review.count(),0);
   // file:// makes the existing village sprite canvas cross-origin in Chromium.
   // The other offline browser suites already report these startup exceptions.
   // Ignore ONLY that exact canvas exception, and never if Dave code is in its stack.
   const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data." &&
-   !/dave-dashboard\.js|dave-training-(?:log|calendar)\.js/.test(e.stack);
+   !/dave-dashboard\.js|dave-training-(?:log|calendar|draft)\.js/.test(e.stack);
   const unexpected=errors.filter(e=>!knownCanvasError(e));
   assert.deepEqual(unexpected,[],'no unexpected page errors');
   console.log('Dave mobile dashboard OK ('+errors.filter(knownCanvasError).length+' known offline village canvas errors)');
