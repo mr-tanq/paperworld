@@ -515,3 +515,13 @@ html.pw-reduce-motion :is(.pw-messenger,.pw-workspace),html.pw-reduce-motion :is
  background:var(--pw-bg);color:var(--pw-text);font:400 14px/1.4 var(--pw-font)}
 .pw-fb-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px}
 .pw-fb-count{margin-right:auto;font-size:11.5px;color:var(--pw-text-3)}
+
+/* Private Dave draft review: full scrollable values before explicit approval. */
+.pw-dave-draft-dialog{width:min(480px,calc(100vw - 28px));max-height:85dvh;margin:auto;padding:18px;border:1px solid #53675c;border-radius:16px;background:#1a2225;color:#edf1ee;font:14px/1.5 system-ui,sans-serif;overflow:auto}
+.pw-dave-draft-dialog::backdrop{background:#0009}
+.pw-dave-draft-dialog h2{margin:0 0 8px;font-size:19px;color:#93c9a4}
+.pw-dave-draft-dialog p{margin:0 0 12px;color:#c5d0ca}
+.pw-dave-draft-dialog pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:44dvh;overflow:auto;background:#111719;padding:12px;border-radius:9px;font:inherit;line-height:1.6}
+.pw-dave-draft-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:12px}
+.pw-dave-draft-actions button{min-height:44px;padding:8px 12px;border-radius:9px;border:1px solid #617469;background:#303e38;color:#edf1ee;font:600 13px system-ui;cursor:pointer}
+.pw-dave-draft-actions button:last-child{background:#93c9a4;color:#14251b;border-color:#93c9a4}

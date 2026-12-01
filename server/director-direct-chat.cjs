@@ -209,7 +209,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    }
    // Crow/Dave tools: strict action lines become structured actions that the
    // owner's own app session executes (never run here, never shown as text).
-   const tool=directorActions.extract(agentId,content);
+   const tool=directorActions.extract(agentId,content,{today:require('../js/dave-training-log.js').today(new Date(clock()))});
    content=tool.content||content;const actions=tool.actions;
    // Persistence never authorizes actions, merges, tools or additional model turns.
    // Failure must never be reported as a successfully saved historical reply.

@@ -11,6 +11,7 @@
  *    the owner's phone (the reminder text never shows private details).
  */
 const {parseSong}=require('../js/crow-studio-draft.js');
+const draft=require('../js/dave-training-draft.js');
 const SONG_MARKER='CREATE_SUNO_SONG';
 const DAYS={SUN:0,MON:1,TUE:2,WED:3,THU:4,FRI:5,SAT:6};
 const MAX_TASKS=5,MAX_REMINDERS=3;
@@ -24,11 +25,11 @@ function prompt(agentId){
   'plan, add exercises/habits to their list, or remind them, add at the very end of your reply one line per item: '+
   '"SAVE_TASK: <short title> || <short details>" (at most '+MAX_TASKS+') and/or '+
   '"REMIND_WEEKLY: <MON|TUE|WED|THU|FRI|SAT|SUN> <HH:MM> || <short neutral reminder>" (at most '+MAX_REMINDERS+
-  ', Europe/Amsterdam time). Only when the owner asked for it. Keep reminder text neutral: no health details. ';
+  ', Europe/Amsterdam time). Only when the owner asked for it. Keep reminder text neutral: no health details. '+draft.PROMPT;
  return '';
 }
 const clean=(s,n)=>String(s||'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
-function extract(agentId,content){
+function extract(agentId,content,{today}={}){
  const text=typeof content==='string'?content:'';
  if(agentId==='studio-director'){
   if(!text.includes(SONG_MARKER))return {content:text,actions:[]};
@@ -38,6 +39,17 @@ function extract(agentId,content){
    ...(song?{}:{actionError:'song_package_incomplete'})};
  }
  if(agentId==='wellbeing-director'){
+  const lines=text.split('\n'),marked=lines.filter(line=>/^\s*(?:[-*•]\s*)?DRAFT_TRAINING_LOG\b/i.test(line));
+  if(marked.length){
+   // A draft reply cannot execute any of the legacy automatic actions.
+   const cleanReply=lines.filter(line=>!/^\s*(?:[-*•]\s*)?(?:DRAFT_TRAINING_LOG|SAVE_TASK|REMIND_WEEKLY)\b/i.test(line)).join('\n').trim();
+   const reply=cleanReply||'Έλεγξε την προτεινόμενη καταχώριση.';
+   try{
+    if(marked.length!==1)throw Error('multiple_drafts');
+    const entry=draft.parse(marked[0].trim(),today);
+    return {content:reply,actions:[{type:'training_draft',entry}]};
+   }catch(_){return {content:cleanReply||'Χρειάζομαι έγκυρα στοιχεία προπόνησης.',actions:[],actionError:'training_draft_invalid'}}
+  }
   const kept=[],actions=[];let tasks=0,reminders=0;
   for(const line of text.split('\n')){
    const t=line.trim().replace(/^[-*•]\s*/,'').replace(/^\*\*|\*\*$/g,'');
