@@ -392,3 +392,37 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-pp-status-regression{color:#f19a8f}
 .pw-workspace .pw-pp-status-blocked{color:#e6c58a}
 .pw-workspace .pw-pp-status-improved{color:#9be39b}
+
+/* Dave's owner-only training center — compact on phones, no external chart code. */
+.pw-workspace .pw-dave-center,.pw-workspace .pw-dave-dashboard,.pw-workspace .pw-dave-content{display:grid;gap:12px;min-width:0}
+.pw-workspace .pw-dave-header{display:grid;gap:3px;padding:4px 2px}
+.pw-workspace .pw-dave-card{display:grid;gap:10px;background:var(--pw-s1);border:1px solid var(--pw-line);border-radius:16px;padding:14px;min-width:0}
+.pw-workspace .pw-dave-heading{margin:0;font-size:16px;font-weight:650;color:var(--pw-text)}
+.pw-workspace .pw-dave-today{display:grid;gap:4px;padding:12px;border-radius:12px;background:var(--pw-accent-soft);overflow-wrap:anywhere}
+.pw-workspace .pw-dave-today strong{font-size:24px;color:var(--pw-accent)}
+.pw-workspace .pw-dave-cycle{display:grid;grid-template-columns:repeat(auto-fit,minmax(65px,1fr));gap:5px}
+.pw-workspace .pw-dave-day{display:grid;gap:3px;text-align:center;padding:8px 3px;border:1px solid var(--pw-line);border-radius:8px;background:var(--pw-s2);font-size:12px}
+.pw-workspace .pw-dave-day[data-training="true"]{background:var(--pw-accent-soft)}
+.pw-workspace .pw-dave-day[data-today="true"]{border:2px solid var(--pw-accent)}
+.pw-workspace .pw-dave-day small{font-size:11px;color:var(--pw-text-3)}
+.pw-workspace .pw-dave-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.pw-workspace .pw-dave-stat{display:grid;gap:4px;padding:8px;border-radius:10px;background:var(--pw-s2);text-align:center;overflow-wrap:anywhere}
+.pw-workspace .pw-dave-stat strong{font-size:24px;color:var(--pw-accent);font-variant-numeric:tabular-nums}
+.pw-workspace .pw-dave-stat span{font-size:12px;color:var(--pw-text-2)}
+.pw-workspace .pw-dave-point{display:grid;gap:6px;padding:10px 0;border-top:1px solid var(--pw-line)}
+.pw-workspace .pw-dave-meter{display:grid;grid-template-columns:minmax(62px,auto) minmax(30px,1fr) minmax(36px,auto);align-items:center;gap:8px;font-size:12px}
+.pw-workspace .pw-dave-meter b{text-align:right;font-variant-numeric:tabular-nums}
+.pw-workspace .pw-dave-track{height:8px;border-radius:8px;background:var(--pw-s3);overflow:hidden}
+.pw-workspace .pw-dave-fill{display:block;height:100%;background:#93c9a4;border-radius:8px}
+.pw-workspace .pw-dave-meter.after .pw-dave-fill{background:#d9aa6c}
+.pw-workspace .pw-dave-meter.next .pw-dave-fill{background:#97bce8}
+.pw-workspace .pw-dave-meter.goal .pw-dave-fill{background:#b8a3d8}
+.pw-workspace .pw-dave-history{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-top:1px solid var(--pw-line);font-size:12px;overflow-wrap:anywhere}
+.pw-workspace .pw-dave-details summary{cursor:pointer;overflow-wrap:anywhere}
+.pw-workspace .pw-dave-details[open]>summary{margin-bottom:10px}
+.pw-workspace .pw-dave-memory{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;color:var(--pw-text-2)}
+.pw-workspace .pw-dave-form,.pw-workspace .pw-dave-log form{display:grid;gap:9px;min-width:0}
+.pw-workspace .pw-dave-form label,.pw-workspace .pw-dave-log label{display:grid;gap:4px;color:var(--pw-text-2);font-size:13px;min-width:0}
+.pw-workspace .pw-dave-center input,.pw-workspace .pw-dave-center select,.pw-workspace .pw-dave-center textarea{width:100%;min-width:0;max-width:100%;padding:9px;border-radius:8px;border:1px solid var(--pw-line-2);background:var(--pw-s2);color:var(--pw-text);font:inherit}
+.pw-workspace .pw-dave-center fieldset{display:grid;gap:8px;border:1px solid var(--pw-line);border-radius:10px;padding:10px;min-width:0}
+.pw-workspace .pw-dave-center p,.pw-workspace .pw-dave-center h4{margin:0}

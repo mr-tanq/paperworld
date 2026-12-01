@@ -210,6 +210,7 @@ function open(id='work',opts={}){
 }
 function close({restoreFocus=true}={}){
  if(shell.hidden)return;
+ clearDavePanel();
  shell.hidden=true;document.documentElement.classList.remove('pw-workspace-open');
  window.PaperworldWorld?.frameForWorkspace?.({open:false});
  if(restoreFocus&&opener?.isConnected&&opener!==document.body)opener.focus?.();
@@ -490,6 +491,23 @@ function renderWork(){
  ask.addEventListener('submit',e=>{e.preventDefault();talk('matt',{draft:field.value})});
  body.append(section('Ζήτα κάτι από την ομάδα',null,[ask]));
 }
+// Keep the owner form across unrelated workspace repaints, not navigation or account changes.
+let davePanel=null,davePanelOwner=null;
+function clearDavePanel(){davePanel?.remove();davePanel=null;davePanelOwner=null}
+function renderDaveCenter(){
+ const ui=cloud(),owner=ui?.ownerId?.();
+ if(!owner){clearDavePanel();return}
+ if(davePanel&&davePanelOwner===owner){body.append(davePanel);return}
+ clearDavePanel();davePanelOwner=owner;
+ const panel=el('div','pw-dave-center');davePanel=panel;body.append(panel);
+ const host=el('div','pw-dave-dashboard');panel.append(host);
+ const dash=window.PaperworldDaveDashboard?.mount?.(host,ui);
+ const details=el('details','pw-dave-card pw-dave-details');details.open=true;
+ details.append(el('summary','pw-dave-heading','Training Log · καταχώριση προπόνησης'));
+ const log=el('div','pw-dave-log');details.append(log);panel.append(details);
+ if(window.PaperworldDaveLog?.mount)window.PaperworldDaveLog.mount(log,ui,{onRows:rows=>dash?.updateLogs(rows)});
+ else log.append(empty('Το ημερολόγιο δεν φορτώθηκε. Ανανέωσε την εφαρμογή.'));
+}
 function renderProject(p){
  if(!p){state.project=null;renderWork();return}
  const list=items().filter(i=>i.project===p.id);
@@ -504,6 +522,7 @@ function renderProject(p){
   ...(p.owner==='matt'?[]:[button('Skills','pw-btn-secondary',()=>openPassport(p.owner))]),
   button('⌖','pw-icon-btn',()=>locate(p.owner),'Δες στο χωριό'));
  meta.append(actions);hero.append(meta);body.append(hero);
+ if(p.id==='wellbeing')renderDaveCenter();
  const decisions=decisionsFor(p.id);
  const attention=list.filter(i=>i.bucket==='attention');
  if(decisions||attention.length)body.append(section('Χρειάζονται εσένα',null,
@@ -518,12 +537,6 @@ function renderProject(p){
   reviewed.map(i=>itemCard(i,{showProject:false}))));
  const done=list.filter(i=>i.bucket==='done'&&!i.note);
  if(done.length)body.append(section('Ολοκληρώθηκαν',null,done.map(i=>itemCard(i,{showProject:false}))));
- if(p.id==='wellbeing'){
-  const host=el('div','pw-dave-log');
-  body.append(section('Training Log','Ιδιωτική καταγραφή πραγματικών προπονήσεων και συμπτωμάτων.',[host]));
-  if(window.PaperworldDaveLog?.mount)window.PaperworldDaveLog.mount(host,cloud());
-  else host.append(empty('Το ημερολόγιο δεν φορτώθηκε. Ανανέωσε την εφαρμογή.'));
- }
  if(p.id==='shop')body.append(...shopSections());
  if(p.id==='markets')body.append(...marketSections());
  body.append(notesSection(p));
@@ -971,6 +984,7 @@ function paintChrome(){
 }
 function render(){
  if(shell.hidden)return;
+ if(state.view!=='work'||state.project!=='wellbeing'||!signedIn()||davePanelOwner!==cloud()?.ownerId?.())clearDavePanel();
  paintChrome();
  const keep=body.scrollTop;body.replaceChildren();
  if(state.view==='team'){

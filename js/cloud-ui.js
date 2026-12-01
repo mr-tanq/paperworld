@@ -453,6 +453,9 @@ window.PaperworldCloudUI={
  skillRunFeedback:p=>client.skillRunFeedback(p),
  proposeDirectorCorrection:(id,messageId,options)=>client.proposeDirectorCorrection(id,messageId,options),
  // Owner-only, RLS-scoped memory view; review applies to ONE proposed row.
+ daveCalendarDetails:()=>client.daveCalendarDetails(),
+ listDaveStrength:()=>client.listDaveStrength(),
+ saveDaveStrength:(entry,options)=>client.saveDaveStrength(entry,options),
  listDaveTraining:()=>client.listDaveTraining(),
  saveDaveTraining:(entry,options)=>client.saveDaveTraining(entry,options),
  listDirectorMemory:(projectId)=>client.listDirectorMemory(projectId),
