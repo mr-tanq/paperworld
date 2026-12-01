@@ -49,6 +49,36 @@
    try{return await request(path,{...opts,auth:true})}
    catch(e){if(/HTTP 401/.test(e.message)){await refresh();return request(path,{...opts,auth:true})}throw e}
   }
+  async function daveOwnerRows(table,fields,suffix=''){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const rows=await withAuth('/rest/v1/'+table+'?select='+fields+'&owner_id=eq.'+encodeURIComponent(owner)+suffix);
+   if(ownerId()!==owner||!Array.isArray(rows))throw Error('Private data unavailable');
+   return rows;
+  }
+  async function daveCalendarDetails(){
+   const [plans,settings]=await Promise.all([
+    daveOwnerRows('paperworld_dave_calendar_v1','anchor_date,anchor_day,timezone,days,paused','&limit=2'),
+    daveOwnerRows('paperworld_dave_reminder_settings_v1','enabled,lead_minutes','&limit=2').catch(()=>null)
+   ]);
+   if(plans.length>1||settings?.length>1)throw Error('Invalid calendar response');
+   return {plan:plans[0]||null,reminder:settings===null?null:settings[0]||{enabled:false}};
+  }
+  const strengthFields='measured_on,muscle,method,left_n,right_n,target_left_n,notes,updated_at';
+  const strengthPath='/rest/v1/paperworld_dave_strength_v1';
+  async function listDaveStrength(){
+   return daveOwnerRows('paperworld_dave_strength_v1',strengthFields,'&order=measured_on.desc,muscle.asc&limit=180');
+  }
+  async function saveDaveStrength(entry,{existing=false,expectedUpdatedAt=null}={}){
+   const owner=ownerId();
+   if(!owner||!/^\d{4}-\d{2}-\d{2}$/.test(entry?.measured_on||'')||!['quadriceps','hamstrings','hip_abductors'].includes(entry.muscle)||!['vald_dynamo_isometric_peak','other_isometric_peak'].includes(entry.method))throw Error('Invalid assessment');
+   if(existing&&typeof expectedUpdatedAt!=='string')throw Error('Reload assessment first');
+   const key={measured_on:entry.measured_on,muscle:entry.muscle,method:entry.method};
+   const data=Object.fromEntries(['left_n','right_n','target_left_n','notes'].map(k=>[k,entry[k]]));
+   const filter=Object.entries({...key,owner_id:owner,updated_at:expectedUpdatedAt}).map(([k,v])=>'&'+k+'=eq.'+encodeURIComponent(v)).join('');
+   const rows=await withAuth(strengthPath+'?select='+strengthFields+(existing?filter:''),{method:existing?'PATCH':'POST',data:existing?data:{...key,...data},extra:{Prefer:'return=representation'}});
+   if(ownerId()!==owner||!Array.isArray(rows)||rows.length!==1||Object.keys(key).some(k=>rows[0][k]!==key[k]))throw Error('Save not verified');
+   return rows[0];
+  }
   const daveLogFields='session_date,status,exercises,pain_before,pain_after,pain_next_day,swelling_next_day,notes,updated_at';
   const daveLogPath='/rest/v1/paperworld_dave_training_log_v1';
   async function listDaveTraining(){
@@ -1212,7 +1242,7 @@
     throw error;
    }
   }
-  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,saveDaveTraining,
+  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,saveDaveTraining,daveCalendarDetails,listDaveStrength,saveDaveStrength,
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
