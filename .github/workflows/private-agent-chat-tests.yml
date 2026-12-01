@@ -113,6 +113,7 @@ on:
       - 'sql/paperworld_skill_ledger_v5.sql'
       - 'sql/paperworld_skill_ledger_v6.sql'
       - 'sql/paperworld_skill_ledger_v7.sql'
+      - 'sql/paperworld_skill_ledger_v8.sql'
       - 'tests/skill-evolution-data.test.cjs'
       - 'tests/skill-signal-analyzer.test.cjs'
       - 'tests/skill-evals.test.cjs'
@@ -120,6 +121,8 @@ on:
       - 'tests/skill-proposal-engine.test.cjs'
       - 'tests/skill-proposal-decisions.test.cjs'
       - 'tests/skill-ab-runner.test.cjs'
+      - 'tests/skill-version-monitor.test.cjs'
+      - 'scripts/skill-rollback-check.cjs'
       - 'js/skill-proposals.js'
       - 'js/town-hall-interior.js'
       - 'town-hall.css'
@@ -313,6 +316,7 @@ jobs:
             tests/skill-proposal-engine.test.cjs \
             tests/skill-proposal-decisions.test.cjs \
             tests/skill-ab-runner.test.cjs \
+            tests/skill-version-monitor.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -408,6 +412,8 @@ jobs:
         run: node tests/browser/skills-v2-townhall.browser.cjs
       - name: V2 blind A/B on a phone viewport
         run: node tests/browser/skills-v2-ab.browser.cjs
+      - name: V2 monitoring and rollback proposals on a phone viewport
+        run: node tests/browser/skills-v2-monitoring.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)

@@ -86,7 +86,10 @@ function paintRoom(ctx,w,h){
 // Warm only the scene for the current time, well after the village has loaded.
 try{if(root.Image&&root.document&&root.setTimeout)root.setTimeout(()=>{const k=(root.PaperworldVillageAmbience?.darkness?.()??0)>=.5?'night':'day';
  const i=new root.Image();i.decoding='async';i.src=SCENE[k]},20000)}catch(_){}
-function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null,proposals=null}={}){
+// V2 PR 8: the monitor re-checks with new data on a controlled cadence (shared by every room instance; the server
+// also refuses more than one observation per 10 minutes). No AI is ever called by it.
+const OBSERVE_EVERY_MS=10*60*1000;let lastObserveAt=-Infinity;
+function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,profiles=null,skills=null,proposals=null,observeEveryMs=OBSERVE_EVERY_MS,now=()=>Date.now()}={}){
  if(!host)throw Error('host required');
  const doc=host.ownerDocument||root.document;
  const el=(tag,cls,text)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n};
@@ -178,11 +181,17 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   try{const t=await skills();skillsText=typeof t==='string'?t.slice(0,600):'';if(!wrap.hidden)render()}catch(_){}
  }
  // Proposal cards (private, owner-only): decisions are database RPCs; nothing merges or deploys.
- let propsMounted=null;
+ let propsMounted=null,recheck=null;
  async function loadProposals(){
   if(!proposals||typeof proposals.load!=='function'){props.hidden=true;return}
-  try{const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
-   props.hidden=!n;props.textContent='Προτάσεις skills ('+n+')'}catch(_){props.hidden=true}
+  try{
+   // V2 PR 8: observe first (loaded / really used versions; a regression -> a rollback PROPOSAL). Off by default.
+   // Again whenever the room is used after the interval: new data is picked up, never more often.
+   if(typeof proposals.observe==='function'&&now()-lastObserveAt>=observeEveryMs){lastObserveAt=now();try{await proposals.observe()}catch(_){}}
+   const d=await proposals.load();const n=d?.enabled===true&&Array.isArray(d.proposals)?d.proposals.length:0;
+   const problems=d?.enabled===true&&Array.isArray(d.rollbacks)?d.rollbacks.filter(r=>r.status==='proposed').length:0;
+   props.hidden=!(n||problems);props.textContent='Προτάσεις skills ('+n+')'+(problems?' · ⚠ '+problems+' '+(problems===1?'πρόβλημα':'προβλήματα'):'');
+   props.classList.toggle('th-problem',problems>0)}catch(_){props.hidden=true}
  }
  function openSheet(){
   const M=root.PaperworldSkillProposals;if(!M||!proposals)return;
@@ -191,14 +200,17 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   close_.addEventListener('click',()=>{sheet.hidden=true;void loadProposals()});
   head.append(el('strong','','Προτάσεις skills · ιδιωτικό'),close_);
   const body=el('div','th-sheet-body');sheet.append(head,body);sheet.hidden=false;
-  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply,ab:proposals.ab||null});
+  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply,ab:proposals.ab||null,
+   rollbackDecide:proposals.rollbackDecide||null});
  }
  props.addEventListener('click',openSheet);
  agenda.addEventListener('click',()=>onAgenda?.());
  done.addEventListener('click',()=>{close();onEnd?.()});
  root.addEventListener?.('resize',()=>{if(!wrap.hidden){draw();place()}});
- function open(){wrap.hidden=false;sheet.hidden=true;render();draw();place();done.focus?.();void loadSkills();void loadProposals()}
- function close(){wrap.hidden=true}
+ function open(){wrap.hidden=false;sheet.hidden=true;render();draw();place();done.focus?.();void loadSkills();void loadProposals();
+  // While the room stays open: re-check on the same cadence.
+  if(proposals&&typeof proposals.observe==='function'&&!recheck&&typeof root.setInterval==='function')recheck=root.setInterval(()=>{if(!wrap.hidden)void loadProposals()},observeEveryMs)}
+ function close(){wrap.hidden=true;if(recheck){try{root.clearInterval(recheck)}catch(_){}recheck=null}}
  return Object.freeze({open,close,render,isOpen:()=>!wrap.hidden});
 }
 return Object.freeze({create,SEATS,ART,SCENE,PEOPLE,coverRect,seatLines,ORDER});

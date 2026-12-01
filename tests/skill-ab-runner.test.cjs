@@ -124,7 +124,8 @@ test('one call per request; both versions get the SAME prompt except the skill s
   assert.ok(r.body.p_skills.some(s=>s.name==='songwriting'&&s.contentSha256===want&&s.source==='skill'),'the side\'s exact skill hash');
   assert.match(r.body.p_prompt_sha256,/^[0-9a-f]{64}$/);assert.equal(r.body.p_settings_sha256,SETTINGS,'settings recomputed and sent');
   assert.deepEqual(r.body.p_usage,{servedModel:'model-a',calls:1,nanoAiu:1500},'the SDK report, not the requested model');
-  assert.deepEqual(r.body.p_checks,{passed:true,failed:[],advisories:[]},'PR 3 checks on the real reply');
+  assert.deepEqual(r.body.p_checks,{passed:true,failed:[],advisories:[],replySha256:crypto.createHash('sha256').update(r.body.p_reply,'utf8').digest('hex')},
+   'PR 3 checks on EXACTLY the stored reply, with its hash');
  }
  assert.equal(recs[0].body.p_prompt_sha256,crypto.createHash('sha256').update(pOld,'utf8').digest('hex'));
 });
@@ -231,4 +232,62 @@ test('nothing reveals old/new before the end: API answers, output columns, run v
  assert.match(sql,/create policy paperworld_skill_runs_v1_eval_hidden on public\.paperworld_skill_runs_v1 as restrictive for select to authenticated/);
  assert.match(sql,/order by pg_catalog\.random\(\) limit 1;/,'random slot order');
  assert.doesNotMatch(sql,/grant select[^;]*checks[^;]*to authenticated/i,'checks are not owner-readable before the end');
+});
+
+// ---------- PR 8 ----------
+test('a timeout really ends the SDK session and client (abort, disconnect, stop); nothing keeps running',async()=>{
+ const log=[];let resolveSend;
+ const session={on:()=>()=>{},sendAndWait:()=>new Promise(r=>{resolveSend=r;log.push('send')}),abort:async()=>{log.push('abort');resolveSend?.({data:{content:'late'}})},
+  disconnect:async()=>log.push('disconnect'),rpc:{usage:{getMetrics:async()=>null}}};
+ const clientFactory=async()=>({start:async()=>log.push('start'),stop:async()=>log.push('stop'),createSession:async()=>session});
+ const generate=R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory});
+ const x=setup({generate,callTimeoutMs:40});
+ const r=await next(x);
+ assert.equal(r.status,502);assert.equal(x.calls.find(c=>c.path.endsWith('/rpc/paperworld_skill_ab_fail_v1')).body.p_error,'model_timeout');
+ await new Promise(r=>setTimeout(r,20));
+ assert.deepEqual(log,['start','send','abort','disconnect','stop'],'the session is aborted and closed on timeout');
+ // Normal end: the session and client are closed once, too.
+ const log2=[];const s2={on:()=>()=>{},sendAndWait:async()=>({data:{content:'ok'}}),abort:async()=>log2.push('abort'),disconnect:async()=>log2.push('disconnect'),rpc:{usage:{getMetrics:async()=>null}}};
+ const g2=R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory:async()=>({start:async()=>{},stop:async()=>log2.push('stop'),createSession:async()=>s2})});
+ assert.equal((await g2({ownerId:OWNER,model:'model-a',prompt:'p'})).content,'ok');
+ assert.deepEqual(log2,['abort','disconnect','stop']);
+ // Already aborted before the session exists: no session is created.
+ const ac=new AbortController();ac.abort();let created=0;
+ const g3=R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory:async()=>({start:async()=>{},stop:async()=>{},createSession:async()=>{created++;return s2}})});
+ await assert.rejects(g3({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal}));assert.equal(created,0);
+});
+test('an abort DURING startup or createSession still closes everything created later (no lost cleanup)',async()=>{
+ const gate=()=>{let open;const p=new Promise(r=>{open=r});return {p,open}};
+ const mk=(log,{factoryGate,startGate,sessionGate}={})=>{
+  const session={on:()=>()=>{},sendAndWait:async()=>{log.push('send');return {data:{content:'never'}}},abort:async()=>log.push('session.abort'),
+   disconnect:async()=>log.push('session.disconnect'),rpc:{usage:{getMetrics:async()=>null}}};
+  const client={start:async()=>{log.push('start');if(startGate)await startGate.p},stop:async()=>log.push('client.stop'),
+   createSession:async()=>{log.push('createSession');if(sessionGate)await sessionGate.p;return session}};
+  return R.makeCopilotGenerate({oauth:{getLinkedToken:()=>'gho_SYNTHETIC'},clientFactory:async()=>{log.push('factory');if(factoryGate)await factoryGate.p;return client}});
+ };
+ // 1. Abort while the client is being created: it is stopped once it exists, and never started.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{factoryGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','client.stop'])}
+ // 2. Abort during client.start(): no session is created; the client is stopped exactly once.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{startGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();await new Promise(r=>setTimeout(r,5));g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','start','client.stop'])}
+ // 3. Abort during createSession: the session that arrives AFTER the abort is still aborted and disconnected; nothing is sent.
+ {const log=[],g=gate(),ac=new AbortController();const run=mk(log,{sessionGate:g})({ownerId:OWNER,model:'model-a',prompt:'p',signal:ac.signal});
+  await new Promise(r=>setTimeout(r,5));ac.abort();await new Promise(r=>setTimeout(r,5));g.open();await assert.rejects(run);
+  assert.deepEqual(log,['factory','start','createSession','client.stop','session.abort','session.disconnect']);
+  assert.ok(!log.includes('send'),'no model call after the abort')}
+});
+test('the validators judge EXACTLY the stored reply: no truncation; a too-long reply fails the slot',async()=>{
+ const long=REPLIES['en-night-ferry']+'\n'+'x'.repeat(R.MAX_REPLY);
+ let n=0;const x=setup({generate:async()=>{n++;return {content:long,...ONE()}}});
+ const r=await next(x);
+ assert.equal(r.status,502);assert.equal(r.body.reason,'reply_too_long');assert.equal(n,1);
+ assert.equal(x.calls.filter(c=>c.path.endsWith('/rpc/paperworld_skill_ab_record_v1')).length,0,'nothing truncated and stored');
+ const ok=setup();await next(ok);
+ const rec=ok.calls.find(c=>c.path.endsWith('/rpc/paperworld_skill_ab_record_v1')).body;
+ assert.equal(rec.p_reply,REPLIES['en-night-ferry'],'stored as received');
+ assert.equal(rec.p_checks.replySha256,crypto.createHash('sha256').update(rec.p_reply,'utf8').digest('hex'));
+ assert.match(fs.readFileSync('sql/paperworld_skill_ledger_v8.sql','utf8'),/raise exception 'skill_checks_not_on_stored_reply'/,'the database compares the hash too');
 });

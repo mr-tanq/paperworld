@@ -389,3 +389,6 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-pp-missing{color:var(--pw-text-2)!important;font-weight:500!important}
 .pw-workspace .pw-pp-warn{margin:0;padding:8px 10px;border-radius:10px;font-size:12.5px;line-height:1.4;color:var(--pw-text);background:rgba(255,190,80,.12);border:1px solid rgba(255,190,80,.35)}
 .pw-workspace .pw-pp-foot{margin:4px 2px 0;font-size:12px;line-height:1.45;color:var(--pw-text-3)}
+.pw-workspace .pw-pp-status-regression{color:#f19a8f}
+.pw-workspace .pw-pp-status-blocked{color:#e6c58a}
+.pw-workspace .pw-pp-status-improved{color:#9be39b}
