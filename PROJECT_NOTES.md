@@ -1444,3 +1444,9 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - Subsequent PR: extend existing scheduler/heartbeat with idempotent local-day slots and neutral notifications; preview migration of selected old weekly reminders, require owner confirmation before disabling them; no new cron, no AI calls, no retrospective spam, no private health details in notifications or Matt. Unknown reminder time must remain unscheduled.
 - Subsequent PR: owner-scoped session and 24h follow-up logs, actual vs planned activity, private progress dashboard and reassessment comparison. No automatic clinical prescription changes. Keep real user data out of source, tests, public PRs and logs.
 - Added seven deterministic Node tests in `tests/dave-training-calendar.test.cjs`; full CI must be checked before merge. No database changes, runtime wiring, deployment or AI spend in this PR.
+
+## Dave Training Engine V2 — private calendar storage and direct chat
+- Owner-scoped, read-only authenticated calendar row; service-side provisioning only, no browser/agent writes. RLS and explicit grants; validated bounded day configuration. No real owner details in source.
+- Direct Dave chat loads current/next civil dates using trusted clock and owner JWT; no other director gets calendar data. Missing, invalid or unavailable config is explicit. Paused plans and unset times do not imply reminders.
+- Existing weekly routines unchanged. Dave is instructed not to substitute weekly reminders for rotating ones. Scheduler integration, owner edit/exception UI, training logs and dashboard remain separate work.
+- Added four adapter tests. CI and SQL verification pending; after merge install SQL, provision private owner configuration, deploy and verify direct chat. No live change or spend in this PR.
