@@ -1,0 +1,1 @@
+{"schema":"paperworld-project-v1","projectId":"listening","directorId":"listening-director","repository":"mr-tanq/concerts","allowedPaths":["js/","tests/"],"protectedPaths":[".github/"],"requiredTestIds":["synthetic_test"],"maxFiles":3}

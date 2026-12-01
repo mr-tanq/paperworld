@@ -1502,3 +1502,21 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - Approved private rehabilitation notes rendered as text (no HTML/model instruction execution). Dave direct chat reads up to 12 recent strength rows along with actual log/reminder context. Other directors do not receive this data. No additional model calls or background jobs.
 - Keep form mounted across incidental workspace repaints; discard on close/navigation/account changes. Owner-session-bound writes, explicit save, optimistic corrections, no silent write retries or persistent browser health cache.
 - Added deterministic Node tests, synthetic PostgreSQL RLS integration and offline phone browser test; syntax checks and four pure dashboard tests passed in author-side check, full CI pending. Existing golden unconfigured prompt unchanged. After merge install `sql/paperworld_dave_strength_v1.sql`, seed verified baseline privately, deploy Render and verify actual UI. Chat-assisted draft/review, calendar exceptions and exact unset training times remain separate follow-up; no AI-driven writes.
+
+## 2026-12-01 — Luna 2.0, L1: Listening Mirror inventory generator + drift test (offline; nothing activated)
+- **Roadmap approved** (Luna 2.0, 17 PRs + the L0 safety PR). Only L1 in this PR: no schedule, no workflow added, no prompt change, no AI call, no cost. Crow stays the only active Skills pilot.
+- **`server/project-knowledge/listening-inventory.cjs`** (pure; reads a LOCAL checkout only): `buildInventory({concerts:{dir,sha}, friends?:{dir,sha}})` describes the app's structure:
+  - views/tabs (`panel-*`, `nav-*`, with the owner-facing labels Mirror, Realm, Live, Self, Archive, Tonight; an unknown tab stays unlabelled);
+  - Settings (button, field ids);
+  - modules and their relative imports;
+  - workflows (name, triggers, schedules, permissions, secret NAMES);
+  - data files (top-level and `meta` KEYS and timestamp field names; a map keyed by data, more than 40 keys or non-field names, keeps only its count; unreadable JSON = `parseError`);
+  - external hosts (client vs scripts; tests and XML namespaces excluded);
+  - Android parts;
+  - the `.paperworld/project.json` trusted-verify contract (concerts only; Friends Edition has none: monitoring only).
+  - **Privacy:** never a data value, a secret value, a user name, a count or a timestamp value.
+- **`diffInventory(old,new)`:** drift as `{repo, area, change: added|removed|changed, id}`, sorted. New commit SHAs alone are not drift.
+- **`scripts/listening-inventory.cjs build|check`:** `--concerts <dir> --concerts-sha <40hex> [--friends <dir> --friends-sha <40hex>]`. `check` exits 0 (no drift), 1 (drift listed: "Luna's knowledge is out of date") or 2 (bad input). The SHA is required: the inventory is always tied to a commit. It never fetches; the caller provides the checkouts. The automatic live check comes with L2 (Actions, approved separately).
+- **`server/project-knowledge/listening-mirror.inventory.json`:** generated from concerts `dbeee9f5fc1e` and listening-mirror-friends `08bd68d8af68`. It has 5 tabs, Settings, 56 modules, 25 workflows and 24 data files (concerts), and 2 views, 14 workflows and 20 data files (Friends). It is not read by any prompt yet; that is L11, with the approved, separately reviewed golden refresh of Luna's 6 cases.
+- **Tests:** `tests/listening-inventory.test.cjs` (8) on synthetic fixtures (`tests/fixtures/listening-inventory/`). They cover extraction, no value leaks, determinism, drift (new tab, schedule, workflow, data file or key, host, module, Android), the CLI exit codes, the workflow reader shapes, the invariants of the stored inventory, and no network/process/AI in the generator.
+- `npm test` passes 1241/1241. Golden baseline unchanged (24 cases).
