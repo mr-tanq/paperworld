@@ -175,7 +175,8 @@ test('inert: no network, model, Suno, database or file writes; nothing in the ru
   if(/\.(c?js|mjs)$/.test(e.name)&&/proposal-engine/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
  // V2 PR 7: the A/B runner uses only its activation check (isEnabled); nothing else in the server uses the engine.
- assert.deepEqual(users,[path.join('server','skills','evals','ab-runner.cjs')],'only the offline Developer script and the disabled A/B runner');
+ // V2 PR 8: and the disabled monitor (activation check only).
+ assert.deepEqual(users.sort(),[path.join('server','skills','evals','ab-runner.cjs'),path.join('server','skills','monitoring','monitor-observe.cjs')],'only the offline Developer script and the disabled A/B runner / monitor');
  assert.match(fs.readFileSync('server/skills/evals/ab-runner.cjs','utf8'),/const \{isEnabled\}=require\('\.\.\/proposals\/proposal-engine\.cjs'\);/);
  assert.deepEqual(V.checkCandidate({candidateRoot:'.github/skills',skill:'songwriting'}).problems.sort(),['no_content_change','version_not_increased'],'the active skill is untouched');
 });

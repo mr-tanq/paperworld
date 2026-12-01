@@ -187,13 +187,13 @@ test('wiring: route, client verification and workspace mount; nothing creates a 
  assert.match(src('js/cloud-ui.js'),/skillEvolution:id=>client\.skillEvolution\(id\)/);
  assert.match(src('js/workspace.js'),/loadEvolution:typeof ui\.skillEvolution==='function'/);
  const view=src('server/skills/skill-evolution-view.cjs');
- assert.doesNotMatch(view,/createSession|sendAndWait|copilot|proposalGate|skill_proposals_v1|\/rpc\//i);
+ assert.doesNotMatch(view,/createSession|sendAndWait|copilot|proposalGate|\/rpc\/|method:'POST'/i);
 });
 
 // ---------- review fixes (#355) ----------
 test('cache bust: the changed scripts and styles have new versions in index.html',()=>{
  const html=fs.readFileSync('index.html','utf8');
- for(const re of [/js\/cloud\.js\?v=[^"]*-evo(-[a-z0-9]+)*"/,/js\/cloud-ui\.js\?v=[^"]*-evo(-[a-z0-9]+)*"/,/js\/workspace\.js\?v=[^"]*-evo"/,/js\/skill-passport\.js\?v=2-evo"/,/workspace\.css\?v=[^"]*-evo"/])
+ for(const re of [/js\/cloud\.js\?v=[^"]*-evo(-[a-z0-9]+)*"/,/js\/cloud-ui\.js\?v=[^"]*-evo(-[a-z0-9]+)*"/,/js\/workspace\.js\?v=[^"]*-evo(-[a-z0-9]+)*"/,/js\/skill-passport\.js\?v=2-evo(-[a-z0-9]+)*"/,/workspace\.css\?v=[^"]*-evo(-[a-z0-9]+)*"/])
   assert.match(html,re);
  assert.doesNotMatch(html,/js\/skill-passport\.js\?v=1"/);
 });

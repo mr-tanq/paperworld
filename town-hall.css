@@ -83,3 +83,5 @@
 .pw-sp-ab-item h5{margin:4px 0 0;font-size:.8rem;color:#f0c77e}
 .pw-sp-reply{margin:0;padding:8px;border-radius:10px;background:#0c0804;font-size:.75rem;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
 .pw-sp-chosen{background:#f0c77e;color:#1b120b;border-color:#f0c77e}
+.th-proposals.th-problem{border-color:#f19a8f;color:#ffd2cb}
+.pw-sp-rollback{border-color:rgba(241,154,143,.55)}

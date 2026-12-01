@@ -199,6 +199,8 @@ test('no other Director prompt path uses the Crow layers',()=>{
   'server/initiative-proposals.cjs','server/matt-delegation.cjs',
   // V2 PR 7: the blind A/B runner composes Crow's prompt for both versions (behind both switches + the owner's cost approval).
   'server/skills/evals/ab-runner.cjs','server/skills/evals/version-eval.cjs',
+  // V2 PR 8: the monitor reads only the active manifest (skill name, version, content hash); it composes and sends nothing.
+  'server/skills/monitoring/monitor-observe.cjs',
   // V2 PR 5: offline proposal engine (closed by default); reads the skill's segments to show the diff, never composes or sends.
   'server/skills/proposals/proposal-engine.cjs',
   // V2 PR 6: the submit route uses only SKILLS_ROOT (to copy the skills for the candidate); it composes nothing.

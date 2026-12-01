@@ -63,21 +63,37 @@ function candidateFromDiff({activeMd,diff,fromVersion,toVersion}){
  * (served model, nano-AIU) and the session's metrics totals when available. */
 function makeCopilotGenerate({oauth,clientFactory}){
  const {createSafeSessionConfig}=require('../../matt-session-config.cjs');
- return async function generate({ownerId,model,prompt}){
+ return async function generate({ownerId,model,prompt,signal=null}){
   const githubToken=oauth.getLinkedToken({ownerId});
   if(!githubToken)throw Error('github_reconnect_required');
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'paperworld-ab-'));
   let client,session;const usage=new Map();
+  // A timeout (or any abort) really ends the SDK session and client: the in-flight
+  // request is aborted and nothing keeps running (or billing) in the background.
+  // Each resource is closed ONCE, whenever it exists: an abort during startup or
+  // createSession closes what exists then, and the finally closes what was created
+  // after it (no single "ended" flag that would skip the later cleanup).
+  let sessionClosed=false,clientClosed=false;
+  const end=async()=>{
+   if(session&&!sessionClosed){sessionClosed=true;const s=session;try{await s.abort?.()}catch(_){}try{await s.disconnect?.()}catch(_){}}
+   if(client&&!clientClosed){clientClosed=true;try{await client.stop?.()}catch(_){}}
+  };
+  const onAbort=()=>{void end()};
+  if(signal){if(signal.aborted)throw Error('aborted');signal.addEventListener('abort',onAbort,{once:true})}
   try{
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,mode:'empty',baseDirectory:dir});
+   if(signal?.aborted)throw Error('aborted');
    await client.start();
+   if(signal?.aborted)throw Error('aborted');
    session=await client.createSession(createSafeSessionConfig({model,gitHubToken:githubToken,probeMinimal:true}));
+   if(signal?.aborted)throw Error('aborted');
    try{session.on?.('assistant.usage',ev=>{try{const u=usageRow(ev);if(u&&!usage.has(u.usage_id))usage.set(u.usage_id,u)}catch(_){}})}catch(_){}
    const reply=await session.sendAndWait({prompt});
    let metrics=null;try{metrics=metricsTotals(await session.rpc?.usage?.getMetrics?.())}catch(_){metrics=null}
    return {content:reply?.data?.content,usage:[...usage.values()],metrics};
   }finally{
-   try{await session?.disconnect?.()}catch(_){}try{await client?.stop?.()}catch(_){}
+   signal?.removeEventListener?.('abort',onAbort);
+   await end();
    try{fs.rmSync(dir,{recursive:true,force:true})}catch(_){}
   }
  };
@@ -94,9 +110,11 @@ function verifyUsage(out,model){
  if(out?.metrics&&out.metrics.calls!==1)return {ok:false,error:'usage_unverified',report};
  return {ok:true,report};
 }
-function withTimeout(promise,ms){
- let t;return Promise.race([promise,new Promise((_,rej)=>{t=setTimeout(()=>rej(Error('model_timeout')),ms)})]).finally(()=>clearTimeout(t));
+// On timeout the controller is aborted, so generate() ends its SDK session and client.
+function withTimeout(promise,ms,controller){
+ let t;return Promise.race([promise,new Promise((_,rej)=>{t=setTimeout(()=>{try{controller?.abort()}catch(_){}rej(Error('model_timeout'))},ms)})]).finally(()=>clearTimeout(t));
 }
+const MAX_REPLY=12000;
 function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,generate=null,
  skillsRoot=SKILLS_ROOT,budgetVerified=()=>env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',callTimeoutMs=CALL_TIMEOUT_MS,randomSeed=()=>crypto.randomBytes(32).toString('hex'),
  warn=(...a)=>console.warn(...a)}={}){
@@ -201,19 +219,23 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
    const prompt=buildEvalPrompt({crowText:crow.text,brief:claim.brief});
    let out=null,error=null;
    // The paid call: exactly once, bounded in time. Any error, timeout or empty reply cancels the evaluation (no retry).
-   try{out=await withTimeout(Promise.resolve().then(()=>generate({ownerId:g.ownerId,model:claim.model,prompt})),callTimeoutMs)}
+   const controller=new AbortController();
+   try{out=await withTimeout(Promise.resolve().then(()=>generate({ownerId:g.ownerId,model:claim.model,prompt,signal:controller.signal})),callTimeoutMs,controller)}
    catch(e){error=e?.message==='model_timeout'?'model_timeout':'model_call_failed'}
    if(error){await fail(error,{});return {status:502,body:{error:'call_failed_not_retried'}}}
    const u=verifyUsage(out,claim.model);
    const reply=out?.content;
    if(!u.ok){await fail(u.error,u.report);return {status:502,body:{error:'call_failed_not_retried',reason:u.error}}}
    if(typeof reply!=='string'||!reply.trim()){await fail('empty_reply',u.report);return {status:502,body:{error:'call_failed_not_retried'}}}
-   // PR 3 deterministic checks on the real reply (stored hidden; decide acceptance at the end).
+   // Never cut a reply: the text stored is exactly the text judged (else the slot fails, no retry).
+   if(reply.length>MAX_REPLY){await fail('reply_too_long',u.report);return {status:502,body:{error:'call_failed_not_retried',reason:'reply_too_long'}}}
+   const stored=reply;
+   // PR 3 deterministic checks on EXACTLY the stored reply; its sha256 goes with the checks (the database compares).
    const kase=loadDataset().cases.find(c=>'synthetic:'+c.id===claim.caseRef);
-   const res=kase?validateOutput(kase,reply):null;
-   const checks=res?{passed:res.passed,failed:res.failed,advisories:res.advisories}:{passed:false,failed:['unknown_case'],advisories:[]};
+   const res=kase?validateOutput(kase,stored):null;
+   const checks={...(res?{passed:res.passed,failed:res.failed,advisories:res.advisories}:{passed:false,failed:['unknown_case'],advisories:[]}),replySha256:sha(stored)};
    let rec;
-   try{rec=await rpc('paperworld_skill_ab_record_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_reply:reply.slice(0,12000),
+   try{rec=await rpc('paperworld_skill_ab_record_v1',{p_owner:g.ownerId,p_item:claim.item,p_side:claim.side,p_reply:stored,
     p_skills:crow.manifest,p_prompt_sha256:sha(prompt),p_settings_sha256:now,p_checks:checks,p_usage:u.report})}
    catch(_){rec=null}
    if(rec?.state!=='recorded'){
@@ -228,4 +250,4 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
  const safe=fn=>async input=>{try{return await fn(input)}catch(_){return deny(503,'ab_failed','unexpected')}};
  return Object.freeze({prepare:safe(prepare),next:safe(next)});
 }
-module.exports=Object.freeze({makeAbRunner,makeCopilotGenerate,buildEvalPrompt,candidateFromDiff,verifyUsage,CALL_TIMEOUT_MS});
+module.exports=Object.freeze({makeAbRunner,makeCopilotGenerate,buildEvalPrompt,candidateFromDiff,verifyUsage,CALL_TIMEOUT_MS,MAX_REPLY});

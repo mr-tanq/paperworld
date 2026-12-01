@@ -41,8 +41,25 @@ const RESULT={approved:'Η πρόταση εγκρίθηκε. Η εφαρμογ�
  verify_github_zero_overage_budget:'Πρώτα χρειάζεται επιβεβαίωση του ορίου χρέωσης.',proposals_disabled:'Οι προτάσεις είναι απενεργοποιημένες.',
  evaluation_not_accepted:'Η σύγκριση δεν πέρασε τον κανόνα αποδοχής· η εφαρμογή δεν επιτρέπεται.',evaluation_required:'Χρειάζεται ολοκληρωμένη σύγκριση.',
  call_in_progress:'Μια κλήση είναι ήδη σε εξέλιξη.',proposal_closed:'Η πρόταση έκλεισε· καμία νέα κλήση.',settings_changed:'Οι ρυθμίσεις άλλαξαν· η σύγκριση ακυρώθηκε χωρίς κλήση.',
+ rollback_stale:'Η έκδοση άλλαξε στο μεταξύ· η πρόταση επιστροφής έληξε. Τίποτα δεν έγινε.',
+ rollback_approved:'Εγκρίθηκε η επιστροφή. Ένας άνθρωπος ανοίγει Git revert PR· τίποτα δεν γίνεται αυτόματα.',rollback_rejected:'Μένει η νέα έκδοση. Ίδια πρόταση ξανά μόνο μετά από 28 ημέρες και με νέα δεδομένα.',
  store_failed_not_retried:'Η απάντηση δεν αποθηκεύτηκε. Η κλήση δεν επαναλαμβάνεται· ακύρωσε τη σύγκριση.',mapping_reused:'Δοκίμασε ξανά την προετοιμασία.'};
 const CHOICE=[['a','A'],['b','B'],['tie','Ισοπαλία'],['both_insufficient','Και τα δύο ανεπαρκή']];
+// V2 PR 8: rollback proposals (a regression found by the monitor on comparable data).
+const ROLLBACK_STATUS={proposed:'Πρόταση επιστροφής: περιμένει την απόφασή σου',approved:'Εγκρίθηκε η επιστροφή: περιμένει Git revert από άνθρωπο',
+ rejected:'Απορρίφθηκε: μένει η νέα έκδοση',superseded:'Έληξε: η έκδοση άλλαξε στο μεταξύ',done:'Ολοκληρώθηκε: τρέχει ξανά η προηγούμενη έκδοση'};
+const pp=x=>typeof x==='number'&&Number.isFinite(x)?(x>0?'+':'')+Math.round(x*100)+' μονάδες':'—';
+function toRollbacks(data){
+ if(!data||data.enabled!==true)return [];
+ return (data.rollbacks||[]).map(r=>{const e=r.evidence||{},c=e.current||{},p=e.previous||{};
+  return {id:r.id,status:r.status,label:ROLLBACK_STATUS[r.status]||r.status,
+   title:'Πιθανή χειροτέρευση: '+r.skill_name+' v'+r.from_version+' → επιστροφή σε v'+r.to_version,
+   evidence:'Ίδιο μοντέλο ('+(e.model||'—')+') και σημείο ('+(e.surface||'—')+'), κάθε έκδοση μόνο στη δική της περίοδο χρήσης. Νέα v'+c.version+': «θέλει δουλειά» '+c.needsWork+' από '+c.rated+
+    ' αξιολογημένα · προηγούμενη v'+p.version+': '+p.needsWork+' από '+p.rated+'. Μεταβολή: '+pp(e.delta?.needsWorkShare)+
+    (e.reason?' · ίδιος λόγος: '+pp(e.delta?.reasonShare):'')+'. Πιθανή αιτία, όχι απόδειξη.',
+   target:'Στόχος: ακριβώς v'+r.to_version+' (αποτύπωμα '+String(r.to_content_sha256||'').slice(0,12)+').',
+   open:r.status==='proposed'}});
+}
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
  incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
@@ -100,7 +117,7 @@ function toAb(p,d){
    items:(r.items||[]).map(x=>'Η νέα ήταν η '+String(x.newWasSide||'').toUpperCase()+' · η επιλογή σου: '+(CHOICE.find(c=>c[0]===x.choice)?.[1]||x.choice))}:null};
 }
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
-function mount(host,{load,decide,publicText,apply,ab=null}={}){
+function mount(host,{load,decide,publicText,apply,ab=null,rollbackDecide=null}={}){
  const state={data:null,error:false,busy:false,message:'',confirm:null};
  async function refresh(){try{state.data=await load();state.error=false}catch(_){state.error=true}paint()}
  async function act(fn,args,key){
@@ -175,9 +192,22 @@ function mount(host,{load,decide,publicText,apply,ab=null}={}){
   host.replaceChildren();
   if(state.error){host.append(el('p','pw-error','Δεν μπόρεσα να φορτώσω τις προτάσεις.'));return}
   if(!state.data){host.append(el('p','pw-section-hint','Φορτώνω…'));return}
-  const cards=toCards(state.data);
+  const cards=toCards(state.data),rbs=toRollbacks(state.data);
   if(state.message)host.append(el('p','pw-sp-msg',state.message));
-  if(!cards.length){host.append(el('p','pw-section-hint','Καμία πρόταση.'));return}
+  // Problems first: a rollback proposal never happens by itself.
+  for(const r of rbs){
+   const card=el('article','pw-sp-card pw-sp-rollback');card.dataset.status=r.status;
+   card.append(el('strong','pw-sp-title',r.title),el('p','pw-sp-status',r.label+' · ιδιωτικό'),
+    section('Τεκμηρίωση',el('p','',r.evidence),el('p','pw-sp-meta',r.target)));
+   const acts=el('div','pw-sp-actions');
+   if(r.open&&rollbackDecide){
+    acts.append(el('p','pw-sp-meta','Η έγκριση μόνο καταγράφεται: ένας άνθρωπος ανοίγει Git revert PR, και ο έλεγχος επιβεβαιώνει την ακριβή προηγούμενη έκδοση. Καμία αυτόματη επιστροφή.'));
+    acts.append(confirmable({id:r.id,revision:0},'rb_approve','Εγκρίνω την επιστροφή','pw-sp-primary',a=>rollbackDecide({id:a.id,decision:'approve'}),{}),
+     confirmable({id:r.id,revision:0},'rb_reject','Κράτα τη νέα έκδοση','',a=>rollbackDecide({id:a.id,decision:'reject'}),{}));
+   }
+   card.append(acts);host.append(card);
+  }
+  if(!cards.length){if(!rbs.length)host.append(el('p','pw-section-hint','Καμία πρόταση.'));return}
   for(const c of cards){
    const card=el('article','pw-sp-card');card.dataset.stage=c.stage;
    card.append(el('strong','pw-sp-title',c.title),el('p','pw-sp-status',c.status+' · ιδιωτικό, μόνο για σένα'));
@@ -231,5 +261,5 @@ function mount(host,{load,decide,publicText,apply,ab=null}={}){
  paint();void refresh();
  return Object.freeze({refresh,state:()=>({...state})});
 }
-return Object.freeze({toCards,mount,RESULT,CATEGORY,CHOICE});
+return Object.freeze({toCards,toRollbacks,mount,RESULT,CATEGORY,CHOICE});
 });
