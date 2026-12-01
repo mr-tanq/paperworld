@@ -446,6 +446,8 @@ window.PaperworldCloudUI={
  skillProposalDecide:a=>client.skillProposalDecide(a),
  skillProposalPublicText:a=>client.skillProposalPublicText(a),
  skillProposalApply:a=>client.skillProposalApply(a),
+ skillAbPrepare:id=>client.skillAbPrepare(id),skillAbNext:id=>client.skillAbNext(id),skillAbApproveCost:id=>client.skillAbApproveCost(id),
+ skillAbChoose:(item,choice)=>client.skillAbChoose(item,choice),skillAbFinalize:id=>client.skillAbFinalize(id),skillAbCancel:id=>client.skillAbCancel(id),
  skillRunsForMessages:ids=>client.skillRunsForMessages(ids),
  skillRunFeedback:p=>client.skillRunFeedback(p),
  proposeDirectorCorrection:(id,messageId,options)=>client.proposeDirectorCorrection(id,messageId,options),

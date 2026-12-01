@@ -1217,7 +1217,11 @@ function openMeetingRoom(){
   // V2: private skill proposal cards (owner-only RPCs; off by default in the database).
   proposals:{load:()=>window.PaperworldCloudUI?.skillProposals?.('studio-director')||{enabled:false,proposals:[]},
    decide:a=>window.PaperworldCloudUI.skillProposalDecide(a),publicText:a=>window.PaperworldCloudUI.skillProposalPublicText(a),
-   apply:a=>window.PaperworldCloudUI.skillProposalApply(a)},
+   apply:a=>window.PaperworldCloudUI.skillProposalApply(a),
+   // V2 PR 7: blind A/B (cost approval and choices are the owner's; calls run one per request on the server).
+   ab:{prepare:id=>window.PaperworldCloudUI.skillAbPrepare(id),next:id=>window.PaperworldCloudUI.skillAbNext(id),
+    approveCost:id=>window.PaperworldCloudUI.skillAbApproveCost(id),choose:(i,c)=>window.PaperworldCloudUI.skillAbChoose(i,c),
+    finalize:id=>window.PaperworldCloudUI.skillAbFinalize(id),cancel:id=>window.PaperworldCloudUI.skillAbCancel(id)}},
   onEnd:leaveTownHall});
  meetingRoom.open();
 }

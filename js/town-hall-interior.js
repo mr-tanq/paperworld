@@ -191,7 +191,7 @@ function create(host,{statuses=()=>({}),onTalk=null,onEnd=null,onAgenda=null,pro
   close_.addEventListener('click',()=>{sheet.hidden=true;void loadProposals()});
   head.append(el('strong','','Προτάσεις skills · ιδιωτικό'),close_);
   const body=el('div','th-sheet-body');sheet.append(head,body);sheet.hidden=false;
-  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply});
+  propsMounted=M.mount(body,{load:proposals.load,decide:proposals.decide,publicText:proposals.publicText,apply:proposals.apply,ab:proposals.ab||null});
  }
  props.addEventListener('click',openSheet);
  agenda.addEventListener('click',()=>onAgenda?.());
