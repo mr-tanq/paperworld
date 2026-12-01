@@ -1,0 +1,1759 @@
+{
+ "schema": "paperworld-listening-inventory-v2",
+ "complete": true,
+ "concerts": {
+  "repository": "mr-tanq/concerts",
+  "sha": "dbeee9f5fc1ede85dbb68c5d4899cc4d458dd544",
+  "views": [
+   {
+    "id": "nav-archive",
+    "label": "Archive"
+   },
+   {
+    "id": "nav-concerts",
+    "label": "Live"
+   },
+   {
+    "id": "nav-identity",
+    "label": "Self"
+   },
+   {
+    "id": "nav-mirror",
+    "label": "Mirror"
+   },
+   {
+    "id": "nav-realm",
+    "label": "Realm"
+   },
+   {
+    "id": "panel-archive",
+    "label": "Archive"
+   },
+   {
+    "id": "panel-concerts",
+    "label": "Live"
+   },
+   {
+    "id": "panel-identity",
+    "label": "Self"
+   },
+   {
+    "id": "panel-mirror",
+    "label": "Mirror"
+   },
+   {
+    "id": "panel-realm",
+    "label": "Realm"
+   }
+  ],
+  "settings": {
+   "button": true,
+   "fields": [
+    "in-owner",
+    "in-relay",
+    "in-repo",
+    "in-token",
+    "photo-fix-url",
+    "watch-repo",
+    "watch-token"
+   ]
+  },
+  "modules": [
+   {
+    "file": "js/ambient-control.js",
+    "imports": [
+     "js/relay-config.js"
+    ]
+   },
+   {
+    "file": "js/android-debug.js",
+    "imports": [
+     "js/android-listening-provider.js",
+     "js/relay-config.js"
+    ]
+   },
+   {
+    "file": "js/android-listening-provider.js",
+    "imports": [
+     "js/relay-client.js",
+     "js/relay-config.js"
+    ]
+   },
+   {
+    "file": "js/app.js",
+    "imports": [
+     "js/archive-remove.js?v=archive-remove-20261025",
+     "js/archive-stats.js?v=archive-search-20261016",
+     "js/back-nav.js",
+     "js/concert-discovery.js?v=image-share-20261015",
+     "js/concert-image-quality.js?v=source-logo-20261111",
+     "js/concert-practical.js?v=night-details-20261025",
+     "js/concert-schedule.js?v=013-sets-20261103",
+     "js/concert-search-model.js?v=festival-browse-20261031",
+     "js/concert-search.js?v=festival-browse-20261031",
+     "js/concert-share.js?v=share-photos-20261028",
+     "js/concert-ticketswap.js?v=premium-ticket-intelligence",
+     "js/festival-artwork.js?v=festival-images-20261111",
+     "js/festival-revisit-model.js?v=festival-revisit-20261111",
+     "js/github-api.js",
+     "js/github-transaction.js?v=atomic-concerts-20261016",
+     "js/going-season.js?v=season-20261021",
+     "js/identity.js",
+     "js/mirror.js?v=lyrica-20261101",
+     "js/realm.js",
+     "js/relay-client.js",
+     "js/relay-config.js",
+     "js/self-timeline.js?v=self-20261004-rotation",
+     "js/sheet-gestures.js",
+     "js/ticket-watch-panel.js",
+     "js/ticket-watch-store.js",
+     "js/warmup-setlist-model.js?v=festival-discovery-20261031",
+     "js/warmup-setlists.js?v=setlist-guide-20261111"
+    ]
+   },
+   {
+    "file": "js/archive-remove.js",
+    "imports": []
+   },
+   {
+    "file": "js/archive-stats.js",
+    "imports": [
+     "js/concert-countries.js"
+    ]
+   },
+   {
+    "file": "js/artist-photo.js",
+    "imports": []
+   },
+   {
+    "file": "js/artwork-lookup.js",
+    "imports": []
+   },
+   {
+    "file": "js/back-nav.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-countries.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-discovery.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-image-quality.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-practical.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-schedule.js",
+    "imports": [
+     "js/schedule-refresh.js?v=20261013"
+    ]
+   },
+   {
+    "file": "js/concert-search-model.js",
+    "imports": [
+     "js/concert-countries.js?v=world-search-20261012"
+    ]
+   },
+   {
+    "file": "js/concert-search-window.js",
+    "imports": []
+   },
+   {
+    "file": "js/concert-search.js",
+    "imports": [
+     "js/concert-countries.js?v=world-search-20261012",
+     "js/concert-search-model.js?v=festival-browse-20261031",
+     "js/github-api.js"
+    ]
+   },
+   {
+    "file": "js/concert-share.js",
+    "imports": [
+     "js/share-photo-source.js?v=share-photos-20261028"
+    ]
+   },
+   {
+    "file": "js/concert-ticketswap.js",
+    "imports": [
+     "js/ticket-intelligence-chart.js",
+     "js/ticket-intelligence-model.js",
+     "js/ticket-links.js",
+     "js/ticket-official.js",
+     "js/ticket-watch-panel.js",
+     "js/ticket-watch-store.js",
+     "js/ticketswap-check.js",
+     "js/ticketswap-matching.js",
+     "js/ticketswap-official-panel.js",
+     "js/ticketswap-snapshot.js"
+    ]
+   },
+   {
+    "file": "js/festival-artwork.js",
+    "imports": []
+   },
+   {
+    "file": "js/festival-revisit-model.js",
+    "imports": []
+   },
+   {
+    "file": "js/github-api.js",
+    "imports": []
+   },
+   {
+    "file": "js/github-transaction.js",
+    "imports": []
+   },
+   {
+    "file": "js/going-season.js",
+    "imports": []
+   },
+   {
+    "file": "js/identity.js",
+    "imports": [
+     "js/archive-stats.js",
+     "js/artist-photo.js",
+     "js/spotify-auth.js"
+    ]
+   },
+   {
+    "file": "js/insights.js",
+    "imports": [
+     "js/archive-stats.js"
+    ]
+   },
+   {
+    "file": "js/listening-source-provider.js",
+    "imports": [
+     "js/android-listening-provider.js",
+     "js/spotify-listening-provider.js"
+    ]
+   },
+   {
+    "file": "js/listening-state.js",
+    "imports": []
+   },
+   {
+    "file": "js/lyrics.js",
+    "imports": []
+   },
+   {
+    "file": "js/mirror-source-icon.js",
+    "imports": []
+   },
+   {
+    "file": "js/mirror.js",
+    "imports": [
+     "js/ambient-control.js",
+     "js/artwork-lookup.js",
+     "js/listening-source-provider.js",
+     "js/listening-state.js",
+     "js/lyrics.js?v=lyrica-20261101",
+     "js/mirror-source-icon.js",
+     "js/relay-config.js",
+     "js/spotify-auth.js",
+     "js/spotify-listening-provider.js"
+    ]
+   },
+   {
+    "file": "js/private-ticket-watch.js",
+    "imports": []
+   },
+   {
+    "file": "js/realm.js",
+    "imports": [
+     "js/archive-stats.js",
+     "js/back-nav.js"
+    ]
+   },
+   {
+    "file": "js/relay-client.js",
+    "imports": [
+     "js/relay-config.js"
+    ]
+   },
+   {
+    "file": "js/relay-config.js",
+    "imports": []
+   },
+   {
+    "file": "js/schedule-refresh.js",
+    "imports": [
+     "js/github-api.js"
+    ]
+   },
+   {
+    "file": "js/self-timeline.js",
+    "imports": [
+     "js/archive-stats.js",
+     "js/insights.js"
+    ]
+   },
+   {
+    "file": "js/setlist-prediction.js",
+    "imports": [
+     "js/warmup-setlist-model.js"
+    ]
+   },
+   {
+    "file": "js/share-photo-source.js",
+    "imports": []
+   },
+   {
+    "file": "js/sheet-gestures.js",
+    "imports": []
+   },
+   {
+    "file": "js/spotify-auth.js",
+    "imports": []
+   },
+   {
+    "file": "js/spotify-listening-provider.js",
+    "imports": [
+     "js/spotify-auth.js"
+    ]
+   },
+   {
+    "file": "js/ticket-intelligence-chart.js",
+    "imports": [
+     "js/ticket-intelligence-model.js"
+    ]
+   },
+   {
+    "file": "js/ticket-intelligence-model.js",
+    "imports": [
+     "js/ticket-official.js",
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticket-links.js",
+    "imports": []
+   },
+   {
+    "file": "js/ticket-official.js",
+    "imports": [
+     "js/ticket-links.js",
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticket-watch-panel.js",
+    "imports": [
+     "js/ticket-official.js",
+     "js/ticket-watch-store.js",
+     "js/ticket-watch.js",
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticket-watch-store.js",
+    "imports": [
+     "js/github-api.js",
+     "js/private-ticket-watch.js"
+    ]
+   },
+   {
+    "file": "js/ticket-watch.js",
+    "imports": [
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticketswap-check.js",
+    "imports": [
+     "js/github-api.js",
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticketswap-matching.js",
+    "imports": []
+   },
+   {
+    "file": "js/ticketswap-official-panel.js",
+    "imports": [
+     "js/ticket-official.js",
+     "js/ticketswap-check.js",
+     "js/ticketswap-matching.js"
+    ]
+   },
+   {
+    "file": "js/ticketswap-snapshot.js",
+    "imports": []
+   },
+   {
+    "file": "js/warmup-setlist-model.js",
+    "imports": []
+   },
+   {
+    "file": "js/warmup-setlist-request.js",
+    "imports": [
+     "js/github-api.js",
+     "js/warmup-setlist-model.js?v=festival-discovery-20261031"
+    ]
+   },
+   {
+    "file": "js/warmup-setlists.js",
+    "imports": [
+     "js/github-api.js",
+     "js/setlist-prediction.js?v=setlist-guide-20261111",
+     "js/warmup-setlist-model.js?v=festival-discovery-20261031",
+     "js/warmup-setlist-request.js?v=festival-discovery-20261031"
+    ]
+   }
+  ],
+  "workflows": [
+   {
+    "file": ".github/workflows/build-android-app.yml",
+    "name": "Build Android web-wrapper app",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": null,
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/build-android-companion.yml",
+    "name": "Build Android companion APK",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "GITHUB_TOKEN"
+    ]
+   },
+   {
+    "file": ".github/workflows/cache-share-photos.yml",
+    "name": "Cache concert share photos",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "45 5 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/discover-concerts-full.yml",
+    "name": "Discover concerts (daily deep refresh)",
+    "triggers": [
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "0 7 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "LASTFM_API_KEY",
+     "LASTFM_USER"
+    ]
+   },
+   {
+    "file": ".github/workflows/discover-concerts.yml",
+    "name": "Discover concerts",
+    "triggers": [
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "0 13,19 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "LASTFM_API_KEY",
+     "LASTFM_USER"
+    ]
+   },
+   {
+    "file": ".github/workflows/dismiss-concert.yml",
+    "name": "Dismiss concert",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/enrich-artist-images.yml",
+    "name": "Enrich artist images",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "30 5 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/enrich-concert-schedules.yml",
+    "name": "Refresh concert schedules",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "17,47 * * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "GITHUB_TOKEN"
+    ]
+   },
+   {
+    "file": ".github/workflows/fetch-artist-origins.yml",
+    "name": "Fetch artist origins",
+    "triggers": [
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "0 3 * * 1"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/fetch-identity.yml",
+    "name": "Fetch identity",
+    "triggers": [
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "15 6,18 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "LASTFM_API_KEY",
+     "LASTFM_USER"
+    ]
+   },
+   {
+    "file": ".github/workflows/fetch-listening-history.yml",
+    "name": "Fetch listening history",
+    "triggers": [
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "30 4 * * 1"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "LASTFM_API_KEY",
+     "LASTFM_USER"
+    ]
+   },
+   {
+    "file": ".github/workflows/fetch-setlists.yml",
+    "name": "Fetch setlists",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "0 4 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "SETLISTFM_API_KEY"
+    ]
+   },
+   {
+    "file": ".github/workflows/fetch-warmup-setlists.yml",
+    "name": "Fetch requested warm-up setlists",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "25 4 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "SETLISTFM_API_KEY"
+    ]
+   },
+   {
+    "file": ".github/workflows/generate-supabase-migration.yml",
+    "name": "Generate Supabase migration",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/import-concert.yml",
+    "name": "Import concert to archive",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/paperworld-verify.yml",
+    "name": "Paperworld trusted verify",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/plan-concert.yml",
+    "name": "Plan concert",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/refresh-official-tickets.yml",
+    "name": "Refresh official ticket offers",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/refresh-ticketswap.yml",
+    "name": "Refresh TicketSwap for Going",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "PARSE_API_KEY",
+     "TICKET_WATCH_PRIVATE_TOKEN"
+    ]
+   },
+   {
+    "file": ".github/workflows/search-concerts.yml",
+    "name": "Search a concert",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "GITHUB_TOKEN",
+     "LASTFM_API_KEY"
+    ]
+   },
+   {
+    "file": ".github/workflows/test-official-festivals.yml",
+    "name": "Test official festival sources",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-paperworld-trusted-verify.yml",
+    "name": "Paperworld trusted verifier pre-merge tests",
+    "triggers": [
+     "pull_request"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-ticketswap.yml",
+    "name": "Test TicketSwap",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "PARSE_API_KEY"
+    ]
+   },
+   {
+    "file": ".github/workflows/tests.yml",
+    "name": "Tests",
+    "triggers": [
+     "pull_request",
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/ticket-watch.yml",
+    "name": "Smart Ticket Watch",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": [
+     "PARSE_API_KEY",
+     "TICKET_WATCH_PRIVATE_TOKEN"
+    ]
+   }
+  ],
+  "dataFiles": [
+   {
+    "file": "data/archive.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "concerts",
+     "meta"
+    ],
+    "metaKeys": [
+     "lastUpdated",
+     "recoveredFrom",
+     "totalConcerts"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/artist-images.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "artists",
+     "meta"
+    ],
+    "metaKeys": [
+     "lastUpdated",
+     "totalArtists",
+     "withImage"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/artist-origins.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "artists"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/concert-search-request.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artist",
+     "id",
+     "place",
+     "requestedAt"
+    ],
+    "timestampFields": [
+     "requestedAt"
+    ]
+   },
+   {
+    "file": "data/config.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "discovery",
+     "location",
+     "scoring"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/festival-images.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "editions",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/festivalinfo-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "editions",
+     "months"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/identity.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "artistCounts",
+     "meta",
+     "profile",
+     "recentTracks",
+     "topAlbums",
+     "topArtistsMonth",
+     "topArtistsOverall",
+     "topTracks",
+     "topTracksByArtist"
+    ],
+    "metaKeys": [
+     "artistCountsComplete",
+     "lastUpdated",
+     "lastfmUser"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/listening-timeseries.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "artists",
+     "meta"
+    ],
+    "metaKeys": [
+     "backfillComplete",
+     "doneWeeks",
+     "lastUpdated",
+     "weekStarts",
+     "weeksAvailable",
+     "weeksFetched"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/official-festival-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "editions",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/official-ticket-offers.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "entries",
+     "providerBackoff",
+     "updatedAt",
+     "version"
+    ],
+    "timestampFields": [
+     "updatedAt"
+    ]
+   },
+   {
+    "file": "data/official-ticket-requests.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "requests",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/planned.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "concerts",
+     "meta"
+    ],
+    "metaKeys": [
+     "lastUpdated",
+     "note"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/podiuminfo-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "entries",
+     "note"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/podiuminfo-day-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "entries",
+     "note"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/recommendation-history.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "dismissed",
+     "dismissedIds",
+     "notAttendedIds",
+     "note",
+     "plannedIds"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/recommendations.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "concerts",
+     "meta"
+    ],
+    "metaKeys": [
+     "crawl",
+     "festivals",
+     "generatedBy",
+     "lastUpdated",
+     "runStatus"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/setlists.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "$schema",
+     "meta",
+     "setlists"
+    ],
+    "metaKeys": [
+     "checked",
+     "errors",
+     "lastUpdated",
+     "references",
+     "remaining",
+     "stoppedReason",
+     "withSetlist"
+    ],
+    "timestampFields": [
+     "meta.lastUpdated"
+    ]
+   },
+   {
+    "file": "data/share-photos.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "photos",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/ticketswap-credits.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "blockedUntil",
+     "days",
+     "endpoints",
+     "remaining",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/ticketswap-requests.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "requests",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/ticketswap.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "entries",
+     "updatedAt",
+     "version"
+    ],
+    "timestampFields": [
+     "updatedAt"
+    ]
+   },
+   {
+    "file": "data/warmup-setlist-requests.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "requests",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/warmup-setlists.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "concerts",
+     "meta",
+     "version"
+    ],
+    "metaKeys": [
+     "autoChecked",
+     "checked",
+     "errors",
+     "pending",
+     "updatedAt"
+    ],
+    "timestampFields": [
+     "meta.updatedAt"
+    ]
+   }
+  ],
+  "hosts": {
+   "client": [
+    "accounts.spotify.com",
+    "api.github.com",
+    "api.lyrics.ovh",
+    "api.spotify.com",
+    "coverartarchive.org",
+    "fonts.googleapis.com",
+    "fonts.gstatic.com",
+    "github.com",
+    "itunes.apple.com",
+    "lrclib.net",
+    "lsnhmthhtjinyidnojiq.supabase.co",
+    "lyrics.ovh",
+    "musicbrainz.org",
+    "open.spotify.com",
+    "raw.githubusercontent.com",
+    "test-0k.onrender.com",
+    "www.google.com",
+    "www.setlist.fm"
+   ],
+   "scripts": [
+    "api.deezer.com",
+    "api.github.com",
+    "api.parse.bot",
+    "api.setlist.fm",
+    "github.com",
+    "musicbrainz.org",
+    "pelagic-records.com",
+    "roadburn.com",
+    "ws.audioscrobbler.com",
+    "www.festivalinfo.nl",
+    "www.graspop.be",
+    "www.last.fm",
+    "www.more.com",
+    "www.podiuminfo.nl",
+    "www.songkick.com",
+    "www.ticketswap.com",
+    "www.tivolivredenburg.nl",
+    "www.ziggodome.nl"
+   ]
+  },
+  "android": {
+   "companion": true,
+   "webWrapper": true
+  },
+  "paperworld": {
+   "projectId": "listening",
+   "directorId": "listening-director",
+   "allowedPaths": [
+    "css/",
+    "js/",
+    "scripts/",
+    "server/",
+    "tests/",
+    "workers/"
+   ],
+   "protectedPaths": [
+    ".github/",
+    ".paperworld/",
+    "node_modules/",
+    "package-lock.json",
+    "package.json"
+   ],
+   "requiredTestIds": [
+    "festival_discovery",
+    "festival_revisit",
+    "identity_profile",
+    "setlist_resolver"
+   ],
+   "maxFiles": 10
+  },
+  "issues": [],
+  "complete": true
+ },
+ "friends": {
+  "repository": "mr-tanq/listening-mirror-friends",
+  "sha": "08bd68d8af68e9fdd5a6f971b2f8ab85674441c0",
+  "views": [
+   {
+    "id": "nav-archive",
+    "label": "Archive"
+   },
+   {
+    "id": "nav-tonight",
+    "label": "Tonight"
+   }
+  ],
+  "settings": {
+   "button": true,
+   "fields": []
+  },
+  "modules": [
+   {
+    "file": "js/app.js",
+    "imports": [
+     "js/artist-images.js?v=artist-photo-validation-v1",
+     "js/deciding-deck.js?v=multi-photo-fallback-v1",
+     "js/image-fallback-chain.js?v=multi-photo-fallback-v1",
+     "js/image-load-diagnostics.js?v=rendered-v3",
+     "js/model.js?v=festival-lineup-fallback-v1",
+     "js/onboarding.js?v=discovery-v5",
+     "js/taste-engine.js?v=discovery-v5",
+     "js/verified-official-artwork.js?v=official-fixes-v1"
+    ]
+   },
+   {
+    "file": "js/artist-images.js",
+    "imports": []
+   },
+   {
+    "file": "js/deciding-deck.js",
+    "imports": [
+     "js/image-fallback-chain.js?v=multi-photo-fallback-v1",
+     "js/image-load-diagnostics.js?v=rendered-v3",
+     "js/model.js?v=photo-recovery-v2"
+    ]
+   },
+   {
+    "file": "js/image-fallback-chain.js",
+    "imports": [
+     "js/model.js?v=photo-recovery-v2"
+    ]
+   },
+   {
+    "file": "js/image-load-diagnostics.js",
+    "imports": []
+   },
+   {
+    "file": "js/model.js",
+    "imports": []
+   },
+   {
+    "file": "js/onboarding.js",
+    "imports": [
+     "js/model.js?v=city-scope-v4",
+     "js/taste-engine.js?v=city-scope-v4"
+    ]
+   },
+   {
+    "file": "js/taste-engine.js",
+    "imports": [
+     "js/model.js?v=city-scope-v4"
+    ]
+   },
+   {
+    "file": "js/verified-official-artwork.js",
+    "imports": [
+     "js/artist-images.js"
+    ]
+   }
+  ],
+  "workflows": [
+   {
+    "file": ".github/workflows/audit-nl-venue-images.yml",
+    "name": "Audit NL venue artwork (read-only)",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/probe-venue-sources.yml",
+    "name": "Probe official NL venue sources (read-only research)",
+    "triggers": [
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-commons-categories.yml",
+    "name": "Test artist category photo matching",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-commons-depicts.yml",
+    "name": "Test Commons identity photo matching",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-deciding-images.yml",
+    "name": "Test Deciding image recovery",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-display-image-audit.yml",
+    "name": "Verify display image audit",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-podiuminfo-images.yml",
+    "name": "Test Podiuminfo image recovery",
+    "triggers": [
+     "pull_request",
+     "push"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-reviewed-official-artwork.yml",
+    "name": "Test reviewed official concert images",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-venue-direct-links.yml",
+    "name": "Test official event direct-link images",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-venue-quality.yml",
+    "name": "Test venue event quality",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-wikidata-deezer.yml",
+    "name": "Test Wikidata Deezer artist IDs",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/test-wikimedia-photos.yml",
+    "name": "Test licensed artist photos",
+    "triggers": [
+     "pull_request",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/update-events.yml",
+    "name": "Update event catalog",
+    "triggers": [
+     "push",
+     "schedule",
+     "workflow_dispatch"
+    ],
+    "schedules": [
+     "19 5 * * *"
+    ],
+    "declaredPermissions": {
+     "contents": "write"
+    },
+    "secrets": []
+   },
+   {
+    "file": ".github/workflows/validate-frontend.yml",
+    "name": "Validate Friends Edition",
+    "triggers": [
+     "push",
+     "workflow_dispatch"
+    ],
+    "schedules": [],
+    "declaredPermissions": {
+     "contents": "read"
+    },
+    "secrets": []
+   }
+  ],
+  "dataFiles": [
+   {
+    "file": "data/artist-identities.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artists",
+     "attempted",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/artist-image-overrides.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "block",
+     "note",
+     "pin"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/artist-images.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artists",
+     "attempted",
+     "audioDbAttempted",
+     "version",
+     "wikimediaAttempted"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/artist-tags.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artists"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/artist-watchlist.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artists"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/curated-genres.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "artists",
+     "note",
+     "schema"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/discovery-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "concert",
+     "day",
+     "festival"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/display-image-audit.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "auditedFor",
+     "byCountry",
+     "catalogUpdatedAt",
+     "caveat",
+     "definition",
+     "generatedAt",
+     "missingNext14Days",
+     "missingNext14DaysSamples",
+     "missingOtherSamples",
+     "missingReasons",
+     "providerDiagnostics",
+     "reviewedOfficialArtworkApplied",
+     "totals",
+     "version"
+    ],
+    "timestampFields": [
+     "catalogUpdatedAt",
+     "generatedAt"
+    ]
+   },
+   {
+    "file": "data/editorial-supplements.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "events",
+     "notes",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/events.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "coverage",
+     "events",
+     "source",
+     "updatedAt",
+     "venueSources"
+    ],
+    "timestampFields": [
+     "updatedAt"
+    ]
+   },
+   {
+    "file": "data/nl-venue-sources.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "note",
+     "venues"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/partner-feeds.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "providers"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/podiuminfo-image-cache.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "entries",
+     "hostAccess"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/source-audit.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "auditedFor",
+     "catalogUpdatedAt",
+     "greekPublished",
+     "imageCoverage",
+     "imageCoverageByCountry",
+     "sources",
+     "technopolisMusic",
+     "topGreekVenues",
+     "totalPublished",
+     "venueAdapters",
+     "venueWarnings"
+    ],
+    "timestampFields": [
+     "catalogUpdatedAt"
+    ]
+   },
+   {
+    "file": "data/venue-events.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "venues",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/venue-image-candidates.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "candidates",
+     "generatedAt",
+     "note"
+    ],
+    "timestampFields": [
+     "generatedAt"
+    ]
+   },
+   {
+    "file": "data/venue-registry.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "note",
+     "schema",
+     "venues"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/verified-event-images.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "note",
+     "records",
+     "version"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/verified-events.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "events",
+     "note"
+    ],
+    "timestampFields": []
+   },
+   {
+    "file": "data/verified-official-artwork.json",
+    "shape": "object",
+    "schema": "known",
+    "keys": [
+     "note",
+     "records",
+     "version"
+    ],
+    "timestampFields": []
+   }
+  ],
+  "hosts": {
+   "client": [
+    "fonts.googleapis.com",
+    "fonts.gstatic.com"
+   ],
+   "scripts": [
+    "api.deezer.com",
+    "athens-technopolis.gr",
+    "baroeg.nl",
+    "bibelot.net",
+    "commons.wikimedia.org",
+    "gagarin205.gr",
+    "github.com",
+    "itunes.apple.com",
+    "musicbrainz.org",
+    "patronaat.nl",
+    "www.013.nl",
+    "www.anclub.gr",
+    "www.bibelot.net",
+    "www.dbs.nl",
+    "www.dbstudio.nl",
+    "www.deezer.com",
+    "www.doornroosje.nl",
+    "www.effenaar.nl",
+    "www.floyd.gr",
+    "www.fuzzclub.gr",
+    "www.grenswerk.nl",
+    "www.melkweg.nl",
+    "www.more.com",
+    "www.paard.nl",
+    "www.paradiso.nl",
+    "www.patronaat.nl",
+    "www.podiuminfo.nl",
+    "www.rocking.gr",
+    "www.theaudiodb.com",
+    "www.tivolivredenburg.nl",
+    "www.vera-groningen.nl",
+    "www.wikidata.org"
+   ]
+  },
+  "android": {
+   "companion": false,
+   "webWrapper": false
+  },
+  "issues": [],
+  "complete": true
+ }
+}

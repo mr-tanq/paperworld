@@ -123,6 +123,10 @@ on:
       - 'tests/skill-ab-runner.test.cjs'
       - 'tests/skill-version-monitor.test.cjs'
       - 'scripts/skill-rollback-check.cjs'
+      - 'scripts/listening-inventory.cjs'
+      - 'server/project-knowledge/**'
+      - 'tests/listening-inventory.test.cjs'
+      - 'tests/fixtures/listening-inventory/**'
       - 'js/skill-proposals.js'
       - 'js/town-hall-interior.js'
       - 'town-hall.css'
@@ -317,6 +321,7 @@ jobs:
             tests/skill-proposal-decisions.test.cjs \
             tests/skill-ab-runner.test.cjs \
             tests/skill-version-monitor.test.cjs \
+            tests/listening-inventory.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \

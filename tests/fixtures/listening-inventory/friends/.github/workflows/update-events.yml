@@ -1,0 +1,14 @@
+name: Update event catalog
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '19 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  catalog:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo synthetic

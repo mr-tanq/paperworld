@@ -1,0 +1,14 @@
+name: Discover concerts
+on:
+  schedule:
+    - cron: "0 13,19 * * *" # twice a day
+  workflow_dispatch: {}
+permissions:
+  contents: write
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    steps:
+      - run: node scripts/discover.mjs
+        env:
+          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
