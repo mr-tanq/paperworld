@@ -127,6 +127,9 @@ on:
       - 'server/project-knowledge/**'
       - 'tests/listening-inventory.test.cjs'
       - 'tests/listening-health.test.cjs'
+      - 'tests/luna-inspector.test.cjs'
+      - 'scripts/luna-inspector.cjs'
+      - '.github/workflows/luna-app-inspector.yml'
       - 'scripts/listening-health.cjs'
       - '.github/workflows/luna-data-health.yml'
       - 'tests/fixtures/listening-inventory/**'
@@ -326,6 +329,7 @@ jobs:
             tests/skill-version-monitor.test.cjs \
             tests/listening-inventory.test.cjs \
             tests/listening-health.test.cjs \
+            tests/luna-inspector.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -423,6 +427,8 @@ jobs:
         run: node tests/browser/skills-v2-ab.browser.cjs
       - name: V2 monitoring and rollback proposals on a phone viewport
         run: node tests/browser/skills-v2-monitoring.browser.cjs
+      - name: Luna Inspector blocks forbidden requests before they leave the browser (synthetic apps)
+        run: node tests/browser/luna-inspector.browser.cjs
       - name: Dave private training dashboard on a phone viewport
         run: node tests/browser/dave-dashboard.browser.cjs
 

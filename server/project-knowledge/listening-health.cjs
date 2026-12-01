@@ -142,7 +142,8 @@ function evaluateHealth({now,inventory,scheduleSource='checkouts',files={},runs=
  const checks=[];
  const add=(id,area,repo,status,reason,evidence={})=>{
   if(!STATES.includes(status))throw Error('bad_state');if(!/^[a-z][a-z0-9_]{0,60}$/.test(reason))throw Error('bad_reason');
-  checks.push({id,area,repo,status,reason,evidence:safeEvidence(evidence)});
+  // `state` = the shared Luna vocabulary (luna-report-contract.cjs); for L2 it equals the status.
+  checks.push({id,area,repo,status,state:status,reason,evidence:safeEvidence(evidence)});
  };
  // Run one check; malformed input becomes `unknown` with the problem, never a crash.
  const guard=(id,area,repo,fn)=>{
@@ -354,6 +355,6 @@ function evaluateHealth({now,inventory,scheduleSource='checkouts',files={},runs=
  });
  checks.sort((a,b)=>a.id.localeCompare(b.id));
  const summary=Object.fromEntries(STATES.map(s=>[s,checks.filter(c=>c.status===s).length]));
- return {schema:REPORT_SCHEMA,generatedAt:iso(NOW),scheduleSource:schedEv.scheduleFrom,summary,checks};
+ return {schema:REPORT_SCHEMA,kind:'data_health',generatedAt:iso(NOW),scheduleSource:schedEv.scheduleFrom,summary,checks};
 }
 module.exports=Object.freeze({evaluateHealth,maxGapMinutes,parseCron,safeEvidence,PRODUCERS,FRESHNESS,EVIDENCE,STATES,REPORT_SCHEMA});

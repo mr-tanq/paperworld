@@ -1610,3 +1610,30 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
      - run outcomes are still judged.
   - The CLI prints `health_failed: <code>` and exits 2 on an unexpected error. This surfaced a path-length bug in the workflow validator, which failed closed and is now fixed.
   - Report schema is now `paperworld-listening-health-v2`. Tests: `tests/listening-health.test.cjs` has 18, with regression tests for all six points, including an incomplete current inventory falling back to the stored one. `npm test` passes 1269/1269. Golden baseline unchanged (24 cases).
+
+## 2026-12-01 — Luna 2.0, L3: Production Application Inspector (manual workflow only; read-only)
+- **Scope:** Playwright inspection of the live Listening Mirror (`https://mr-tanq.github.io/concerts/`) and Friends Edition, on a Pixel 7 and a 1280×800 desktop. No AI call, no prompt change, no schedule, no new secret, no write to the apps, no cost.
+- **Network policy** (`server/project-knowledge/inspector-policy.cjs`, pure, default deny):
+  - Every browser request is decided before it is sent: exact host, path prefix, method (GET/HEAD only) and resource type. The app may use only its own base path on its Pages host. Fonts and listed image CDNs are images or fonts only.
+  - Always denied: auth and write endpoints (GitHub API, github.com, Spotify, Supabase, even with GET), other methods, WebSockets, service workers, unknown hosts, other paths, redirects to anything not allowed.
+  - **Redirects are followed by the Inspector, hop by hop, each hop decided; the browser never receives a 3xx.** The first version handed 3xx responses to the browser; the browser test showed the browser then requested the redirect target **outside** the policy. Fixed, and guarded by a bypass detector: every http(s) request the browser issues must have been decided, otherwise `inspector_error: policy_bypass_detected`.
+- **Inspector** (`scripts/luna-inspector.cjs`):
+  - **Clean context:** no credentials, storage or permissions; service workers blocked by the context and `register()` refused in the page; WebSockets answered locally and closed (never connected); popups closed; dialogs dismissed.
+  - **Read-only clicks only:** tab buttons from the L1 inventory, the Settings button, Escape or the listed close button (`#set-close`). Nothing is typed, filled or saved.
+  - **Measures** load, each view (shown, empty, stuck loading state, horizontal overflow, broken images among ALLOWED images), Settings open/close, Back, page errors and console errors. Console errors caused by the Inspector's own blocking are counted separately, not blamed on the app. Visible buttons are inventoried as counts only.
+  - **Never keeps** a screenshot, page text, label, URL or console text.
+- **Judging** (`server/project-knowledge/inspector-checks.cjs`):
+  - **Statuses:** `pass`, `fail` (confirmed by a SECOND fresh run), `not_tested` (unreachable, behind onboarding, a failure not confirmed), `blocked` (stopped by the policy), `inspector_error` (the Inspector's own problem, never counted against the app).
+  - A first-run failure that passes on re-check is `pass` (`passed_on_recheck`, `firstAttempt: fail`).
+  - Evidence is a strict per-field allowlist.
+- **Deployed vs latest main:** proven only by the newest GitHub Pages deployment whose latest status is `success` (deployments API, GET). Live-file vs main-blob content comparison is reported but proves no commit. Otherwise `deployment.<repo>` is `not_tested: deployed_version_unknown`.
+- **One report contract with L2** (`luna-report-contract.cjs`):
+  - every report has `kind` (`data_health` | `app_inspection`);
+  - every check has its own `status` plus a shared `state` (ok/warning/fail/stale/unknown) from a fixed table, where anything unverified is `unknown`;
+  - `validateReport` fails closed. L2 now also emits `kind` and `state` (additive).
+- **`.github/workflows/luna-app-inspector.yml`:** `workflow_dispatch` only, `contents: read`, default token, fresh public checkouts without persisted credentials, Playwright 1.49.1 Chromium only. Artifact: JSON report only (no screenshots or traces), 7 days.
+- **Local run (1 Dec 2026):** the deployments API proved the deployed commit equals the latest main for both repos (`dbeee9f5`, `08bd68d8`). `github.io` is not reachable from this sandbox, so the page checks are `not_tested: site_unreachable`, as designed. The real inspection runs in Actions.
+- **Tests:**
+  - `tests/luna-inspector.test.cjs` (9): the policy table, every status, double confirmation, deployment proof, evidence allowlist, the contract for L2 and L3, inventory views, read-only clicks only, the workflow.
+  - `tests/browser/luna-inspector.browser.cjs` (new CI step): synthetic apps served by a recording transport. It proves that GitHub API PUT/GET, Spotify, Supabase, POST, `sendBeacon`, WebSocket, service worker, unknown hosts, other paths, an unapproved redirect and the Settings "Connect" button never reach the transport, and that no request bypassed the policy. It also covers confirmed failures, a non-repeating failure, an onboarding-blocked app, browser unavailable and an unreachable site.
+- `npm test` passes 1278/1278. Golden baseline unchanged (24 cases).
