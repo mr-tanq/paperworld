@@ -1,0 +1,53 @@
+name: Luna data health (manual)
+# Luna 2.0, L2 — deterministic Listening Mirror data health. MANUAL ONLY:
+# no schedule, no secrets of its own, read-only token, no AI, no notification.
+# It reads the two public repositories (fresh checkouts, proven before use) and
+# their recent workflow runs, and uploads a report of safe aggregates.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: luna-data-health
+  cancel-in-progress: false
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout Listening Mirror (read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/concerts
+          ref: main
+          path: checkouts/concerts
+          persist-credentials: false
+      - name: Checkout Friends Edition (read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/listening-mirror-friends
+          ref: main
+          path: checkouts/friends
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Evaluate data health (no AI)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/listening-health.cjs
+          --concerts checkouts/concerts
+          --friends checkouts/friends
+          --out luna-data-health.json
+          --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report (aggregates only, 7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-data-health
+          path: luna-data-health.json
+          retention-days: 7
+          if-no-files-found: error

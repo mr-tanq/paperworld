@@ -1541,3 +1541,47 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - The workflow reader is documented and named as a LIMITED inventory parser: `declaredPermissions` holds top-level only, and it is not a permission or security validator (tested).
   - Inventory schema is now `paperworld-listening-inventory-v2`, regenerated through the proven CLI. It is complete, with no issues; every data file is known, with no unknown keys.
   - `tests/listening-inventory.test.cjs` now has 12 tests. New ones cover real local git checkouts for provenance (wrong HEAD, wrong origin, sub-folder, not git, modified/untracked/staged/ignored files, `node_modules` allowed), small data-keyed maps (known and unknown files), per-repo allowlist, symlinked files and folders, incomplete inventories in diff and CLI, and read-only git usage.
+
+## 2026-12-01 — Luna 2.0, L2: Data Health Monitor (manual workflow only; nothing activated)
+- **Scope:** deterministic data health for Listening Mirror and Friends Edition. No AI call, no prompt change, no schedule, no notification, no new secret, no cost.
+- **`server/project-knowledge/listening-health.cjs`** (pure): `evaluateHealth({now, inventory, files, runs, drift, previous?})` returns checks with five states.
+  - **States:**
+    - `ok`: checked and fine.
+    - `warning`: partly degraded, or one failed run.
+    - `fail`: a verified failure, e.g. two consecutive failed runs, a FAILED run status, an empty profile or catalog, or most lookups failed.
+    - `stale`: data or a schedule older than two of its own intervals.
+    - `unknown`: not checked. A read problem is always `unknown`, never `fail`.
+  - **Every check has evidence made of safe aggregates only:** counts, booleans, ISO times, workflow paths and fixed reason codes. `safeEvidence` enforces this and fails closed. Names, artists, venues, notes, users, tokens and raw output are refused.
+  - **Freshness** is measured against the workflows' own crons, from the L1 inventory. The longest weekly gap is used, taking the union when two workflows feed one file (discovery: 12 h). Old data while the producer ran successfully recently is a `warning` ("nothing new committed"), not `stale`.
+  - **Actions:** scheduled workflows plus data writers on push, judged from their recent `main` runs. Runs still in progress are not judged. A schedule under 1 hour (GitHub delays these) is a `warning` until a whole day passes without any run, then `stale`.
+  - **Other checks:**
+    - discovery run report (crawl and festival counts; an unknown status value becomes `OTHER`);
+    - Last.fm/Self profile and history backfill;
+    - TicketSwap: a paused budget is a warning, not a failure;
+    - official offers: providers backing off are counted, not named;
+    - setlists and warm-up setlists;
+    - duplicates and completeness (duplicate ids, duplicate events over 2%, missing required fields, a declared total that does not match);
+    - Friends coverage (empty catalog, a country without events, feed error as a boolean, audit vs catalog, an optional drop over 20% against a previous report);
+    - L1 inventory drift.
+- **`scripts/listening-health.cjs`** (collector):
+  - It proves the two checkouts first (the L1 provenance) and reads data files without following symlinks.
+  - It GETs recent runs from `api.github.com` only, with redirects refused and an optional read-only token.
+  - It computes L1 drift against the stored inventory.
+  - It writes the report and an optional Markdown summary. An unproven checkout makes its checks `unknown`; the report is still written.
+- **`.github/workflows/luna-data-health.yml`:**
+  - `workflow_dispatch` only, `permissions: contents: read`, the default `github.token` (no new secret);
+  - fresh checkouts of both public repos with `persist-credentials: false`;
+  - the report uploaded as an artifact for 7 days, aggregates only.
+- **L1 follow-up:** a symlinked folder anywhere on a path (e.g. `.github`, `js`, or a folder inside `scripts/`) is reported once at that folder and nothing below it is read. The reader checks every path component.
+- **First real run (local, 1 Dec 2026):** 31 ok, 2 warnings, 0 fail, 0 stale, 0 unknown.
+  - `enrich-concert-schedules` declares a run every 30 minutes but actually runs about 3 times a day (latest scheduled runs 10:37 and 23:42 UTC).
+  - `identity.meta.artistCountsComplete` is false.
+- **Tests:** `tests/listening-health.test.cjs` (15) covers every check and every state with synthetic data:
+  - cron gaps (unions, weekends, unsupported rules);
+  - unreadable sources as unknown;
+  - privacy (no names in reports, unsafe evidence refused);
+  - the collector on real local git checkouts with a fake API (GET only, PR runs ignored, unproven checkout unknown);
+  - API errors as unknown with a code, redirects refused;
+  - the workflow is manual, read-only and has no secrets.
+  - `tests/listening-inventory.test.cjs` has a new symlinked-folder test.
+- `npm test` passes 1266/1266. Golden baseline unchanged (24 cases).

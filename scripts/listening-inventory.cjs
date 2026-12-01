@@ -81,4 +81,4 @@ function run(argv,{log=console.log,err=console.error,git=gitRunner}={}){
  return 1;
 }
 if(require.main===module)process.exitCode=run(process.argv.slice(2));
-module.exports={run,verifyCheckout,githubRepo};
+module.exports={run,verifyCheckout,githubRepo,gitRunner};

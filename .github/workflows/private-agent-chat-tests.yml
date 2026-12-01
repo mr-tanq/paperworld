@@ -126,6 +126,9 @@ on:
       - 'scripts/listening-inventory.cjs'
       - 'server/project-knowledge/**'
       - 'tests/listening-inventory.test.cjs'
+      - 'tests/listening-health.test.cjs'
+      - 'scripts/listening-health.cjs'
+      - '.github/workflows/luna-data-health.yml'
       - 'tests/fixtures/listening-inventory/**'
       - 'js/skill-proposals.js'
       - 'js/town-hall-interior.js'
@@ -322,6 +325,7 @@ jobs:
             tests/skill-ab-runner.test.cjs \
             tests/skill-version-monitor.test.cjs \
             tests/listening-inventory.test.cjs \
+            tests/listening-health.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
