@@ -100,6 +100,25 @@
    if(rows.length>1||rows.some(r=>r.session_date!==date))throw Error('Invalid training response');
    return rows[0]||null;
   }
+  // A chat follow-up cannot change exercises, status, date, or original pain.
+  async function updateDaveFollowup(draft,expectedUpdatedAt){
+   const owner=ownerId(),date=draft?.session_date;
+   if(!owner||!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||typeof expectedUpdatedAt!=='string'||!expectedUpdatedAt)throw Error('Reload session first');
+   const data={};
+   if(Object.hasOwn(draft,'pain_next_day')){
+    if(!Number.isInteger(draft.pain_next_day)||draft.pain_next_day<0||draft.pain_next_day>10)throw Error('Invalid pain');
+    data.pain_next_day=draft.pain_next_day;
+   }
+   if(Object.hasOwn(draft,'swelling_next_day')){
+    if(typeof draft.swelling_next_day!=='boolean')throw Error('Invalid swelling');
+    data.swelling_next_day=draft.swelling_next_day;
+   }
+   if(!Object.keys(data).length)throw Error('No follow-up fields');
+   const filter='&owner_id=eq.'+encodeURIComponent(owner)+'&session_date=eq.'+encodeURIComponent(date)+'&updated_at=eq.'+encodeURIComponent(expectedUpdatedAt)+'&status=neq.skipped';
+   const rows=await daveOwnerWrite(owner,daveLogPath+'?select='+daveLogFields+filter,{method:'PATCH',data,extra:{Prefer:'return=representation'}});
+   if(ownerId()!==owner||!Array.isArray(rows)||rows.length!==1||rows[0].session_date!==date||Object.keys(data).some(k=>rows[0][k]!==data[k]))throw Error('Follow-up not verified');
+   return rows[0];
+  }
   async function saveDaveTraining(entry,{existing=false,expectedUpdatedAt=null}={}){
    const owner=ownerId();if(!owner||!/^\d{4}-\d{2}-\d{2}$/.test(entry?.session_date||''))throw Error('Invalid session');
    const date=entry.session_date;
@@ -1255,7 +1274,7 @@
     throw error;
    }
   }
-  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,daveCalendarDetails,listDaveStrength,saveDaveStrength,
+  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
