@@ -457,6 +457,7 @@ window.PaperworldCloudUI={
  listDaveStrength:()=>client.listDaveStrength(),
  saveDaveStrength:(entry,options)=>client.saveDaveStrength(entry,options),
  listDaveTraining:()=>client.listDaveTraining(),
+ getDaveTraining:date=>client.getDaveTraining(date),
  saveDaveTraining:(entry,options)=>client.saveDaveTraining(entry,options),
  listDirectorMemory:(projectId)=>client.listDirectorMemory(projectId),
  reviewDirectorMemory:(args)=>client.reviewDirectorMemory(args),
