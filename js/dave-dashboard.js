@@ -68,7 +68,7 @@ function mount(host,ui){
  const calendarOut=block('Ο κύκλος σου','Τοπική ώρα του αποθηκευμένου προγράμματος.');
  const logOut=block('Προπονήσεις & πόνος','Τελευταίες 30 ημερολογιακές ημέρες · μόνο καταχωρισμένα δεδομένα.');
  const loadOut=block('Επιβάρυνση ανά άσκηση','Μέγιστα καταχωρισμένα κιλά ανά ημέρα, για την ίδια ονομασία και πλευρά. Δεν είναι μέτρηση δύναμης.');
- const strengthOut=block('Μετρήσεις δύναμης','Νιούτον (N) · LSI = αριστερά / δεξιά × 100. Συγκρίνεις μόνο με ίδιο πρωτόκολλο και θέση μέτρησης.');
+ const strengthOut=block('Μετρήσεις δύναμης','Έως 180 διαθέσιμες μετρήσεις · Νιούτον (N) · LSI = αριστερά / δεξιά × 100. Συγκρίνεις μόνο με ίδιο πρωτόκολλο και θέση μέτρησης.');
  const memoryOut=block('Εγκεκριμένο πρόγραμμα & στόχοι','Ακριβές κείμενο από την ιδιωτική μνήμη του Dave — όχι νέα συνταγογράφηση.');
  const status=el('p','pw-section-hint');status.setAttribute('role','status');
  const refresh=btn('Ανανέωση ημερολογίου και μετρήσεων',()=>void refreshPrivate());host.append(refresh,status);
@@ -147,7 +147,7 @@ function mount(host,ui){
    const goal=r.target_left_n??b.target_left_n;
    if(goal!==null&&goal!==undefined)meter(card,'Στόχος',goal,max,'goal');
    card.append(el('p','','LSI '+fmt(x.lsi,1)+'%'));
-   if(x.delta!==null)card.append(el('p','pw-section-hint','Αρχική '+b.measured_on+': '+value(b.left_n)+' N / '+value(b.right_n)+' N · Μεταβολή αριστερά '+(x.delta>=0?'+':'')+fmt(x.delta,1)+'% (αν ίδιο πρωτόκολλο).'));
+   if(x.delta!==null)card.append(el('p','pw-section-hint','Πρώτη διαθέσιμη '+b.measured_on+': '+value(b.left_n)+' N / '+value(b.right_n)+' N · Μεταβολή αριστερά '+(x.delta>=0?'+':'')+fmt(x.delta,1)+'% (αν ίδιο πρωτόκολλο).'));
    strengthList.append(card);
   }
   for(const r of measurements){const item=el('div','pw-dave-history');item.append(el('span','',r.measured_on+' · '+MUSCLES[r.muscle]+' · '+value(r.left_n)+' / '+value(r.right_n)+' N'),btn('Διόρθωση',()=>{edit(r);details.open=true}));strengthList.append(item)}
