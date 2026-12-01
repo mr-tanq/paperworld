@@ -7,7 +7,7 @@ const ROOT=path.resolve(__dirname,'..','..');
  const browser=await chromium.launch();
  try{
   const page=await browser.newPage({...devices['Pixel 7']});
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
+  const errors=[];page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack||''}));
   await page.route('**/*',r=>r.request().url().startsWith('file:')?r.continue():r.abort());
   await page.goto('file://'+path.join(ROOT,'index.html'));
   await page.waitForFunction(()=>window.PaperworldWorkspace&&window.PaperworldDaveDashboard&&window.PaperworldDaveLog);
@@ -42,7 +42,13 @@ const ROOT=path.resolve(__dirname,'..','..');
   assert.equal(await center.evaluate(x=>x.scrollWidth<=x.clientWidth+2),true,'no horizontal overflow');
   await page.evaluate(()=>window.PaperworldWorkspace.close());
   assert.equal(await page.locator('.pw-dave-center').count(),0,'private panel removed on close');
-  assert.deepEqual(errors,[]);
-  console.log('Dave mobile dashboard OK');
+  // file:// makes the existing village sprite canvas cross-origin in Chromium.
+  // The other offline browser suites already report these startup exceptions.
+  // Ignore ONLY that exact canvas exception, and never if Dave code is in its stack.
+  const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data." &&
+   !/dave-dashboard\.js|dave-training-(?:log|calendar)\.js/.test(e.stack);
+  const unexpected=errors.filter(e=>!knownCanvasError(e));
+  assert.deepEqual(unexpected,[],'no unexpected page errors');
+  console.log('Dave mobile dashboard OK ('+errors.filter(knownCanvasError).length+' known offline village canvas errors)');
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exitCode=1});
