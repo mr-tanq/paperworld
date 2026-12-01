@@ -94,6 +94,12 @@
    if(ownerId()!==owner||!Array.isArray(rows))throw Error('Training log unavailable');
    return rows;
   }
+  async function getDaveTraining(date){
+   if(!/^\d{4}-\d{2}-\d{2}$/.test(date||''))throw Error('Invalid session date');
+   const rows=await daveOwnerRows('paperworld_dave_training_log_v1',daveLogFields,'&session_date=eq.'+encodeURIComponent(date)+'&limit=2');
+   if(rows.length>1||rows.some(r=>r.session_date!==date))throw Error('Invalid training response');
+   return rows[0]||null;
+  }
   async function saveDaveTraining(entry,{existing=false,expectedUpdatedAt=null}={}){
    const owner=ownerId();if(!owner||!/^\d{4}-\d{2}-\d{2}$/.test(entry?.session_date||''))throw Error('Invalid session');
    const date=entry.session_date;
@@ -1249,7 +1255,7 @@
     throw error;
    }
   }
-  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,saveDaveTraining,daveCalendarDetails,listDaveStrength,saveDaveStrength,
+  return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,daveCalendarDetails,listDaveStrength,saveDaveStrength,
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
