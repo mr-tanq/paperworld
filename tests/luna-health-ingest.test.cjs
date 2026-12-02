@@ -59,7 +59,7 @@ async function world(o={}){
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/auth/v1/user')return init.headers.Authorization==='Bearer owner-token-0123456789'?j(200,{id:o.user||OWNER}):j(401,{});
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_begin_ingest_v1'){
    rpc.push({gate:JSON.parse(init.body)});
-   return o.gate?j(400,{message:o.gate}):j(200,{state:'allowed'});
+   return o.gate?j(400,{message:o.gate}):j(200,o.gateBody||{state:'allowed',known:o.known||[]});
   }
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_ingest_v1'){
    const b=JSON.parse(init.body);rpc.push(b);
@@ -68,6 +68,7 @@ async function world(o={}){
   }
   if(url.startsWith('https://storage.blob.core.windows.net/')||url.startsWith('https://evil.example/')){
    const file=decodeURIComponent(url.split('/').pop());
+   if(o.slowStorage)now+=o.slowStorage;
    if(o.storage2)return o.storage2(file);
    return new Response(zipOf(file),{status:200});
   }
@@ -92,7 +93,7 @@ async function world(o={}){
   }
   return j(404,{});
  };
- const env={SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36),...(o.env||{})};
+ const env={PAPERWORLD_OWNER_ID:OWNER,SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36),...(o.env||{})};
  const {createLunaHealth}=await load();
  const fn=createLunaHealth({environment:k=>env[k],fetcher,clock:()=>now});
  const call=(body={action:'ingest'},auth='Bearer owner-token-0123456789',method='POST')=>fn.handle(new Request('https://fn.example/',{method,
@@ -133,13 +134,16 @@ test('happy path: verified run attempts of both approved workflows are ingested 
  assert.deepEqual([...new Set(w.calls.map(c=>new URL(c.url).hostname))].sort(),['api.github.com','jrevhzvrgenucuozjowm.supabase.co','storage.blob.core.windows.net'],
   'no other service is contacted (no AI, no notification)');
 });
-test('owner identity: the verified Supabase session (no new secret); the existing PAPERWORLD_OWNER_ID, when set, also pins it; strict request',async()=>{
- // no PAPERWORLD_OWNER_ID: the verified user is the owner, and rows are stored under that user only
- let w=await world({user:OTHER});let r=await w.call();assert.equal(r.status,200);assert.ok(w.rpc.every(x=>x.p_owner===OTHER));
- w=await world({user:OTHER,env:{PAPERWORLD_OWNER_ID:OWNER}});r=await w.call();assert.equal(r.status,403);assert.deepEqual(await r.json(),{error:'owner_only'});
- assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);
+test('owner authorization is server-side and fails closed: PAPERWORLD_OWNER_ID is required and must equal the verified session',async()=>{
+ for(const v of [undefined,'','not-a-uuid']){
+  const w=await world({env:{PAPERWORLD_OWNER_ID:v}});const r=await w.call();
+  assert.equal(r.status,503,String(v));assert.deepEqual(await r.json(),{error:'owner_not_configured'});
+  assert.equal(w.calls.length,0,'nothing is contacted without a configured owner');
+ }
+ // a valid Supabase session of ANOTHER user is not authorization to use the shared GitHub token
+ let w=await world({user:OTHER});let r=await w.call();assert.equal(r.status,403);assert.deepEqual(await r.json(),{error:'owner_only'});
+ assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);assert.equal(w.gate.length,0);
  w=await world({env:{PAPERWORLD_OWNER_ID:OWNER.toUpperCase()}});assert.equal((await w.call()).status,200);
- w=await world({env:{PAPERWORLD_OWNER_ID:'not-a-uuid'}});assert.equal((await w.call()).status,503);
  w=await world({env:{GITHUB_COPILOT_USER_TOKEN:''}});assert.equal((await w.call()).status,503);
  w=await world({env:{SUPABASE_SERVICE_ROLE_KEY:''}});assert.equal((await w.call()).status,503);
  w=await world();
@@ -150,6 +154,38 @@ test('owner identity: the verified Supabase session (no new secret); the existin
  assert.equal((await w.call('not json')).status,400);
  assert.equal((await w.call(undefined,undefined,'GET')).status,405);
  assert.equal(w.rpc.length,0,'nothing ingested');assert.equal(w.gate.length,0,'unauthenticated calls never reach the gate');
+});
+test('already stored run attempts are skipped BEFORE any download; older runs cannot starve newer ones',async()=>{
+ const old=[1,2,3,4].map(i=>run(INSPECTOR,9010+i,{run_started_at:iso(T0-60000-i*1000)}));
+ const known=old.map(x=>({workflow:INSPECTOR,run_id:x.id,run_attempt:1}));
+ // each request costs 4 s: without skipping, the 4 old runs would use the whole budget
+ const w=await world({tick:4000,known,runs:{'luna-data-health.yml':[],[INSPECTOR]:[...old,run(INSPECTOR,9002)]}});
+ const r=await results(await w.call());
+ assert.deepEqual(r.filter(x=>x.state==='already_stored').map(x=>x.runId).sort(),[9011,9012,9013,9014]);
+ assert.deepEqual(r.find(x=>x.runId===9002),{workflow:INSPECTOR,runId:9002,state:'applied'},'the newest run is ingested');
+ assert.ok(!w.calls.some(c=>/\/actions\/runs\/901[1-4]\//.test(c.url)),'no attempt, artifact or download request for stored runs');
+ assert.equal(w.calls.filter(c=>c.url.includes('blob.core.windows.net')).length,1);
+ // the same attempt number of ANOTHER run, or another attempt of the same run, is not skipped
+ const w2=await world({known:[{workflow:INSPECTOR,run_id:9002,run_attempt:2},{workflow:'luna-data-health.yml',run_id:9002,run_attempt:1}],...only()});
+ assert.equal((await results(await w2.call()))[0].state,'applied');
+ // a malformed list from the database: fail closed, no GitHub request
+ for(const gateBody of [{state:'allowed'},{state:'allowed',known:[{workflow:'evil.yml',run_id:1,run_attempt:1}]},{state:'denied',known:[]}]){
+  const w3=await world({gateBody});const res=await w3.call();
+  assert.equal(res.status,503);assert.equal(w3.calls.filter(c=>c.url.includes('api.github.com')).length,0);
+ }
+});
+test('one deadline for everything: workflows get a fair share; database RPCs are inside the deadline',async()=>{
+ // the data-health workflow has 5 slow runs; the inspector's run still gets its share of the budget
+ const five=[1,2,3,4,5].map(i=>run('luna-data-health.yml',9100+i,{run_started_at:iso(T0-60000+i*1000)}));
+ let w=await world({tick:2500,runs:{'luna-data-health.yml':five,[INSPECTOR]:[run(INSPECTOR,9002)]}});
+ let r=await results(await w.call());
+ assert.equal(r.find(x=>x.runId===9002).state,'applied','not starved by the other workflow: '+JSON.stringify(r));
+ assert.ok(r.some(x=>x.workflow==='luna-data-health.yml'&&x.state==='deferred'));
+ // the download takes the rest of the budget: the ingest RPC is NOT sent after the deadline
+ w=await world({slowStorage:46000,...only()});
+ r=await results(await w.call());
+ assert.deepEqual(r,[{workflow:INSPECTOR,runId:9002,state:'rejected',error:'time_budget_exhausted'}]);
+ assert.equal(w.rpc.length,0,'no database write after the deadline');
 });
 test('rate limit: the database gate is checked BEFORE any GitHub request',async()=>{
  let w=await world({gate:'luna_rate_limited'});let r=await w.call();
@@ -272,7 +308,7 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  const src=fs.readFileSync(path.join(dir,'index.mjs'),'utf8')+fs.readFileSync(path.join(dir,'zip.mjs'),'utf8');
  assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|\/dispatches|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
  assert.equal([...src.matchAll(/method:'POST'/g)].length,1,'the only POST is the database RPC helper');
- assert.deepEqual([...src.matchAll(/rpc\('([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1']);
+ assert.deepEqual([...src.matchAll(/rpc\(b,'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1']);
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');

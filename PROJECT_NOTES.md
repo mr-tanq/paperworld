@@ -1678,28 +1678,29 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - **App inspection trust (per app + viewport):**
   - Nothing in the viewport opens or closes app findings when: the inspected version is unproven (`inspectedSha` null), the network policy was bypassed (`policy_bypass_detected`) or not judged, or there was an `inspector_error` in the viewport.
   - `passed_on_recheck` resolves nothing.
-  - A pass that covered fewer views, Settings or Back than when the problem was last seen is **not** a recovery (`partial_coverage`).
+  - A pass resolves only when the app's deployment is **fully verified in that report** (`deployment.<app>` = pass: deployed = latest main = inventory); otherwise `deployment_unverified`.
+  - Coverage is compared by **identity**: a finding keeps the ids of the checks the viewport actually tested (pass or fail) when the problem was last seen. A pass resolves only if the viewport tested at least all of them (`partial_coverage` otherwise). The same number of other checks does not count.
 - **Owner triage:** `paperworld_luna_set_finding_status_v1(finding, status)`, only `acknowledged`/`in_progress`, only own rows, never on a resolved finding. Every change is logged as a transition.
 - **Friends coverage:** each trusted snapshot is linked to the previous one. During a drop the **baseline from before the drop is held**: 100 → 70 → 70 stays `dropped` until events reach 80% of 100 (`recovered`). A gap over 14 days restarts the comparison, except while a drop is open. Derived check `friends.coverage_history`: `warning: coverage_dropped`, or `ok: coverage_stable` / `coverage_recovered`.
 - **Retention (free plan, 500 MB), at every ingestion:** reports and checks 120 days, at most 1000 reports and at most 48 MiB of report bytes per owner (newest kept); resolved findings 365 days; transitions, cause changes and snapshots 400 days; watermarks are kept.
-- **Rate limit:** `paperworld_luna_begin_ingest_v1(owner)`, `service_role` only: one ingestion per owner per 60 s, at most 12 per hour.
+- **Rate limit:** `paperworld_luna_begin_ingest_v1(owner)`, `service_role` only: one ingestion per owner per 60 s, at most 12 per hour. It also returns the run attempts already stored in the last 8 days.
 - **Edge Function `supabase/functions/paperworld-luna-health/`** (`index.mjs`, `zip.mjs`, `contract.mjs`):
-  - **Owner identity:** the same verified mechanism as the other PAPERWORLD functions: the Supabase session checked with `/auth/v1/user`; rows are stored under that user. No new secret. If the existing `PAPERWORLD_OWNER_ID` is configured for the function, the user must also equal it.
+  - **Owner authorization (server side, fail closed):** the existing `PAPERWORLD_OWNER_ID` is **required** for the function (missing or invalid → 503, nothing contacted). The verified Supabase session (`/auth/v1/user`) must be that user (otherwise 403). A signed-in session alone never authorizes use of the shared GitHub token.
   - **Order of a call:** POST `{action:'ingest'}` → owner → rate-limit gate (before any GitHub request) → for each approved workflow, the last 5 successful `workflow_dispatch` runs on main.
   - **Run attempt:** the run AND its exact attempt (`/actions/runs/{id}/attempts/{n}`) must match the workflow id/path, this repository by name and id (no fork), completed/success, and the same commit. The commit must be on main.
   - **Artifact:** exactly one unexpired artifact with the approved name, **created during that attempt** (artifacts of earlier attempts do not count), of the same run, commit, branch and repository ids.
   - **Download:** the redirect must go to GitHub storage, with no credentials sent there. The body is **streamed with a 1 MiB cap**. When GitHub gives an artifact digest, the downloaded bytes must match it.
   - **ZIP and report:** exactly one approved file, ≤512 KiB. Then the SAME shared contract as the producers, the workflow's kind, and generated inside the attempt and before the artifact.
-  - **Bounded:** 45 s total budget (runs that no longer fit are `deferred`), at most 50 GitHub requests, per-request timeouts.
+  - **Bounded:** ONE 45 s deadline for everything (session check, database RPCs, GitHub, downloads); each workflow gets a fair share of what is left; runs that no longer fit are `deferred`; at most 50 GitHub requests. Run attempts already stored are skipped (`already_stored`) BEFORE any GitHub or download request, so old runs cannot starve newer ones. No database write after the deadline.
   - **Access:** GitHub is GET only. The only POSTs are the two database RPCs. Results carry codes only.
   - `contract.mjs` is GENERATED from `server/project-knowledge/` by `scripts/build-luna-contract-bundle.cjs` (byte-for-byte copies in a module registry). The test fails if it is out of date.
 - **Deploy prerequisites (for ChatGPT, after approval and merge):**
   1. Apply `sql/paperworld_luna_health_v1.sql`.
   2. Deploy the 3 files `index.mjs`, `zip.mjs`, `contract.mjs` as `paperworld-luna-health`.
-  3. The function reuses the existing `GITHUB_COPILOT_USER_TOKEN` for GitHub reads only. It must be able to read Actions runs, run attempts, artifacts and contents of `mr-tanq/paperworld`.
-  - No new secret. Optional: setting the existing `PAPERWORLD_OWNER_ID` on the function pins ingestion to that one user.
+  3. Set the existing `PAPERWORLD_OWNER_ID` (the owner's auth user id) for this function: **required**; without it the function refuses every request.
+  4. The function reuses the existing `GITHUB_COPILOT_USER_TOKEN` for GitHub reads only. It must be able to read Actions runs, run attempts, artifacts and contents of `mr-tanq/paperworld`.
   - Nothing calls it automatically.
 - **Tests:**
-  - `tests/sql/paperworld-luna-health.sql` (CI step, PostgreSQL 17, 14 sections): validation (nulls, types, attempt/artifact times, summary, duplicates), unknown never closes, untrusted viewports, cause changes, held baseline and recovery, owner RLS and triage, watermark after retention, byte budget, rate limit, empty `search_path`.
-  - `tests/luna-health-ingest.test.cjs` (12, synthetic GitHub/storage/database with real ZIP bytes): bundle current, exact provenance, owner identity, the rate limit before GitHub, time budget, run and attempt identity, artifact provenance (attempt window, digest, expiry, fork, streamed cap), report, ordering, no AI/notification/write.
-  - Mutation checks: each fix was disabled in turn (9 in SQL, 8 in the function), and the tests failed every time.
+  - `tests/sql/paperworld-luna-health.sql` (CI step, PostgreSQL 17, 14 sections): validation (nulls, types, attempt/artifact times, summary, duplicates), unknown never closes, untrusted viewports, coverage by check identity, deployment required for resolution, cause changes, held baseline and recovery, owner RLS and triage, watermark after retention, byte budget, rate limit and the list of stored runs, empty `search_path`.
+  - `tests/luna-health-ingest.test.cjs` (14, synthetic GitHub/storage/database with real ZIP bytes): bundle current, exact provenance, required owner, the rate limit before GitHub, skipped stored runs (no starvation), one deadline with fair shares and RPCs inside it, run and attempt identity, artifact provenance (attempt window, digest, expiry, fork, streamed cap), report, ordering, no AI/notification/write.
+  - Mutation checks: each fix was disabled in turn (12 in SQL, 12 in the function), and the tests failed every time.

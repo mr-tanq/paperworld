@@ -26,8 +26,10 @@
 --     L3 not_tested / blocked / inspector_error) never open or close anything;
 --   * app inspection: a viewport whose inspected version is unproven, whose network policy was
 --     bypassed or not judged, or that had an Inspector error, neither opens nor closes app findings;
---     a pass after a failed first attempt (`passed_on_recheck`) resolves nothing; a pass with less
---     coverage than when the problem was last seen is not a recovery;
+--     a pass after a failed first attempt (`passed_on_recheck`) resolves nothing; a pass resolves only
+--     when the app's deployment is fully verified (deployed = latest main = inventory, check
+--     `deployment.<app>` = pass) and the viewport actually tested AT LEAST the same checks (by id)
+--     as when the problem was last seen;
 --   * a report older than the kind's watermark is kept as history but never changes current state
 --     (the watermark survives the deletion of old reports);
 --   * retention fits the free plan (500 MB database): reports and checks 120 days, at most 1000
@@ -88,7 +90,7 @@ create table if not exists public.paperworld_luna_checks_v1(
  -- whether this check may open or resolve a finding, and if not, why (visible to the owner)
  finding_use text not null check(finding_use in ('open_or_resolve','none')),
  finding_use_reason text check(finding_use_reason in ('older_than_current','unknown_state','version_unverified','policy_bypass_detected',
-  'network_not_judged','inspector_error_in_viewport','passed_on_recheck','partial_coverage')),
+  'network_not_judged','inspector_error_in_viewport','passed_on_recheck','deployment_unverified','partial_coverage')),
  check((finding_use='open_or_resolve')=(finding_use_reason is null)),
  primary key(inspection_id,check_id)
 );
@@ -120,8 +122,9 @@ create table if not exists public.paperworld_luna_findings_v1(
  state text not null check(state in ('fail','warning','stale')),
  reason text not null check(reason ~ '^[a-z][a-z0-9_]{0,60}$'),
  is_current_cause boolean not null,
- -- app inspection: what the viewport covered when the problem was last seen (a recovery must cover as much)
- coverage jsonb check(coverage is null or (jsonb_typeof(coverage)='object' and octet_length(coverage::text)<=256)),
+ -- app inspection: the ids of the checks the viewport actually tested (pass or fail) when the problem
+ -- was last seen; a recovery must have tested at least all of them
+ coverage jsonb check(coverage is null or (jsonb_typeof(coverage)='array' and octet_length(coverage::text)<=8192)),
  occurrences int not null default 1 check(occurrences>=1),
  first_seen_at timestamptz not null,
  last_seen_at timestamptz not null,
@@ -240,7 +243,11 @@ begin
  else
   update public.paperworld_luna_ingest_gate_v1 set last_started_at=pg_catalog.now(),window_started_at=pg_catalog.now(),calls_in_window=1 where owner_id=p_owner;
  end if;
- return pg_catalog.jsonb_build_object('state','allowed');
+ -- the run attempts already stored (verified) in the last 8 days: the Edge Function skips them
+ return pg_catalog.jsonb_build_object('state','allowed','known',(select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object(
+   'workflow',k.workflow,'run_id',k.run_id,'run_attempt',k.run_attempt)),'[]'::jsonb)
+  from (select i.workflow,i.run_id,i.run_attempt from public.paperworld_luna_inspections_v1 i
+   where i.owner_id=p_owner and i.ingested_at>pg_catalog.now()-interval '8 days' order by i.ingested_at desc limit 200) k));
 end $$;
 revoke all on function public.paperworld_luna_begin_ingest_v1(uuid) from public,anon,authenticated;
 grant execute on function public.paperworld_luna_begin_ingest_v1(uuid) to service_role;
@@ -276,7 +283,6 @@ declare
  m_int constant text[]:=array['artifact_bytes','artifact_id','report_bytes','run_attempt','run_id'];
  c_keys constant text[]:=array['area','evidence','id','reason','repo','state','status'];
  iso constant text:='^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$';
- cov_zero constant jsonb:='{"viewsTested":0,"settingsTested":false,"backTested":false}';
  k text; v_kind text; v_wf text; v_schema text; v_gen timestamptz; v_started timestamptz; v_updated timestamptz; v_art timestamptz;
  v_run bigint; v_attempt int; v_sha text; v_digest text; v_latest timestamptz; v_applied boolean; v_id uuid;
  v_existing record; v_fid uuid; c jsonb; r record; f record; v_cur record; v_new text; v_fp text; v_key text;
@@ -396,11 +402,12 @@ begin
     end why
    from (select distinct pg_catalog.split_part(x->>'id','.',2)||'.'||pg_catalog.split_part(x->>'id','.',3) scope
          from pg_catalog.jsonb_array_elements(p_report->'checks') x where pg_catalog.starts_with(x->>'id','inspect.')) sc) s;
-  -- what each viewport covered (from its coverage check; none = nothing covered)
-  select coalesce(pg_catalog.jsonb_object_agg(pg_catalog.split_part(x->>'id','.',2)||'.'||pg_catalog.split_part(x->>'id','.',3),
-    pg_catalog.jsonb_build_object('viewsTested',case when pg_catalog.jsonb_typeof(x->'evidence'->'viewsTested')='number' then (x->'evidence'->>'viewsTested')::int else 0 end,
-     'settingsTested',coalesce(x->'evidence'->'settingsTested'='true'::jsonb,false),'backTested',coalesce(x->'evidence'->'backTested'='true'::jsonb,false))),'{}'::jsonb)
-   into v_coverage from pg_catalog.jsonb_array_elements(p_report->'checks') x where x->>'id' ~ '^inspect\.[a-z]+\.[a-z]+\.coverage$';
+  -- what each viewport ACTUALLY tested: the ids of its checks with a real verdict (pass or fail)
+  select coalesce(pg_catalog.jsonb_object_agg(t.scope,t.ids),'{}'::jsonb) into v_coverage from (
+   select pg_catalog.split_part(x->>'id','.',2)||'.'||pg_catalog.split_part(x->>'id','.',3) scope,pg_catalog.jsonb_agg(x->>'id' order by x->>'id') ids
+   from pg_catalog.jsonb_array_elements(p_report->'checks') x
+   where pg_catalog.starts_with(x->>'id','inspect.') and x->>'status' in ('pass','fail') and x->>'id' !~ '\.coverage$'
+   group by 1) t;
  end if;
 
  insert into public.paperworld_luna_inspections_v1(owner_id,kind,schema_name,workflow,repository,run_id,run_attempt,head_sha,
@@ -419,6 +426,9 @@ begin
    when pg_catalog.starts_with(x->>'id','inspect.') and v_untrusted ? (pg_catalog.split_part(x->>'id','.',2)||'.'||pg_catalog.split_part(x->>'id','.',3))
     then v_untrusted->>(pg_catalog.split_part(x->>'id','.',2)||'.'||pg_catalog.split_part(x->>'id','.',3))
    when x->>'state'='ok' and x->>'reason'='passed_on_recheck' then 'passed_on_recheck'
+   -- a resolution needs the app's deployment fully verified in THIS report (deployed = latest main = inventory)
+   when x->>'state'='ok' and pg_catalog.starts_with(x->>'id','inspect.') and not exists(select 1 from pg_catalog.jsonb_array_elements(p_report->'checks') d
+    where d->>'id'='deployment.'||pg_catalog.split_part(x->>'id','.',2) and d->>'status'='pass') then 'deployment_unverified'
   end why
   from pg_catalog.jsonb_array_elements(p_report->'checks') x) y;
  if not v_applied then
@@ -474,7 +484,7 @@ begin
  loop
   v_key:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_kind||'|'||r.check_id,'UTF8')),'hex');
   v_cov:=case when v_kind='app_inspection' and pg_catalog.starts_with(r.check_id,'inspect.')
-   then coalesce(v_coverage->(pg_catalog.split_part(r.check_id,'.',2)||'.'||pg_catalog.split_part(r.check_id,'.',3)),cov_zero) end;
+   then coalesce(v_coverage->(pg_catalog.split_part(r.check_id,'.',2)||'.'||pg_catalog.split_part(r.check_id,'.',3)),'[]'::jsonb) end;
   if r.state in ('fail','warning','stale') then
    v_fp:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_kind||'|'||r.check_id||'|'||r.reason,'UTF8')),'hex');
    -- another cause was the current one: it stays as it is (not proven fixed), but is no longer current
@@ -505,14 +515,11 @@ begin
    end if;
    v_cur:=null;
   elsif r.state='ok' then
-   -- a trusted pass resolves every open cause of this check, but only with at least the coverage seen at failure
+   -- a trusted pass resolves every open cause of this check, but only when it tested at least the same checks
    v_blocked:=false;
    for f in select * from public.paperworld_luna_findings_v1 x where x.owner_id=p_owner and x.check_key=v_key and x.status<>'resolved'
      and x.last_evaluated_at<v_gen for update loop
-    if v_cov is not null and f.coverage is not null and not (
-      (v_cov->>'viewsTested')::int>=(f.coverage->>'viewsTested')::int
-      and ((v_cov->>'settingsTested')::boolean or not (f.coverage->>'settingsTested')::boolean)
-      and ((v_cov->>'backTested')::boolean or not (f.coverage->>'backTested')::boolean)) then
+    if v_cov is not null and f.coverage is not null and not (v_cov @> f.coverage) then
      v_blocked:=true; continue;
     end if;
     update public.paperworld_luna_findings_v1 set status='resolved',is_current_cause=false,resolved_at=v_gen,last_evaluated_at=v_gen,

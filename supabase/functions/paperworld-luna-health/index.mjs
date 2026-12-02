@@ -1,11 +1,12 @@
 /* Luna 2.0, L4 — paperworld-luna-health: store Luna's VERIFIED reports (no AI, no cron).
  * The owner asks for an ingestion:  POST {"action":"ingest"}  with their own Supabase access token.
- * Owner identity: the SAME verified mechanism as the other PAPERWORLD functions (the Supabase
- * session, checked with /auth/v1/user); rows are stored under that user and only that user can
- * read them (RLS). No new secret. If the existing PAPERWORLD_OWNER_ID is configured for this
- * function, the user must also equal it.
- * Bounded: one ingestion per owner per 60 s and 12 per hour (database gate), a total time budget,
- * a cap on GitHub requests, per-request timeouts, and streamed downloads with a byte cap.
+ * Owner authorization (server side, fail closed): the existing PAPERWORLD_OWNER_ID MUST be
+ * configured for this function, and the verified Supabase session (/auth/v1/user) must be that
+ * user. A signed-in session alone never authorizes use of the shared GitHub token.
+ * Bounded: one ingestion per owner per 60 s and 12 per hour (database gate), ONE total deadline for
+ * everything (session check, database RPCs, GitHub, downloads), each workflow gets a fair share of
+ * it, a cap on GitHub requests, and streamed downloads with a byte cap. Run attempts already stored
+ * (listed by the gate) are skipped BEFORE any download, so old runs cannot starve newer ones.
  * For each APPROVED workflow (luna-data-health.yml -> data_health, luna-app-inspector.yml ->
  * app_inspection) it reads the latest successful runs from GitHub (GET only) and ingests a
  * run's report only when ALL of this is proven:
@@ -95,23 +96,23 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(!res?.ok)throw Error('artifact_download_failed');
   return readCapped(res,LIMITS.artifactBytes);
  }
- async function ownerOf(auth){
+ async function ownerOf(b,auth){
   const t=typeof auth==='string'&&auth.startsWith('Bearer ')?auth.slice(7):'';
   if(t.length<20)return null;
-  const r=await fetcher(BASE+'/auth/v1/user',{method:'GET',redirect:'error',signal:AbortSignal.timeout(8000),headers:{apikey:PUBLIC_KEY,Authorization:'Bearer '+t}}).catch(()=>null);
+  const r=await fetcher(BASE+'/auth/v1/user',{method:'GET',redirect:'error',signal:b.timeout(8000),headers:{apikey:PUBLIC_KEY,Authorization:'Bearer '+t}}).catch(()=>null);
   if(!r?.ok)return null;const u=await r.json().catch(()=>null);
   return UUID.test(u?.id||'')?u.id.toLowerCase():null;
  }
- async function rpc(name,body){
+ async function rpc(b,name,body){
   const key=dbKey();if(!key)throw Error('backend_credential_unavailable');
-  const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',signal:AbortSignal.timeout(LIMITS.requestMs),
+  const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',signal:b.timeout(LIMITS.requestMs),
    headers:{apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),Accept:'application/json','Content-Type':'application/json'},
    body:JSON.stringify(body)});
   if(!r?.ok){const e=await r?.json?.().catch(()=>null);const m=String(e?.message||'');throw Error(/^luna_[a-z_]{2,40}$/.test(m)?m:'database_rejected')}
   return r.json();
  }
- async function ingestRpc(owner,meta,report){
-  const out=await rpc('paperworld_luna_ingest_v1',{p_owner:owner,p_meta:meta,p_report:report});
+ async function ingestRpc(b,owner,meta,report){
+  const out=await rpc(b,'paperworld_luna_ingest_v1',{p_owner:owner,p_meta:meta,p_report:report});
   if(!out||!['applied','duplicate','stored_not_applied'].includes(out.state))throw Error('database_response_invalid');
   return out.state;
  }
@@ -156,9 +157,12 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    artifact_sha256:artifactSha,artifact_digest_verified:a.digest!=null,report_bytes:bytes.byteLength,report_sha256:await sha256Hex(bytes)};
   return {meta,report};
  }
- async function ingest(owner){
-  const b=budget(),results=[];
-  for(const [file,spec] of Object.entries(WORKFLOWS)){
+ // `known`: run attempts already stored, as "workflow#run#attempt" (from the gate).
+ async function ingest(owner,b=budget(),known=new Set()){
+  const results=[],files=Object.entries(WORKFLOWS);
+  for(const [i,[file,spec]] of files.entries()){
+   // A fair share of what is left, so one workflow cannot starve the other.
+   const shareEnd=clock()+b.left()/(files.length-i);
    let wf,runs;
    try{
     wf=await github(b,'/actions/workflows/'+file);
@@ -170,9 +174,11 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    runs.sort((x,y)=>Date.parse(x?.run_started_at)-Date.parse(y?.run_started_at));
    for(const run of runs){
     const runId=ID(run?.id)?run.id:null;
+    // Already verified and stored: nothing is downloaded again.
+    if(runId&&known.has(file+'#'+runId+'#'+run.run_attempt)){results.push({workflow:file,runId,state:'already_stored'});continue}
     // Not enough time left for a whole run: stop cleanly; the next ingestion picks it up.
-    if(b.left()<LIMITS.runReserveMs){results.push({workflow:file,runId,state:'deferred',error:'time_budget_exhausted'});continue}
-    try{const {meta,report}=await verifyRun(file,spec,wf,run,b);results.push({workflow:file,runId,state:await ingestRpc(owner,meta,report)})}
+    if(b.left()<LIMITS.runReserveMs||shareEnd-clock()<LIMITS.runReserveMs){results.push({workflow:file,runId,state:'deferred',error:'time_budget_exhausted'});continue}
+    try{const {meta,report}=await verifyRun(file,spec,wf,run,b);results.push({workflow:file,runId,state:await ingestRpc(b,owner,meta,report)})}
     catch(e){results.push({workflow:file,runId,state:'rejected',error:code(e)})}
    }
   }
@@ -182,19 +188,25 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const origin=request.headers.get('origin')||'';
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors(origin)});
   if(request.method!=='POST')return respond(405,{error:'method_not_allowed'},origin);
-  // Optional extra restriction, only when the existing variable is configured for this function.
-  const pinned=env('PAPERWORLD_OWNER_ID');
-  if(pinned!=null&&pinned!==''&&!UUID.test(pinned))return respond(503,{error:'owner_not_configured'},origin);
+  // Server-side owner authorization, fail closed: no configured owner, no ingestion.
+  const ownerId=env('PAPERWORLD_OWNER_ID');
+  if(typeof ownerId!=='string'||!UUID.test(ownerId))return respond(503,{error:'owner_not_configured'},origin);
   if(!dbKey()||!token())return respond(503,{error:'credentials_unavailable'},origin);
   let body;try{body=await request.json()}catch(_){return respond(400,{error:'invalid_request'},origin)}
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||body.action!=='ingest')return respond(400,{error:'invalid_action'},origin);
-  const owner=await ownerOf(request.headers.get('authorization')||'');
+  const b=budget();// ONE deadline from here on: session check, RPCs, GitHub, downloads
+  let owner;try{owner=await ownerOf(b,request.headers.get('authorization')||'')}catch(_){owner=null}
   if(!owner)return respond(401,{error:'unauthorized'},origin);
-  if(pinned&&owner!==pinned.toLowerCase())return respond(403,{error:'owner_only'},origin);
-  // Rate limit BEFORE any GitHub request.
-  try{await rpc('paperworld_luna_begin_ingest_v1',{p_owner:owner})}
-  catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}
-  try{return respond(200,await ingest(owner),origin)}catch(_){return respond(503,{error:'ingest_unavailable'},origin)}
+  if(owner!==ownerId.toLowerCase())return respond(403,{error:'owner_only'},origin);
+  // Rate limit BEFORE any GitHub request; the gate also lists the run attempts already stored.
+  let known;
+  try{
+   const g=await rpc(b,'paperworld_luna_begin_ingest_v1',{p_owner:owner});
+   if(g?.state!=='allowed'||!Array.isArray(g.known)||g.known.length>200||!g.known.every(k=>Object.hasOwn(WORKFLOWS,k?.workflow)&&ID(k.run_id)&&ID(k.run_attempt)))
+    throw Error('database_response_invalid');
+   known=new Set(g.known.map(k=>k.workflow+'#'+k.run_id+'#'+k.run_attempt));
+  }catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}
+  try{return respond(200,await ingest(owner,b,known),origin)}catch(_){return respond(503,{error:'ingest_unavailable'},origin)}
  }
  return Object.freeze({handle,ingest,verifyRun});
 }

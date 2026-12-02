@@ -26,11 +26,19 @@ CREATE FUNCTION t.meta(wf text,run bigint,at timestamptz,digest text,attempt int
 CREATE FUNCTION t.summary(kind text,checks jsonb) RETURNS jsonb LANGUAGE sql AS $$
  SELECT jsonb_object_agg(s,(SELECT count(*) FROM jsonb_array_elements(checks) x WHERE x->>'status'=s))
  FROM unnest(CASE kind WHEN 'data_health' THEN array['ok','warning','fail','stale','unknown'] ELSE array['pass','fail','not_tested','blocked','inspector_error'] END) s $$;
--- An inspection report. By default each app's inspected version is proven and every viewport's network was judged
--- (policy enforced), unless the checks say otherwise.
-CREATE FUNCTION t.l3(at timestamptz,checks jsonb,verified boolean DEFAULT true,net boolean DEFAULT true) RETURNS jsonb LANGUAGE plpgsql AS $$
+-- An inspection report. By default each app's inspected version is proven, its deployment fully verified
+-- (deployed = latest main = inventory) and every viewport's network was judged, unless the checks say otherwise.
+CREATE FUNCTION t.l3(at timestamptz,checks jsonb,verified boolean DEFAULT true,net boolean DEFAULT true,deployed boolean DEFAULT true) RETURNS jsonb LANGUAGE plpgsql AS $$
 DECLARE a jsonb:=checks; s text;
 BEGIN
+ FOR s IN SELECT DISTINCT split_part(x->>'id','.',2) FROM jsonb_array_elements(checks) x WHERE x->>'id' LIKE 'inspect.%' LOOP
+  IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(checks) x WHERE x->>'id'='deployment.'||s) THEN
+   a:=a||jsonb_build_array(jsonb_build_object('id','deployment.'||s,'area','deployment','repo',s,
+    'status',CASE WHEN verified AND deployed THEN 'pass' ELSE 'not_tested' END,'state',CASE WHEN verified AND deployed THEN 'ok' ELSE 'unknown' END,
+    'reason',CASE WHEN NOT verified THEN 'deployed_version_unknown' WHEN deployed THEN 'deployed_is_latest_main' ELSE 'deployed_differs_from_inventory' END,
+    'evidence','{}'::jsonb));
+  END IF;
+ END LOOP;
  IF net THEN
   FOR s IN SELECT DISTINCT split_part(x->>'id','.',2)||'.'||split_part(x->>'id','.',3) FROM jsonb_array_elements(checks) x WHERE x->>'id' LIKE 'inspect.%' LOOP
    IF NOT EXISTS(SELECT 1 FROM jsonb_array_elements(checks) x WHERE x->>'id'='inspect.'||s||'.network') THEN
@@ -63,8 +71,11 @@ CREATE FUNCTION t.d(n int) RETURNS text LANGUAGE sql AS $$ SELECT lpad(to_hex(n)
 CREATE FUNCTION t.ingest(meta jsonb,report jsonb,owner uuid DEFAULT '11111111-1111-4111-8111-111111111111') RETURNS jsonb LANGUAGE sql AS $$
  SELECT public.paperworld_luna_ingest_v1(owner,meta,report) $$;
 -- ingest an inspection report at time `at` as run `run`
-CREATE FUNCTION t.i3(run int,at timestamptz,checks jsonb,verified boolean DEFAULT true,net boolean DEFAULT true) RETURNS jsonb LANGUAGE sql AS $$
- SELECT t.ingest(t.meta('luna-app-inspector.yml',run,at,t.d(run)),t.l3(at,checks,verified,net)) $$;
+CREATE FUNCTION t.i3(run int,at timestamptz,checks jsonb,verified boolean DEFAULT true,net boolean DEFAULT true,deployed boolean DEFAULT true) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT t.ingest(t.meta('luna-app-inspector.yml',run,at,t.d(run)),t.l3(at,checks,verified,net,deployed)) $$;
+-- Settings and Back tested (pass) in a viewport
+CREATE FUNCTION t.sb(scope text) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_array(t.c3('inspect.'||scope||'.settings','pass','settings_opened_and_closed'),t.c3('inspect.'||scope||'.back','pass','back_returned')) $$;
 CREATE FUNCTION t.i2(run int,at timestamptz,checks jsonb) RETURNS jsonb LANGUAGE sql AS $$
  SELECT t.ingest(t.meta('luna-data-health.yml',run,at,t.d(run)),t.l2(at,checks)) $$;
 -- the CURRENT cause of a check (or, when none is current, its latest finding)
@@ -157,11 +168,13 @@ DO $$ DECLARE n timestamptz:=now()-interval '3 hours'; res jsonb; BEGIN
  res:=t.i3(10,n,jsonb_build_array(
   t.c3('inspect.concerts.mobile.view.archive','fail','view_empty'),t.covl3('concerts.mobile',3),
   t.c3('inspect.concerts.mobile.images','blocked','images_not_allowed'),
-  t.c3('inspect.friends.mobile.view.tonight','not_tested','behind_onboarding')));
+  t.c3('inspect.friends.mobile.view.tonight','not_tested','behind_onboarding'))||t.sb('concerts.mobile'));
  ASSERT res->>'state'='applied',res::text;
  ASSERT (t.finding('inspect.concerts.mobile.view.archive')).status='open';
  ASSERT (SELECT count(*) FROM public.paperworld_luna_findings_v1)=1,'blocked / not_tested open no finding';
- ASSERT (SELECT count(*) FROM public.paperworld_luna_checks_v1)=6,'every artifact check is stored as history';
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_checks_v1)=10,'every artifact check is stored as history';
+ ASSERT (t.finding('inspect.concerts.mobile.view.archive')).coverage='["inspect.concerts.mobile.back","inspect.concerts.mobile.network","inspect.concerts.mobile.settings","inspect.concerts.mobile.view.archive"]'::jsonb,
+  'coverage = the ids of the checks actually tested';
  ASSERT t.use(10,'inspect.concerts.mobile.view.archive')='open_or_resolve';
  ASSERT t.use(10,'inspect.concerts.mobile.images')='none:unknown_state';
  ASSERT (SELECT count(*) FROM public.paperworld_luna_finding_transitions_v1 WHERE to_status='open' AND from_status IS NULL)=1;
@@ -169,7 +182,9 @@ END $$;
 
 -- 3. Idempotency: same run attempt and same digest change nothing; same run with other bytes is refused.
 DO $$ DECLARE n timestamptz:=now()-interval '3 hours'; res jsonb; r jsonb; BEGIN
- r:=t.l3(n,jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','fail','view_empty')));
+ r:=t.l3(n,jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','fail','view_empty'),t.covl3('concerts.mobile',3),
+  t.c3('inspect.concerts.mobile.images','blocked','images_not_allowed'),
+  t.c3('inspect.friends.mobile.view.tonight','not_tested','behind_onboarding'))||t.sb('concerts.mobile'));
  res:=t.ingest(t.meta('luna-app-inspector.yml',10,n,t.d(10)),r);ASSERT res->>'state'='duplicate';
  res:=t.ingest(t.meta('luna-app-inspector.yml',11,n,t.d(10)),r);ASSERT res->>'state'='duplicate','the same report bytes from another run are stored once';
  PERFORM t.rejects(t.meta('luna-app-inspector.yml',10,n,t.d(99)),r,'luna_run_conflict');
@@ -218,16 +233,28 @@ DO $$ DECLARE n timestamptz:=now()-interval '160 minutes'; BEGIN
  PERFORM t.i3(27,n+interval '4 minutes',jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','passed_on_recheck'),t.covl3('concerts.mobile',3)));
  ASSERT (t.finding('inspect.concerts.mobile.view.archive')).status='open';
  ASSERT t.use(27,'inspect.concerts.mobile.view.archive')='none:passed_on_recheck';
- -- 5f. a PARTIAL pass: the view passes, but the viewport covered less than when the problem was seen
+ -- 5f. a PARTIAL pass: the view passes, but Settings and Back (tested when the problem was seen) are not tested
  PERFORM t.i3(28,n+interval '5 minutes',jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','view_rendered'),t.covl3('concerts.mobile',1,false,false)));
  ASSERT (t.finding('inspect.concerts.mobile.view.archive')).status='open','a partial pass is not a full recovery';
  ASSERT t.use(28,'inspect.concerts.mobile.view.archive')='none:partial_coverage';
+ -- 5g. the SAME NUMBER of tested checks, but other ones (identity, not counts): still not a recovery
+ PERFORM t.i3(29,n+interval '6 minutes',jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','view_rendered'),
+  t.c3('inspect.concerts.mobile.view.tonight','pass','view_rendered'),t.c3('inspect.concerts.mobile.view.lineup','pass','view_rendered'),t.covl3('concerts.mobile',3,false,false)));
+ ASSERT (t.finding('inspect.concerts.mobile.view.archive')).status='open','other checks do not replace the ones tested at failure';
+ ASSERT t.use(29,'inspect.concerts.mobile.view.archive')='none:partial_coverage';
+ -- 5h. full coverage, but the deployment is not fully verified (deployed differs from the inventory): no resolution
+ PERFORM t.i3(36,n+interval '7 minutes',jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','view_rendered'),t.covl3('concerts.mobile',3),
+  t.c3('inspect.concerts.mobile.images','fail','broken_images'))||t.sb('concerts.mobile'),true,true,false);
+ ASSERT (t.finding('inspect.concerts.mobile.view.archive')).status='open','no resolution without a verified deployment';
+ ASSERT t.use(36,'inspect.concerts.mobile.view.archive')='none:deployment_unverified';
+ -- ... while a failure in that report still counts (the inspected version itself is proven)
+ ASSERT t.use(36,'inspect.concerts.mobile.images')='open_or_resolve' AND (t.finding('inspect.concerts.mobile.images')).status='open';
  ASSERT (SELECT count(*) FROM public.paperworld_luna_finding_transitions_v1 WHERE to_status='resolved')=0;
 END $$;
 
 -- 6. A trusted, full pass resolves; an OLDER report changes nothing; a later failure is a regression.
 DO $$ DECLARE n timestamptz:=now()-interval '1 hour'; f public.paperworld_luna_findings_v1; BEGIN
- PERFORM t.i3(30,n,jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','view_rendered'),t.covl3('concerts.mobile',3)));
+ PERFORM t.i3(30,n,jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','pass','view_rendered'),t.covl3('concerts.mobile',3))||t.sb('concerts.mobile'));
  f:=t.finding('inspect.concerts.mobile.view.archive');ASSERT f.status='resolved' AND f.resolved_at=date_trunc('milliseconds',n) AND NOT f.is_current_cause,f::text;
  PERFORM t.i3(31,n-interval '20 minutes',jsonb_build_array(t.c3('inspect.concerts.mobile.view.archive','fail','view_empty'),t.covl3('concerts.mobile',3),
   t.c3('inspect.concerts.mobile.settings','fail','settings_not_opened')));
@@ -417,17 +444,21 @@ DO $$ DECLARE n timestamptz:=now()-interval '1 minute'; newest uuid; BEGIN
  ASSERT NOT has_function_privilege('authenticated','public.paperworld_luna_retain_v1(uuid)','execute');
 END $$;
 
--- 13. Rate limit: one ingestion per owner per 60 seconds, at most 12 per hour.
-DO $$ BEGIN
+-- 13. Rate limit: one ingestion per owner per 60 seconds, at most 12 per hour; the gate lists what is already stored.
+DO $$ DECLARE g jsonb; BEGIN
+ g:=public.paperworld_luna_begin_ingest_v1('11111111-1111-4111-8111-111111111111');
+ ASSERT g->>'state'='allowed';
+ ASSERT g->'known' @> '[{"workflow":"luna-app-inspector.yml","run_id":62,"run_attempt":1}]'::jsonb,'stored run attempts are listed';
+ ASSERT NOT (g->'known' @> '[{"run_id":5100}]'::jsonb),'a deleted report is not listed';
  ASSERT public.paperworld_luna_begin_ingest_v1('22222222-2222-4222-8222-222222222222')->>'state'='allowed';
  BEGIN PERFORM public.paperworld_luna_begin_ingest_v1('22222222-2222-4222-8222-222222222222'); RAISE EXCEPTION 'second call within 60 s';
  EXCEPTION WHEN invalid_parameter_value THEN ASSERT SQLERRM='luna_rate_limited'; END;
- UPDATE public.paperworld_luna_ingest_gate_v1 SET last_started_at=now()-interval '2 minutes',calls_in_window=12;
+ UPDATE public.paperworld_luna_ingest_gate_v1 SET last_started_at=now()-interval '2 minutes',calls_in_window=12 WHERE owner_id='22222222-2222-4222-8222-222222222222';
  BEGIN PERFORM public.paperworld_luna_begin_ingest_v1('22222222-2222-4222-8222-222222222222'); RAISE EXCEPTION 'thirteenth call in an hour';
  EXCEPTION WHEN invalid_parameter_value THEN ASSERT SQLERRM='luna_rate_limited'; END;
- UPDATE public.paperworld_luna_ingest_gate_v1 SET window_started_at=now()-interval '61 minutes';
+ UPDATE public.paperworld_luna_ingest_gate_v1 SET window_started_at=now()-interval '61 minutes' WHERE owner_id='22222222-2222-4222-8222-222222222222';
  ASSERT public.paperworld_luna_begin_ingest_v1('22222222-2222-4222-8222-222222222222')->>'state'='allowed','a new hour';
- ASSERT (SELECT calls_in_window FROM public.paperworld_luna_ingest_gate_v1)=1;
+ ASSERT (SELECT calls_in_window FROM public.paperworld_luna_ingest_gate_v1 WHERE owner_id='22222222-2222-4222-8222-222222222222')=1;
  BEGIN PERFORM public.paperworld_luna_begin_ingest_v1('33333333-3333-4333-8333-333333333333'); RAISE EXCEPTION 'unknown owner';
  EXCEPTION WHEN invalid_parameter_value THEN ASSERT SQLERRM='luna_owner_unknown'; END;
 END $$;
