@@ -1,18 +1,26 @@
 /* Luna 2.0, L4 — paperworld-luna-health: store Luna's VERIFIED reports (no AI, no cron).
- * The owner (signed in, and equal to PAPERWORLD_OWNER_ID) asks for an ingestion:
- *   POST {"action":"ingest"}  with the owner's own Supabase access token.
+ * The owner asks for an ingestion:  POST {"action":"ingest"}  with their own Supabase access token.
+ * Owner identity: the SAME verified mechanism as the other PAPERWORLD functions (the Supabase
+ * session, checked with /auth/v1/user); rows are stored under that user and only that user can
+ * read them (RLS). No new secret. If the existing PAPERWORLD_OWNER_ID is configured for this
+ * function, the user must also equal it.
+ * Bounded: one ingestion per owner per 60 s and 12 per hour (database gate), a total time budget,
+ * a cap on GitHub requests, per-request timeouts, and streamed downloads with a byte cap.
  * For each APPROVED workflow (luna-data-health.yml -> data_health, luna-app-inspector.yml ->
  * app_inspection) it reads the latest successful runs from GitHub (GET only) and ingests a
  * run's report only when ALL of this is proven:
  *  - the workflow is the approved file of mr-tanq/paperworld and is active;
- *  - the run: that workflow id and path, branch main, event workflow_dispatch, completed with
- *    success, repository AND head repository mr-tanq/paperworld (no fork), and its commit is on
- *    main (GitHub compare: main is identical to or ahead of it);
- *  - exactly one, unexpired artifact with the approved name, of that run and commit, within the
- *    size limit, downloaded from a GitHub storage host, holding exactly the one approved file;
+ *  - the run AND its exact attempt: that workflow id and path, branch main, event
+ *    workflow_dispatch, completed with success, repository AND head repository mr-tanq/paperworld
+ *    (no fork), and its commit is on main (GitHub compare: main is identical to or ahead of it);
+ *  - exactly one unexpired artifact with the approved name, of that run, commit, branch and
+ *    repository, CREATED DURING THAT ATTEMPT, within the size limit, downloaded from a GitHub
+ *    storage host, matching GitHub's artifact digest when GitHub provides one, holding exactly
+ *    the one approved file;
  *  - the report passes the SAME shared contract the producers use (contract.mjs, generated from
- *    server/project-knowledge), is of the workflow's kind, and was generated inside the run.
- * The database then enforces it again and decides (idempotency, ordering, findings) in
+ *    server/project-knowledge), is of the workflow's kind, and was generated inside the attempt,
+ *    before its artifact was uploaded.
+ * The database then enforces it again and decides (idempotency, ordering, trust, findings) in
  * paperworld_luna_ingest_v1. Nothing is sent anywhere else: no notification, no Developer
  * assignment, no AI. Responses carry codes and counts only. */
 import {validateReport} from './contract.mjs';
@@ -24,16 +32,33 @@ const WORKFLOWS=Object.freeze({
  'luna-data-health.yml':Object.freeze({kind:'data_health',artifact:'luna-data-health',member:'luna-data-health.json'}),
  'luna-app-inspector.yml':Object.freeze({kind:'app_inspection',artifact:'luna-app-inspection',member:'luna-app-inspection.json'})
 });
-const LIMITS=Object.freeze({runs:5,artifactBytes:1048576,reportBytes:524288,clockSkewMs:120000});
+const LIMITS=Object.freeze({runs:5,artifactBytes:1048576,reportBytes:524288,clockSkewMs:120000,
+ budgetMs:45000,runReserveMs:10000,githubRequests:50,requestMs:12000});
 const ORIGINS=new Set(['https://mr-tanq.github.io']);
 const STORAGE_HOSTS=['.blob.core.windows.net','.actions.githubusercontent.com','.githubusercontent.com'];
-const SHA=/^[0-9a-f]{40}$/,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SHA=/^[0-9a-f]{40}$/,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,DIGEST=/^sha256:[0-9a-f]{64}$/;
 const ISO=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/.test(v)&&Number.isFinite(Date.parse(v));
+const ID=v=>Number.isSafeInteger(v)&&v>0;
 const cors=origin=>ORIGINS.has(origin)?{'access-control-allow-origin':origin,'vary':'origin',
  'access-control-allow-headers':'authorization, content-type, apikey','access-control-allow-methods':'POST, OPTIONS'}:{};
 const respond=(status,body,origin='')=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','cache-control':'no-store',...cors(origin)}});
 const code=e=>{const m=String(e&&e.message||'error');return /^[a-z][a-z0-9_]{2,60}$/.test(m)?m:/^bad_report:[a-z_]{2,40}$/.test(m)?m.replace(':','_'):'ingest_error'};
 async function sha256Hex(bytes){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(b=>b.toString(16).padStart(2,'0')).join('')}
+// Read a response body as a stream, stopping as soon as it exceeds `max` bytes.
+async function readCapped(res,max){
+ const len=Number(res?.headers?.get?.('content-length'));
+ if(Number.isFinite(len)&&len>max)throw Error('artifact_size_denied');
+ if(!res?.body||typeof res.body.getReader!=='function')throw Error('artifact_stream_unavailable');
+ const reader=res.body.getReader(),parts=[];let total=0;
+ for(;;){
+  const {done,value}=await reader.read();if(done)break;
+  total+=value.byteLength;
+  if(total>max){try{await reader.cancel()}catch(_){}throw Error('artifact_size_denied')}
+  parts.push(value);
+ }
+ const out=new Uint8Array(total);let o=0;for(const p of parts){out.set(p,o);o+=p.byteLength}
+ return out;
+}
 function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
  const env=k=>environment?.(k);
  const token=()=>{const t=env('GITHUB_COPILOT_USER_TOKEN');return typeof t==='string'&&t.length>=20?t:null};
@@ -41,88 +66,113 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   try{const m=JSON.parse(env('SUPABASE_SECRET_KEYS')||'{}').default;if(typeof m==='string'&&m.startsWith('sb_secret_'))return m}catch(_){}
   const l=env('SUPABASE_SERVICE_ROLE_KEY');return typeof l==='string'&&l.length>20?l:null;
  }
+ // One ingestion = one budget: total time and number of GitHub requests.
+ function budget(){
+  const until=clock()+LIMITS.budgetMs;let requests=0;
+  return {
+   left:()=>until-clock(),
+   timeout(ms){const left=until-clock();if(left<=0)throw Error('time_budget_exhausted');return AbortSignal.timeout(Math.min(ms,left))},
+   request(){if(++requests>LIMITS.githubRequests)throw Error('request_budget_exhausted')}
+  };
+ }
+ const ghHeaders=()=>({Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'paperworld-luna-health',Authorization:'Bearer '+token()});
  // GitHub: GET only, this repository only, no redirects followed.
- async function github(resource){
+ async function github(b,resource){
   if(typeof resource!=='string'||!resource.startsWith('/')||resource.split(/[/?]/).some(x=>x==='..'||x==='.')||resource.includes('://')||resource.includes('#'))throw Error('github_resource_denied');
-  const r=await fetcher(API+'/repos/'+REPO+resource,{method:'GET',redirect:'error',signal:AbortSignal.timeout(12000),
-   headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'paperworld-luna-health',Authorization:'Bearer '+token()}});
+  b.request();
+  const r=await fetcher(API+'/repos/'+REPO+resource,{method:'GET',redirect:'error',signal:b.timeout(LIMITS.requestMs),headers:ghHeaders()});
   if(!r?.ok)throw Error('github_http_'+(r?.status||0));
   return r.json();
  }
- async function download(artifactId){
-  const r=await fetcher(API+'/repos/'+REPO+'/actions/artifacts/'+artifactId+'/zip',{method:'GET',redirect:'manual',signal:AbortSignal.timeout(12000),
-   headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'paperworld-luna-health',Authorization:'Bearer '+token()}});
+ async function download(b,artifactId){
+  b.request();
+  const r=await fetcher(API+'/repos/'+REPO+'/actions/artifacts/'+artifactId+'/zip',{method:'GET',redirect:'manual',signal:b.timeout(LIMITS.requestMs),headers:ghHeaders()});
   if(r?.status!==302&&r?.status!==301)throw Error('artifact_redirect_unavailable');
   let u;try{u=new URL(r.headers.get('location'))}catch(_){throw Error('artifact_location_invalid')}
   if(u.protocol!=='https:'||u.username||u.password||u.port||!STORAGE_HOSTS.some(h=>u.hostname.endsWith(h)))throw Error('artifact_location_untrusted');
   // The storage URL is pre-signed: no credentials are sent to it.
-  const b=await fetcher(u.toString(),{method:'GET',redirect:'error',signal:AbortSignal.timeout(15000),headers:{}});
-  if(!b?.ok)throw Error('artifact_download_failed');
-  const len=Number(b.headers?.get?.('content-length'));
-  if(Number.isFinite(len)&&len>LIMITS.artifactBytes)throw Error('artifact_size_denied');
-  const bytes=new Uint8Array(await b.arrayBuffer());
-  if(bytes.byteLength>LIMITS.artifactBytes)throw Error('artifact_size_denied');
-  return bytes;
+  const res=await fetcher(u.toString(),{method:'GET',redirect:'error',signal:b.timeout(15000),headers:{}});
+  if(!res?.ok)throw Error('artifact_download_failed');
+  return readCapped(res,LIMITS.artifactBytes);
  }
  async function ownerOf(auth){
   const t=typeof auth==='string'&&auth.startsWith('Bearer ')?auth.slice(7):'';
   if(t.length<20)return null;
   const r=await fetcher(BASE+'/auth/v1/user',{method:'GET',redirect:'error',signal:AbortSignal.timeout(8000),headers:{apikey:PUBLIC_KEY,Authorization:'Bearer '+t}}).catch(()=>null);
   if(!r?.ok)return null;const u=await r.json().catch(()=>null);
-  return UUID.test(u?.id||'')?u.id:null;
+  return UUID.test(u?.id||'')?u.id.toLowerCase():null;
+ }
+ async function rpc(name,body){
+  const key=dbKey();if(!key)throw Error('backend_credential_unavailable');
+  const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',signal:AbortSignal.timeout(LIMITS.requestMs),
+   headers:{apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),Accept:'application/json','Content-Type':'application/json'},
+   body:JSON.stringify(body)});
+  if(!r?.ok){const e=await r?.json?.().catch(()=>null);const m=String(e?.message||'');throw Error(/^luna_[a-z_]{2,40}$/.test(m)?m:'database_rejected')}
+  return r.json();
  }
  async function ingestRpc(owner,meta,report){
-  const key=dbKey();if(!key)throw Error('backend_credential_unavailable');
-  const r=await fetcher(BASE+'/rest/v1/rpc/paperworld_luna_ingest_v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(12000),
-   headers:{apikey:key,...(key.startsWith('eyJ')?{Authorization:'Bearer '+key}:{}),Accept:'application/json','Content-Type':'application/json'},
-   body:JSON.stringify({p_owner:owner,p_meta:meta,p_report:report})});
-  if(!r?.ok){const e=await r?.json?.().catch(()=>null);const m=String(e?.message||'');throw Error(/^luna_[a-z_]{2,40}$/.test(m)?m:'database_rejected')}
-  const out=await r.json();
+  const out=await rpc('paperworld_luna_ingest_v1',{p_owner:owner,p_meta:meta,p_report:report});
   if(!out||!['applied','duplicate','stored_not_applied'].includes(out.state))throw Error('database_response_invalid');
   return out.state;
  }
- // The proofs for ONE run; returns {meta, report} or throws a code.
- async function verifyRun(file,spec,wf,run){
-  if(!run||run.workflow_id!==wf.id||run.path!=='.github/workflows/'+file||run.head_branch!=='main'||run.event!=='workflow_dispatch'||
-   run.status!=='completed'||run.conclusion!=='success'||run.repository?.full_name!==REPO||run.head_repository?.full_name!==REPO||
-   !Number.isSafeInteger(run.id)||run.id<1||!Number.isSafeInteger(run.run_attempt)||run.run_attempt<1||!SHA.test(run.head_sha||'')||
-   !ISO(run.run_started_at)||!ISO(run.updated_at))throw Error('run_identity_not_verified');
-  const cmp=await github('/compare/'+run.head_sha+'...main');
+ const sameRun=(file,wf,x)=>x&&x.workflow_id===wf.id&&x.path==='.github/workflows/'+file&&x.head_branch==='main'&&x.event==='workflow_dispatch'&&
+  x.status==='completed'&&x.conclusion==='success'&&x.repository?.full_name===REPO&&x.head_repository?.full_name===REPO&&
+  ID(x.repository?.id)&&x.head_repository?.id===x.repository.id&&ID(x.id)&&ID(x.run_attempt)&&x.run_attempt<=100&&SHA.test(x.head_sha||'')&&
+  ISO(x.run_started_at)&&ISO(x.updated_at)&&Date.parse(x.updated_at)>=Date.parse(x.run_started_at);
+ // The proofs for ONE run attempt; returns {meta, report} or throws a code.
+ async function verifyRun(file,spec,wf,run,b=budget()){
+  if(!sameRun(file,wf,run))throw Error('run_identity_not_verified');
+  // The exact attempt: GitHub's own record of it must agree, and its times bound everything below.
+  const att=await github(b,'/actions/runs/'+run.id+'/attempts/'+run.run_attempt);
+  if(!sameRun(file,wf,att)||att.id!==run.id||att.run_attempt!==run.run_attempt||att.head_sha!==run.head_sha||att.repository.id!==run.repository.id)
+   throw Error('run_attempt_not_verified');
+  const from=Date.parse(att.run_started_at)-LIMITS.clockSkewMs,to=Date.parse(att.updated_at)+LIMITS.clockSkewMs;
+  const cmp=await github(b,'/compare/'+run.head_sha+'...main');
   if(!['identical','ahead'].includes(cmp?.status)||cmp?.behind_by!==0)throw Error('run_commit_not_on_main');
-  const list=await github('/actions/runs/'+run.id+'/artifacts?per_page=100');
-  const arts=(list?.artifacts||[]).filter(a=>a?.name===spec.artifact);
+  const list=await github(b,'/actions/runs/'+run.id+'/artifacts?per_page=100');
+  // Artifacts of earlier attempts share the run id: only one created DURING this attempt counts.
+  const arts=(Array.isArray(list?.artifacts)?list.artifacts:[]).filter(a=>a?.name===spec.artifact&&a?.workflow_run?.id===run.id&&
+   ISO(a.created_at)&&Date.parse(a.created_at)>=from&&Date.parse(a.created_at)<=to);
   if(arts.length!==1)throw Error('artifact_missing_or_ambiguous');
   const a=arts[0];
-  if(a.expired!==false||!Number.isSafeInteger(a.id)||a.id<1||a.workflow_run?.id!==run.id||a.workflow_run?.head_sha!==run.head_sha||
-   !Number.isSafeInteger(a.size_in_bytes)||a.size_in_bytes<1||a.size_in_bytes>LIMITS.artifactBytes)throw Error('artifact_not_verified');
-  const zip=await download(a.id);
+  if(a.expired!==false||!ID(a.id)||a.workflow_run.head_sha!==run.head_sha||a.workflow_run.head_branch!=='main'||
+   a.workflow_run.repository_id!==run.repository.id||a.workflow_run.head_repository_id!==run.repository.id||
+   !ISO(a.updated_at)||Date.parse(a.updated_at)<Date.parse(a.created_at)||!ISO(a.expires_at)||Date.parse(a.expires_at)<=clock()||
+   !ID(a.size_in_bytes)||a.size_in_bytes>LIMITS.artifactBytes)throw Error('artifact_not_verified');
+  if(a.digest!=null&&!(typeof a.digest==='string'&&DIGEST.test(a.digest)))throw Error('artifact_digest_invalid');
+  const zip=await download(b,a.id);
+  const artifactSha=await sha256Hex(zip);
+  if(a.digest!=null&&a.digest!=='sha256:'+artifactSha)throw Error('artifact_digest_mismatch');
   const bytes=await extractSingleMember(zip,{name:spec.member,maxArchive:LIMITS.artifactBytes,maxMember:LIMITS.reportBytes});
   let report;try{report=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))}catch(_){throw Error('report_not_json')}
   validateReport(report);
   if(report.kind!==spec.kind)throw Error('report_kind_mismatch');
-  const gen=Date.parse(report.generatedAt),from=Date.parse(run.run_started_at)-LIMITS.clockSkewMs,to=Date.parse(run.updated_at)+LIMITS.clockSkewMs;
+  const gen=Date.parse(report.generatedAt);
   if(!(gen>=from&&gen<=to))throw Error('report_outside_run');
+  if(gen>Date.parse(a.created_at)+LIMITS.clockSkewMs)throw Error('report_after_artifact');
   if(gen>clock()+LIMITS.clockSkewMs)throw Error('report_in_future');
   const meta={workflow:file,repository:REPO,run_id:run.id,run_attempt:run.run_attempt,head_sha:run.head_sha,head_branch:'main',event:'workflow_dispatch',
-   run_started_at:run.run_started_at,run_updated_at:run.updated_at,artifact_id:a.id,artifact_bytes:zip.byteLength,report_bytes:bytes.byteLength,
-   report_sha256:await sha256Hex(bytes)};
+   run_started_at:att.run_started_at,run_updated_at:att.updated_at,artifact_id:a.id,artifact_created_at:a.created_at,artifact_bytes:zip.byteLength,
+   artifact_sha256:artifactSha,artifact_digest_verified:a.digest!=null,report_bytes:bytes.byteLength,report_sha256:await sha256Hex(bytes)};
   return {meta,report};
  }
  async function ingest(owner){
-  const results=[];
+  const b=budget(),results=[];
   for(const [file,spec] of Object.entries(WORKFLOWS)){
    let wf,runs;
    try{
-    wf=await github('/actions/workflows/'+file);
-    if(!Number.isSafeInteger(wf?.id)||wf.path!=='.github/workflows/'+file||wf.state!=='active')throw Error('workflow_not_approved');
-    const list=await github('/actions/workflows/'+file+'/runs?branch=main&event=workflow_dispatch&status=success&per_page='+LIMITS.runs);
+    wf=await github(b,'/actions/workflows/'+file);
+    if(!ID(wf?.id)||wf.path!=='.github/workflows/'+file||wf.state!=='active')throw Error('workflow_not_approved');
+    const list=await github(b,'/actions/workflows/'+file+'/runs?branch=main&event=workflow_dispatch&status=success&per_page='+LIMITS.runs);
     runs=(Array.isArray(list?.workflow_runs)?list.workflow_runs:[]).slice(0,LIMITS.runs);
    }catch(e){results.push({workflow:file,state:'rejected',error:code(e)});continue}
    // Oldest first, so the history keeps its order; the database still refuses older-over-newer.
    runs.sort((x,y)=>Date.parse(x?.run_started_at)-Date.parse(y?.run_started_at));
    for(const run of runs){
-    const runId=Number.isSafeInteger(run?.id)?run.id:null;
-    try{const {meta,report}=await verifyRun(file,spec,wf,run);results.push({workflow:file,runId,state:await ingestRpc(owner,meta,report)})}
+    const runId=ID(run?.id)?run.id:null;
+    // Not enough time left for a whole run: stop cleanly; the next ingestion picks it up.
+    if(b.left()<LIMITS.runReserveMs){results.push({workflow:file,runId,state:'deferred',error:'time_budget_exhausted'});continue}
+    try{const {meta,report}=await verifyRun(file,spec,wf,run,b);results.push({workflow:file,runId,state:await ingestRpc(owner,meta,report)})}
     catch(e){results.push({workflow:file,runId,state:'rejected',error:code(e)})}
    }
   }
@@ -132,17 +182,21 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const origin=request.headers.get('origin')||'';
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors(origin)});
   if(request.method!=='POST')return respond(405,{error:'method_not_allowed'},origin);
-  const ownerId=env('PAPERWORLD_OWNER_ID');
-  if(!UUID.test(ownerId||''))return respond(503,{error:'owner_not_configured'},origin);
+  // Optional extra restriction, only when the existing variable is configured for this function.
+  const pinned=env('PAPERWORLD_OWNER_ID');
+  if(pinned!=null&&pinned!==''&&!UUID.test(pinned))return respond(503,{error:'owner_not_configured'},origin);
   if(!dbKey()||!token())return respond(503,{error:'credentials_unavailable'},origin);
   let body;try{body=await request.json()}catch(_){return respond(400,{error:'invalid_request'},origin)}
   if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||body.action!=='ingest')return respond(400,{error:'invalid_action'},origin);
   const owner=await ownerOf(request.headers.get('authorization')||'');
   if(!owner)return respond(401,{error:'unauthorized'},origin);
-  if(owner.toLowerCase()!==ownerId.toLowerCase())return respond(403,{error:'owner_only'},origin);
+  if(pinned&&owner!==pinned.toLowerCase())return respond(403,{error:'owner_only'},origin);
+  // Rate limit BEFORE any GitHub request.
+  try{await rpc('paperworld_luna_begin_ingest_v1',{p_owner:owner})}
+  catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}
   try{return respond(200,await ingest(owner),origin)}catch(_){return respond(503,{error:'ingest_unavailable'},origin)}
  }
  return Object.freeze({handle,ingest,verifyRun});
 }
-export {createLunaHealth,WORKFLOWS,LIMITS};
+export {createLunaHealth,WORKFLOWS,LIMITS,readCapped};
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function')Deno.serve(createLunaHealth({environment:k=>Deno.env.get(k)}).handle);
