@@ -493,6 +493,7 @@ window.PaperworldCloudUI={
  listMikeDays:()=>client.listMikeDays(),
  mikeLive:()=>client.mikeLive(),
  lunaHealth:()=>client.lunaHealth(),lunaSync:owner=>client.lunaSync(owner),lunaSetFindingStatus:(owner,id,status)=>client.lunaSetFindingStatus(owner,id,status),
+ lunaFindingTasks:()=>client.lunaFindingTasks(),lunaTaskPreview:(owner,id)=>client.lunaTaskPreview(owner,id),lunaCreateTask:(owner,id,digest)=>client.lunaCreateTask(owner,id,digest),
  lunaMonitor:()=>client.lunaMonitor(),lunaMonitorControl:(owner,action)=>client.lunaMonitorControl(owner,action),
  lunaPipeline:()=>client.lunaPipeline(),lunaPipelineControl:(owner,action)=>client.lunaPipelineControl(owner,action),
  savePushSubscription:sub=>client.savePushSubscription(sub),

@@ -402,3 +402,68 @@ test('pipeline model (review fix 3): only applied + digest-verified scheduled re
   scheduled:[r('data_health',1,'2030-05-10T05:20:00Z'),r('app_inspection',3,'2030-05-10T05:50:00Z')]},new Date('2030-05-10T10:10:00Z'));
  assert.match(v.delays.find(d=>d.code==='day_late').text,/έληξε το παράθυρο 10:00 UTC/);
 });
+
+// ---- L8: finding -> Developer task (the database decides; the client only shapes and never widens) ----
+const L8_SPEC={projectId:'listening',directorId:'listening-director',repository:'mr-tanq/concerts',title:'Luna: a.b — r',
+ summary:'Verified.\nScope: x.\nReproduce: y.',acceptance:['a'],requiredTests:['festival_revisit'],allowedPaths:['js/'],maxFiles:6,noAutoMerge:true,noAutoDeploy:true};
+test('L8 task offer: only active, current Listening Mirror findings; Friends monitor-only; one active task',()=>{
+ const f=o=>({id:'f1',status:'open',repo:'concerts',is_current_cause:true,...o});
+ for(const s of ['open','acknowledged','in_progress','regressed'])assert.equal(L.taskOffer(f({status:s})).state,'offer',s);
+ assert.equal(L.taskOffer(f({status:'resolved'})).state,'none');
+ assert.equal(L.taskOffer(f({repo:'friends'})).state,'monitor_only');
+ assert.equal(L.taskOffer(f({repo:'*'})).state,'none');
+ assert.equal(L.taskOffer(f({is_current_cause:false})).state,'none');
+ const ex=L.taskOffer(f(),{findingId:'f1',missionId:'m',status:'planned'});
+ assert.equal(ex.state,'exists');assert.match(ex.label,/δεν έχει ανατεθεί/);
+ for(const s of ['completed','failed','cancelled'])assert.equal(L.taskOffer(f(),{status:s}).state,'offer',s+' frees the finding');
+ const map=L.tasksByFinding([{findingId:'f1',missionId:'new',status:'planned'},{findingId:'f1',missionId:'old',status:'queued'},{findingId:'f2',missionId:'x',status:'cancelled'},null]);
+ assert.equal(map.get('f1').missionId,'new');assert.equal(map.has('f2'),false);
+ assert.equal(L.tasksByFinding(null).size,0);
+});
+test('L8 preview model: strict spec shape, no merge/deploy, a digest; refusals in plain Greek',()=>{
+ const ok=L.taskPreviewModel({eligible:true,spec:L8_SPEC,digest:'a'.repeat(64)});
+ assert.equal(ok.state,'ready');assert.equal(ok.digest,'a'.repeat(64));assert.deepEqual(ok.summary,['Verified.','Scope: x.','Reproduce: y.']);
+ assert.match(ok.guard,/καμία ανάθεση και καμία κλήση AI/);assert.match(ok.scope,/mr-tanq\/concerts/);
+ for(const bad of [{...L8_SPEC,noAutoMerge:false},{...L8_SPEC,noAutoDeploy:'true'},{...L8_SPEC,repository:'mr-tanq/listening-mirror-friends'},
+  {...L8_SPEC,extra:1},{...L8_SPEC,acceptance:[]},{...L8_SPEC,maxFiles:11},{...L8_SPEC,projectId:'pokemon'}])
+  assert.equal(L.taskPreviewModel({eligible:true,spec:bad,digest:'a'.repeat(64)}).state,'refused',JSON.stringify(bad));
+ assert.equal(L.taskPreviewModel({eligible:true,spec:L8_SPEC,digest:'nope'}).state,'refused');
+ assert.equal(L.taskPreviewModel(null).reason,'invalid');
+ assert.match(L.taskPreviewModel({eligible:false,refusal:'friends_monitor_only'}).label,/μόνο παρακολούθηση/);
+ assert.match(L.taskPreviewModel({eligible:false,refusal:'provenance_unverified'}).label,/προέλευση/);
+ assert.equal(L.taskPreviewModel({eligible:false,refusal:'task_exists',task:{missionId:'m',status:'planned'}}).task.missionId,'m');
+ assert.match(L.taskPreviewModel({state:'error',code:'luna_task_refused:finding_superseded'}).label,/αντικαταστάθηκε/);
+});
+test('L8 create model: planned, existing, stale and unknown answers',()=>{
+ assert.equal(L.taskCreateModel({state:'planned',missionId:'m'}).state,'planned');
+ assert.equal(L.taskCreateModel({state:'task_exists',missionId:'m'}).state,'exists');
+ assert.match(L.taskCreateModel({state:'error',code:'luna_task_preview_stale'}).label,/άλλαξε μετά την προεπισκόπηση/);
+ assert.equal(L.taskCreateModel({state:'queued'}).state,'error');
+ assert.equal(L.taskCreateModel(undefined).reason,'invalid');
+});
+test('L8 client: owner-bound preview/create RPCs, digest required, errors mapped, no retry; task links read per owner',async()=>{
+ const {c,calls}=client(()=>[200,{eligible:true,spec:L8_SPEC,digest:'b'.repeat(64)}]);
+ await c.lunaTaskPreview(OWNER,IDS.APP_NOW);
+ assert.match(calls[0].url,/rpc\/paperworld_luna_finding_task_preview_v1$/);
+ assert.deepEqual(JSON.parse(calls[0].opts.body),{p_finding:IDS.APP_NOW});
+ await c.lunaCreateTask(OWNER,IDS.APP_NOW,'b'.repeat(64));
+ assert.match(calls[1].url,/rpc\/paperworld_luna_create_finding_task_v1$/);
+ assert.deepEqual(JSON.parse(calls[1].opts.body),{p_finding:IDS.APP_NOW,p_digest:'b'.repeat(64)});
+ await assert.rejects(c.lunaCreateTask(OWNER,IDS.APP_NOW,'short'));
+ await assert.rejects(c.lunaTaskPreview(OWNER,'x'));
+ await assert.rejects(c.lunaCreateTask('22222222-2222-4222-8222-222222222222',IDS.APP_NOW,'b'.repeat(64)),/Owner changed/);
+ assert.equal(calls.length,2);
+ assert.ok(!calls.some(x=>/queue_task|plan_task/.test(x.url)),'the client never reaches the engine directly');
+ const {c:stale,calls:k}=client(()=>[400,{message:'luna_task_preview_stale'}]);
+ assert.deepEqual(await stale.lunaCreateTask(OWNER,IDS.APP_NOW,'b'.repeat(64)),{state:'error',code:'luna_task_preview_stale'});
+ assert.equal(k.length,1,'no automatic retry');
+ const {c:refused}=client(()=>[400,{message:'luna_task_refused:friends_monitor_only'}]);
+ assert.deepEqual(await refused.lunaCreateTask(OWNER,IDS.APP_NOW,'b'.repeat(64)),{state:'error',code:'luna_task_refused:friends_monitor_only'});
+ const {c:off}=client(()=>[500,{message:'<b>boom</b>'}]);
+ assert.deepEqual(await off.lunaTaskPreview(OWNER,IDS.APP_NOW),{state:'error',code:'unavailable'});
+ const M='33333333-3333-4333-8333-333333333333';
+ const {c:r,calls:q}=client(rest({paperworld_luna_finding_tasks_v1:[{finding_id:IDS.APP_NOW,mission_id:M,created_at:'2030-05-10T10:00:00Z'}],
+  paperworld_autonomous_missions_v5:[{id:M,status:'planned'}]}));
+ assert.deepEqual(await r.lunaFindingTasks(),[{findingId:IDS.APP_NOW,missionId:M,status:'planned',createdAt:'2030-05-10T10:00:00Z'}]);
+ assert.ok(q.every(x=>x.url.includes('owner_id=eq.')),'every read is scoped to the owner');
+});

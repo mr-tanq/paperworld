@@ -7,16 +7,17 @@ const ROOT=path.resolve(__dirname,'..','..');
 const {populated,empty}=require('../fixtures/luna-dashboard/synthetic.cjs');
 const SHOTS=process.env.LUNA_SHOTS||'';
 const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data."&&!/luna-dashboard\.js/.test(e.stack);
-async function open(browser,context,data,{sync,monitor,pipeline}={}){
+async function open(browser,context,data,{sync,monitor,pipeline,l8}={}){
  const page=await browser.newPage(context);
  const errors=[];page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack||''}));
  const outside=[];
  await page.route('**/*',r=>{const u=r.request().url();if(u.startsWith('file:'))return r.continue();outside.push(u);return r.abort()});
  await page.goto('file://'+path.join(ROOT,'index.html'));
  await page.waitForFunction(()=>window.PaperworldWorkspace&&window.PaperworldLunaDashboard&&window.PaperworldCloudUI);
- await page.evaluate(({data,sync,monitor,pipeline})=>{
+ await page.evaluate(({data,sync,monitor,pipeline,l8})=>{
   try{localStorage.removeItem('paperworld-luna-sync-at-v1')}catch(_){}
-  window.__calls={health:0,sync:0,triage:[],control:[],pipeline:[]};
+  window.__calls={health:0,sync:0,triage:[],control:[],pipeline:[],preview:[],create:[],tasks:0};
+  const previews=l8?l8.previews.slice():[],creates=l8?l8.creates.slice():[];
   const old=window.PaperworldCloudUI;
   const answers=sync.slice();
   window.PaperworldCloudUI={...old,signedIn:()=>true,ownerId:()=>'synthetic-owner',
@@ -26,9 +27,12 @@ async function open(browser,context,data,{sync,monitor,pipeline}={}){
    lunaSetFindingStatus:async(owner,id,status)=>{window.__calls.triage.push([owner,id,status]);return status},
    ...(monitor?{lunaMonitor:async()=>JSON.parse(JSON.stringify(monitor)),lunaMonitorControl:async(owner,action)=>{window.__calls.control.push([owner,action]);return {}}}:{}),
    lunaPipeline:pipeline?async()=>JSON.parse(JSON.stringify(pipeline)):undefined,
-   lunaPipelineControl:async(owner,action)=>{window.__calls.pipeline.push([owner,action]);return {}}};
+   lunaPipelineControl:async(owner,action)=>{window.__calls.pipeline.push([owner,action]);return {}},
+   ...(l8?{lunaFindingTasks:async()=>{window.__calls.tasks++;return JSON.parse(JSON.stringify(window.__calls.create.length&&l8.after?l8.after:l8.links))},
+    lunaTaskPreview:async(owner,id)=>{window.__calls.preview.push([owner,id]);return previews.shift()||{state:'error',code:'unavailable'}},
+    lunaCreateTask:async(owner,id,digest)=>{window.__calls.create.push([owner,id,digest]);return creates.shift()||{state:'error',code:'unavailable'}}}:{})};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
- },{data,sync:sync||[],monitor:monitor||null,pipeline:pipeline||null});
+ },{data,sync:sync||[],monitor:monitor||null,pipeline:pipeline||null,l8:l8||null});
  const center=page.locator('.pw-luna-center');await center.waitFor();
  return {page,center,errors,outside};
 }
@@ -261,6 +265,69 @@ async function finish(page,errors,outside,label){
    await noOverflow(page,center,label+' pipeline on');
    if(SHOTS){await card.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-pipeline.png')})}
    await finish(page,errors,outside,label+' pipeline on');
+  }
+  // 9. L8: finding -> Developer task. Preview, explicit confirmation, stale refusal, dedupe, Friends monitor-only.
+  for(const [label,context] of [['mobile',{...devices['Pixel 7']}],['desktop',{viewport:{width:1366,height:900}}]]){
+   const data=populated();
+   const ack=data.findings.find(f=>f.status==='acknowledged'),reg=data.findings.find(f=>f.status==='regressed');
+   data.findings.push({...data.findings.find(f=>f.repo==='friends'),id:'00000000-0000-4000-8000-000000000099',status:'open',resolved_at:null,is_current_cause:true,check_id:'friends.catalogue'});
+   const spec={projectId:'listening',directorId:'listening-director',repository:'mr-tanq/concerts',title:'Luna: synthetic.check — synthetic_reason',
+    summary:'Verified Luna finding (regressed). Evidence: synthetic.\nScope: mr-tanq/concerts only.\nReproduce: 1) run the Luna workflow by hand.',
+    acceptance:['a1','a2','a3','a4','a5'],requiredTests:['festival_revisit'],allowedPaths:['js/','tests/'],maxFiles:6,noAutoMerge:true,noAutoDeploy:true};
+   const D1='1'.repeat(64),D2='2'.repeat(64);
+   const l8={links:[{findingId:ack.id,missionId:'m-ack',status:'planned'}],
+    after:[{findingId:ack.id,missionId:'m-ack',status:'planned'},{findingId:reg.id,missionId:'m-reg',status:'planned'}],
+    previews:[{eligible:true,findingId:reg.id,spec,digest:D1},{eligible:true,findingId:reg.id,spec,digest:D2},{eligible:true,findingId:reg.id,spec,digest:D2},
+     {eligible:true,spec:{...spec,noAutoMerge:false},digest:D2}],
+    creates:[{state:'error',code:'luna_task_preview_stale'},{state:'planned',missionId:'m-reg',digest:D2}]};
+   const {page,center,errors,outside}=await open(browser,context,data,{l8});
+   const card=s=>center.locator('.pw-luna-group[data-status="'+s+'"] .pw-luna-finding').first();
+   await card('regressed').waitFor();
+   // An existing active task replaces the button; Friends Edition stays monitor-only.
+   await card('acknowledged').locator('.pw-luna-task[data-task="planned"]').waitFor();
+   assert.equal(await card('acknowledged').locator('[data-luna-task]').count(),0,label+': no second task for a finding with an active one');
+   const friends=center.locator('.pw-luna-finding',{hasText:'Friends Edition: μόνο παρακολούθηση'});
+   assert.equal(await friends.count(),1,label+': Friends finding is monitor-only');
+   assert.equal(await friends.locator('[data-luna-task]').count(),0,label+': no task button for Friends Edition');
+   assert.equal(await center.locator('.pw-luna-group[data-status="resolved"] [data-luna-task]').count(),0,label+': no task for a resolved finding');
+   // Preview, then confirmation is impossible until the owner ticks the box.
+   await card('regressed').locator('[data-luna-task]').click();
+   const panel=card('regressed').locator('.pw-luna-task-preview');
+   await panel.locator('.pw-luna-task-title',{hasText:'Luna: synthetic.check'}).waitFor();
+   assert.equal(await panel.locator('.pw-luna-task-acceptance li').count(),5);
+   await panel.getByText('καμία ανάθεση και καμία κλήση AI',{exact:false}).waitFor();
+   await panel.getByText('mr-tanq/concerts',{exact:false}).first().waitFor();
+   const confirm=panel.locator('[data-luna-task-confirm]');
+   assert.equal(await confirm.isDisabled(),true,label+': confirm disabled before the explicit tick');
+   await confirm.click({force:true}).catch(()=>{});
+   assert.equal(await page.evaluate(()=>window.__calls.create.length),0,label+': nothing created without confirmation');
+   // A stale preview is refused and nothing is shown as created.
+   await panel.locator('[data-luna-task-check]').check();
+   await confirm.click();
+   await panel.getByText('άλλαξε μετά την προεπισκόπηση',{exact:false}).waitFor();
+   assert.deepEqual(await page.evaluate(()=>window.__calls.create[0]),['synthetic-owner',reg.id,D1],label+': create carries the previewed digest');
+   // Cancel creates nothing.
+   await card('regressed').locator('[data-luna-task]').click();
+   await card('regressed').locator('[data-luna-task-cancel]').click();
+   assert.equal(await card('regressed').locator('.pw-luna-task-preview').count(),0);
+   assert.equal(await page.evaluate(()=>window.__calls.create.length),1,label+': cancel creates nothing');
+   // A fresh preview + explicit confirmation -> planned; the view reloads and shows the task.
+   await card('regressed').locator('[data-luna-task]').click();
+   await card('regressed').locator('[data-luna-task-check]').check();
+   await card('regressed').locator('[data-luna-task-confirm]').click();
+   await page.waitForFunction(()=>window.__calls.create.length===2&&window.__calls.tasks>=2);
+   await card('regressed').locator('.pw-luna-task[data-task="planned"]').waitFor();
+   assert.equal(await card('regressed').locator('[data-luna-task]').count(),0,label+': one active task per finding');
+   assert.deepEqual(await page.evaluate(()=>window.__calls.create[1]),['synthetic-owner',reg.id,D2]);
+   await center.getByText('Δεν ανατέθηκε σε κανέναν',{exact:false}).first().waitFor();
+   // A preview that would allow merge is never offered for confirmation.
+   await card('in_progress').locator('[data-luna-task]').click();
+   await card('in_progress').locator('.pw-luna-task-preview[data-state="refused"]').waitFor();
+   assert.equal(await card('in_progress').locator('[data-luna-task-confirm]').count(),0,label+': invalid spec cannot be confirmed');
+   assert.equal(await page.evaluate(()=>window.__calls.preview.every(c=>c[0]==='synthetic-owner')),true);
+   await noOverflow(page,center,label+' L8');
+   if(SHOTS){await card('regressed').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-l8.png')})}
+   await finish(page,errors,outside,label+' L8');
   }
   // 8. Signed out: no private panel.
   {

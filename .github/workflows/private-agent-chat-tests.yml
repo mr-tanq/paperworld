@@ -144,6 +144,9 @@ on:
       - 'js/luna-dashboard.js'
       - 'sql/paperworld_luna_health_v1.sql'
       - 'tests/sql/paperworld-luna-health.sql'
+      - 'sql/paperworld_luna_finding_tasks_v1.sql'
+      - 'sql/paperworld_autonomous_core_v5.sql'
+      - 'sql/paperworld_v5_task_engine_v1.sql'
       - 'supabase/functions/paperworld-luna-health/**'
       - 'scripts/build-luna-contract-bundle.cjs'
       - 'scripts/luna-inspector.cjs'
@@ -626,6 +629,14 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d luna_health_synthetic \
             -f tests/sql/paperworld-luna-health.sql
+      - name: Luna L8 finding to task — verified + active only, Friends monitor-only, preview digest, dedupe, planned never queued (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_finding_tasks_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d luna_finding_tasks_synthetic \
+            -f tests/sql/paperworld-luna-finding-tasks.sql
       - name: Luna L6 monitoring — controls, dedupe, 3/day cap, quiet hours, owner RLS (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only

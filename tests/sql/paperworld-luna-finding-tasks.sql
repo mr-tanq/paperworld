@@ -1,0 +1,288 @@
+-- Luna 2.0, L8: synthetic PostgreSQL test of Finding -> Developer Task.
+-- Synthetic owners, findings and inspections only. No network, no AI, no GitHub.
+-- Proves: owner-only access, verified + active + Listening-Mirror-only eligibility, Friends Edition
+-- monitor-only, deterministic spec and digest, explicit confirmation (stale preview refused),
+-- one active task per finding, the V5 engine validator is used, and the task stops at `planned`
+-- (never queued: no steps, no effects, no assignment). The controller is never touched.
+\set ON_ERROR_STOP on
+DO $$ BEGIN
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+ IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END $$;
+CREATE SCHEMA auth;
+CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE AS $$ SELECT nullif(current_setting('request.jwt.claim.sub',true),'')::uuid $$;
+CREATE TABLE auth.users(id uuid PRIMARY KEY);
+INSERT INTO auth.users VALUES ('11111111-1111-4111-8111-111111111111'),('22222222-2222-4222-8222-222222222222');
+GRANT USAGE ON SCHEMA auth TO authenticated,anon,service_role; GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,anon,service_role;
+
+-- The production thread table (same columns). Owner A has a listening-director thread, owner B has none.
+CREATE TABLE public.paperworld_agent_threads(id uuid PRIMARY KEY,owner_id uuid NOT NULL REFERENCES auth.users(id),
+ agent_id text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(id,owner_id));
+INSERT INTO public.paperworld_agent_threads(id,owner_id,agent_id,created_at) VALUES
+ ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1','11111111-1111-4111-8111-111111111111','matt','2027-01-01'),
+ ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3','11111111-1111-4111-8111-111111111111','listening-director','2027-01-03'),
+ ('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2','11111111-1111-4111-8111-111111111111','listening-director','2027-01-02'),
+ ('bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1','22222222-2222-4222-8222-222222222222','matt','2027-01-01');
+
+-- The existing V5 Task Engine, exactly as the repository installs it.
+\ir ../../sql/paperworld_autonomous_core_v5.sql
+CREATE TABLE public.paperworld_autonomous_controller_v5(
+ singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton=true),
+ last_tick_at timestamptz,tick_count bigint NOT NULL DEFAULT 0,
+ recovered_steps bigint NOT NULL DEFAULT 0,ready_steps integer NOT NULL DEFAULT 0,
+ waiting_missions integer NOT NULL DEFAULT 0,last_error text);
+ALTER TABLE public.paperworld_autonomous_controller_v5 ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.paperworld_autonomous_controller_v5 FROM anon,authenticated;
+INSERT INTO public.paperworld_autonomous_controller_v5(singleton) VALUES(true);
+\ir ../../sql/paperworld_v5_dispatch_v1.sql
+\ir ../../sql/paperworld_v5_task_engine_v1.sql
+UPDATE public.paperworld_autonomous_controller_v5 SET engine='v1',dispatch_enabled=true;
+-- Luna L4 findings, then L8 (applied twice: additive and idempotent).
+\ir ../../sql/paperworld_luna_health_v1.sql
+\ir ../../sql/paperworld_luna_finding_tasks_v1.sql
+\ir ../../sql/paperworld_luna_finding_tasks_v1.sql
+CREATE TABLE public.t_controller_before AS SELECT to_jsonb(c) j FROM public.paperworld_autonomous_controller_v5 c;
+
+-- Synthetic builders: a verified inspection and a finding with its check row (as ingestion leaves them).
+CREATE SCHEMA t;
+CREATE FUNCTION t.insp(owner uuid,run bigint,kind text DEFAULT 'data_health',verified boolean DEFAULT true) RETURNS uuid LANGUAGE sql AS $$
+ INSERT INTO public.paperworld_luna_inspections_v1(owner_id,kind,schema_name,workflow,repository,run_id,run_attempt,head_sha,
+  run_started_at,run_updated_at,artifact_id,artifact_created_at,artifact_bytes,artifact_sha256,artifact_digest_verified,
+  report_bytes,report_sha256,generated_at,sources,summary,checks_count,applied)
+ VALUES(owner,kind,CASE kind WHEN 'data_health' THEN 'paperworld-listening-health-v2' ELSE 'paperworld-listening-inspection-v1' END,
+  CASE kind WHEN 'data_health' THEN 'luna-data-health.yml' ELSE 'luna-app-inspector.yml' END,'mr-tanq/paperworld',run,1,repeat('a',40),
+  '2027-03-01T10:00Z','2027-03-01T10:05Z',run+1000,'2027-03-01T10:04Z',900,lpad(to_hex(run),64,'e'),verified,
+  2000,lpad(to_hex(run),64,'d'),'2027-03-01T10:03Z','{}','{}',1,true) RETURNING id $$;
+CREATE FUNCTION t.finding(owner uuid,insp uuid,check_id text,repo text DEFAULT 'concerts',status text DEFAULT 'open',
+  state text DEFAULT 'stale',reason text DEFAULT 'schedule_not_running',kind text DEFAULT 'data_health',current boolean DEFAULT true) RETURNS uuid LANGUAGE plpgsql AS $$
+DECLARE v uuid;
+BEGIN
+ IF insp IS NOT NULL THEN
+  INSERT INTO public.paperworld_luna_checks_v1(inspection_id,owner_id,check_id,area,repo,status,state,reason,evidence,finding_use)
+  VALUES(insp,owner,check_id,'actions',repo,state,state,reason,'{"privateValue":"never-copied"}','open_or_resolve') ON CONFLICT DO NOTHING;
+ END IF;
+ INSERT INTO public.paperworld_luna_findings_v1 AS x(owner_id,kind,check_id,check_key,fingerprint,area,repo,status,state,reason,is_current_cause,
+  occurrences,first_seen_at,last_seen_at,last_evaluated_at,resolved_at,last_inspection_id)
+ VALUES(owner,kind,check_id,encode(sha256(convert_to(kind||'|'||check_id,'UTF8')),'hex'),
+  encode(sha256(convert_to(kind||'|'||check_id||'|'||reason,'UTF8')),'hex'),'actions',repo,status,state,reason,current,2,
+  '2027-02-20T08:00Z','2027-03-01T10:03Z','2027-03-01T10:03Z',CASE WHEN status='resolved' THEN '2027-03-01T10:03Z'::timestamptz END,insp)
+ RETURNING x.id INTO v;
+ RETURN v;
+END $$;
+-- Run a call as a signed-in owner (or anonymous when owner is null) and return its error code, or 'ok'.
+CREATE FUNCTION t.try(sql text) RETURNS text LANGUAGE plpgsql AS $$
+BEGIN EXECUTE sql; RETURN 'ok'; EXCEPTION WHEN OTHERS THEN RETURN SQLERRM; END $$;
+GRANT USAGE ON SCHEMA t TO authenticated,anon; GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA t TO authenticated,anon;
+
+DO $$
+DECLARE a uuid:='11111111-1111-4111-8111-111111111111'; b uuid:='22222222-2222-4222-8222-222222222222'; i uuid; j uuid;
+BEGIN
+ i:=t.insp(a,1); j:=t.insp(a,2,'data_health',false);
+ PERFORM set_config('t.f_open',t.finding(a,i,'actions.concerts.fetch_identity.schedule')::text,false);
+ PERFORM set_config('t.f_ack',t.finding(a,i,'freshness.identity','concerts','acknowledged','stale','data_older_than_two_intervals')::text,false);
+ PERFORM set_config('t.f_prog',t.finding(a,i,'lastfm.identity','concerts','in_progress','warning','artist_counts_incomplete')::text,false);
+ PERFORM set_config('t.f_regr',t.finding(a,i,'actions.concerts.enrich.schedule','concerts','regressed','warning','schedule_runs_less_often_than_declared')::text,false);
+ PERFORM set_config('t.f_resolved',t.finding(a,i,'data.festivals','concerts','resolved','fail','missing_file',current=>false)::text,false);
+ PERFORM set_config('t.f_friends',t.finding(a,i,'data.friends.catalogue','friends')::text,false);
+ PERFORM set_config('t.f_star',t.finding(a,i,'actions.all.schedule','*')::text,false);
+ PERFORM set_config('t.f_old',t.finding(a,i,'data.calendar','concerts','open','fail','old_cause',current=>false)::text,false);
+ PERFORM set_config('t.f_unverified',t.finding(a,j,'data.setlists')::text,false);
+ PERFORM set_config('t.f_noinsp',t.finding(a,null,'data.archive')::text,false);
+ -- a check row that no longer matches the finding (a different state) is not provenance
+ PERFORM set_config('t.f_mismatch',t.finding(a,i,'data.identity_profile','concerts','open','fail','broken')::text,false);
+ UPDATE public.paperworld_luna_checks_v1 SET state='warning',status='warning' WHERE inspection_id=i AND check_id='data.identity_profile';
+ -- a check row that was not allowed to open findings is not provenance either
+ PERFORM set_config('t.f_nouse',t.finding(a,i,'data.discovery')::text,false);
+ UPDATE public.paperworld_luna_checks_v1 SET finding_use='none',finding_use_reason='partial_coverage' WHERE inspection_id=i AND check_id='data.discovery';
+ -- the longest codes the schema allows still fit the V5 engine's limits
+ PERFORM set_config('t.f_long',t.finding(a,i,'a'||repeat('b',100),'concerts','open','fail','r'||repeat('x',60))::text,false);
+ -- owner B: a verified, active finding but no listening-director thread
+ PERFORM set_config('t.f_b',t.finding(b,t.insp(b,3),'actions.concerts.fetch_identity.schedule')::text,false);
+END $$;
+
+-- 1. Privileges: only signed-in owners may preview or create; the helpers and the engine stay internal.
+DO $$ BEGIN
+ IF has_function_privilege('anon','public.paperworld_luna_finding_task_preview_v1(uuid)','execute')
+  OR has_function_privilege('anon','public.paperworld_luna_create_finding_task_v1(uuid,text)','execute')
+ THEN RAISE EXCEPTION 'anon can reach L8'; END IF;
+ IF NOT has_function_privilege('authenticated','public.paperworld_luna_finding_task_preview_v1(uuid)','execute')
+  OR NOT has_function_privilege('authenticated','public.paperworld_luna_create_finding_task_v1(uuid,text)','execute')
+ THEN RAISE EXCEPTION 'owner cannot reach L8'; END IF;
+ IF has_function_privilege('authenticated','public.paperworld_luna_finding_task_spec_v1(public.paperworld_luna_findings_v1)','execute')
+  OR has_function_privilege('authenticated','public.paperworld_luna_finding_task_refusal_v1(public.paperworld_luna_findings_v1)','execute')
+  OR has_function_privilege('authenticated','public.paperworld_v5_plan_task(uuid,jsonb)','execute')
+  OR has_function_privilege('authenticated','public.paperworld_v5_queue_task(uuid)','execute')
+ THEN RAISE EXCEPTION 'internal function exposed'; END IF;
+ IF has_table_privilege('authenticated','public.paperworld_luna_finding_tasks_v1','insert')
+  OR has_table_privilege('authenticated','public.paperworld_luna_finding_tasks_v1','update')
+  OR has_table_privilege('authenticated','public.paperworld_luna_finding_tasks_v1','delete')
+  OR has_table_privilege('anon','public.paperworld_luna_finding_tasks_v1','select')
+  OR has_table_privilege('authenticated','public.paperworld_autonomous_missions_v5','insert')
+ THEN RAISE EXCEPTION 'owner can write task links or missions directly'; END IF;
+ IF (SELECT prosecdef FROM pg_proc WHERE proname='paperworld_luna_create_finding_task_v1') IS NOT TRUE
+  OR (SELECT proconfig FROM pg_proc WHERE proname='paperworld_luna_create_finding_task_v1')<>array['search_path=""']
+  OR (SELECT proconfig FROM pg_proc WHERE proname='paperworld_luna_finding_task_preview_v1')<>array['search_path=""']
+ THEN RAISE EXCEPTION 'definer functions must pin an empty search_path'; END IF;
+END $$;
+
+-- 2. Not signed in.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','',false);
+DO $$ BEGIN
+ IF t.try(format('select public.paperworld_luna_finding_task_preview_v1(%L)',current_setting('t.f_open'))) NOT LIKE '%luna_not_signed_in%'
+ THEN RAISE EXCEPTION 'anonymous preview allowed'; END IF;
+ IF t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_open'),repeat('0',64))) NOT LIKE '%luna_not_signed_in%'
+ THEN RAISE EXCEPTION 'anonymous create allowed'; END IF;
+END $$;
+
+-- 3. Another owner can neither see nor convert owner A's finding; owner B has no director thread.
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ DECLARE p jsonb; BEGIN
+ IF t.try(format('select public.paperworld_luna_finding_task_preview_v1(%L)',current_setting('t.f_open'))) NOT LIKE '%luna_finding_not_found%'
+ THEN RAISE EXCEPTION 'foreign preview allowed'; END IF;
+ IF t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_open'),repeat('0',64))) NOT LIKE '%luna_finding_not_found%'
+ THEN RAISE EXCEPTION 'foreign create allowed'; END IF;
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_b')::uuid);
+ IF p->>'eligible'<>'false' OR p->>'refusal'<>'no_director_thread' THEN RAISE EXCEPTION 'missing thread not refused: %',p; END IF;
+ IF t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_b'),repeat('0',64))) NOT LIKE '%no_director_thread%'
+ THEN RAISE EXCEPTION 'create without director thread allowed'; END IF;
+END $$;
+
+-- 4. Owner A: refusals for every finding that is not verified, active and Listening Mirror.
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ DECLARE c record; p jsonb; e text; BEGIN
+ FOR c IN SELECT * FROM (VALUES ('t.f_resolved','finding_not_active'),('t.f_friends','friends_monitor_only'),
+   ('t.f_star','repo_not_task_shaped'),('t.f_old','finding_superseded'),('t.f_unverified','provenance_unverified'),
+   ('t.f_noinsp','provenance_unverified'),('t.f_mismatch','provenance_unverified'),('t.f_nouse','provenance_unverified')) v(k,code) LOOP
+  p:=public.paperworld_luna_finding_task_preview_v1(current_setting(c.k)::uuid);
+  IF p->>'eligible'<>'false' OR p->>'refusal'<>c.code OR p ? 'spec' OR p ? 'digest' THEN RAISE EXCEPTION '% preview: %',c.k,p; END IF;
+  e:=t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting(c.k),repeat('0',64)));
+  IF e NOT LIKE '%luna_task_refused:'||c.code||'%' THEN RAISE EXCEPTION '% create: %',c.k,e; END IF;
+ END LOOP;
+END $$;
+
+-- 5. Preview: deterministic, engine-shaped spec with evidence, scope, reproduction and acceptance; codes only.
+DO $$ DECLARE p jsonb; q jsonb; s jsonb; BEGIN
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_open')::uuid);
+ q:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_open')::uuid);
+ IF p->>'eligible'<>'true' OR p IS DISTINCT FROM q THEN RAISE EXCEPTION 'preview not deterministic: %',p; END IF;
+ s:=p->'spec';
+ IF (SELECT string_agg(k,',' ORDER BY k) FROM jsonb_object_keys(s) k)<>
+   'acceptance,allowedPaths,directorId,maxFiles,noAutoDeploy,noAutoMerge,projectId,repository,requiredTests,summary,title'
+ THEN RAISE EXCEPTION 'spec keys: %',s; END IF;
+ IF p->>'digest'<>encode(sha256(convert_to(s::text,'UTF8')),'hex') THEN RAISE EXCEPTION 'digest mismatch'; END IF;
+ IF s->>'repository'<>'mr-tanq/concerts' OR s->>'projectId'<>'listening' OR s->>'directorId'<>'listening-director'
+  OR (s->>'noAutoMerge')::boolean IS NOT TRUE OR (s->>'noAutoDeploy')::boolean IS NOT TRUE OR (s->>'maxFiles')::int<>6
+  OR jsonb_array_length(s->'requiredTests')<>4 OR jsonb_array_length(s->'acceptance')<>5
+ THEN RAISE EXCEPTION 'spec policy: %',s; END IF;
+ IF position('Evidence: data_health check actions.concerts.fetch_identity.schedule' IN s->>'summary')=0
+  OR position('Scope: mr-tanq/concerts only' IN s->>'summary')=0 OR position('Reproduce: 1) run the Luna workflow luna-data-health.yml' IN s->>'summary')=0
+  OR position('reason schedule_not_running' IN s->>'summary')=0
+ THEN RAISE EXCEPTION 'summary sections: %',s->>'summary'; END IF;
+ IF s::text LIKE '%never-copied%' OR s::text LIKE '%privateValue%' THEN RAISE EXCEPTION 'evidence values leaked into the task'; END IF;
+ PERFORM set_config('t.digest',p->>'digest',false);
+END $$;
+
+-- 6. Explicit confirmation: a malformed or stale digest creates nothing.
+DO $$ DECLARE e text; BEGIN
+ e:=t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_open'),'not-a-digest'));
+ IF e NOT LIKE '%luna_task_digest_invalid%' THEN RAISE EXCEPTION 'bad digest: %',e; END IF;
+ e:=t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_open'),repeat('f',64)));
+ IF e NOT LIKE '%luna_task_preview_stale%' THEN RAISE EXCEPTION 'stale digest: %',e; END IF;
+ IF EXISTS(SELECT 1 FROM public.paperworld_autonomous_missions_v5) THEN RAISE EXCEPTION 'refusal left a mission'; END IF;
+END $$;
+
+-- 7. Confirmed: one planned mission in the V5 engine, linked to the finding. Never queued.
+DO $$ DECLARE r jsonb; r2 jsonb; p jsonb; BEGIN
+ r:=public.paperworld_luna_create_finding_task_v1(current_setting('t.f_open')::uuid,current_setting('t.digest'));
+ IF r->>'state'<>'planned' OR r->>'digest'<>current_setting('t.digest') THEN RAISE EXCEPTION 'create: %',r; END IF;
+ PERFORM set_config('t.m1',r->>'missionId',false);
+ r2:=public.paperworld_luna_create_finding_task_v1(current_setting('t.f_open')::uuid,current_setting('t.digest'));
+ IF r2->>'state'<>'task_exists' OR r2->>'missionId'<>r->>'missionId' OR r2->>'status'<>'planned' THEN RAISE EXCEPTION 'dedupe: %',r2; END IF;
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_open')::uuid);
+ IF p->>'refusal'<>'task_exists' OR p->'task'->>'missionId'<>r->>'missionId' THEN RAISE EXCEPTION 'preview dedupe: %',p; END IF;
+ -- the owner reads their own mission and link (RLS)
+ IF (SELECT count(*) FROM public.paperworld_luna_finding_tasks_v1)<>1 OR (SELECT count(*) FROM public.paperworld_autonomous_missions_v5)<>1
+ THEN RAISE EXCEPTION 'owner cannot read own task'; END IF;
+END $$;
+
+-- 8. RLS: owner B sees nothing of owner A's tasks.
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.paperworld_luna_finding_tasks_v1) OR EXISTS(SELECT 1 FROM public.paperworld_autonomous_missions_v5)
+ THEN RAISE EXCEPTION 'cross-owner read'; END IF;
+END $$;
+RESET ROLE;
+
+-- 9. What exists after the confirmation (as the database owner).
+DO $$ DECLARE m record; l record; spec jsonb; BEGIN
+ SELECT * INTO m FROM public.paperworld_autonomous_missions_v5 WHERE id=current_setting('t.m1')::uuid;
+ SELECT * INTO l FROM public.paperworld_luna_finding_tasks_v1 WHERE mission_id=m.id;
+ spec:=public.paperworld_luna_finding_task_spec_v1((SELECT f FROM public.paperworld_luna_findings_v1 f WHERE id=current_setting('t.f_open')::uuid));
+ IF m.status<>'planned' OR m.engine<>'v1' OR m.spec IS DISTINCT FROM spec OR m.project_id<>'listening'
+  OR m.thread_id<>'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2' OR m.goal<>spec->>'title' OR m.ai_calls_used<>0
+ THEN RAISE EXCEPTION 'mission: %',to_jsonb(m); END IF;
+ IF m.policy->>'source'<>'luna_finding' OR m.policy->>'findingId'<>current_setting('t.f_open') OR (m.policy->>'maxAiCalls')::int<>0
+  OR (m.policy->>'noAutoAssign')::boolean IS NOT TRUE OR m.policy->>'specDigest'<>current_setting('t.digest')
+ THEN RAISE EXCEPTION 'policy: %',m.policy; END IF;
+ IF l.finding_id<>current_setting('t.f_open')::uuid OR l.spec_digest<>current_setting('t.digest') OR l.inspection_id IS NULL
+ THEN RAISE EXCEPTION 'link: %',to_jsonb(l); END IF;
+ -- never queued: no steps, no effects, only the engine's own task_planned event
+ IF EXISTS(SELECT 1 FROM public.paperworld_autonomous_steps_v5) OR EXISTS(SELECT 1 FROM public.paperworld_autonomous_effects_v5)
+ THEN RAISE EXCEPTION 'the task was queued or dispatched'; END IF;
+ IF (SELECT string_agg(event_type||'/'||actor,',') FROM public.paperworld_autonomous_events_v5 WHERE mission_id=m.id)<>'task_planned/render'
+ THEN RAISE EXCEPTION 'events: %',(SELECT string_agg(event_type,',') FROM public.paperworld_autonomous_events_v5); END IF;
+ -- the finding itself is not changed by creating a task (only verified ingestion resolves it)
+ IF (SELECT status FROM public.paperworld_luna_findings_v1 WHERE id=current_setting('t.f_open')::uuid)<>'open'
+ THEN RAISE EXCEPTION 'finding status changed'; END IF;
+ IF (SELECT to_jsonb(c) FROM public.paperworld_autonomous_controller_v5 c) IS DISTINCT FROM (SELECT j FROM public.t_controller_before)
+ THEN RAISE EXCEPTION 'controller touched'; END IF;
+END $$;
+
+-- 10. A finished task frees the finding; a new ingestion or triage makes the old preview stale.
+UPDATE public.paperworld_autonomous_missions_v5 SET status='cancelled' WHERE id=current_setting('t.m1')::uuid;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ DECLARE p jsonb; r jsonb; e text; old text; BEGIN
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_open')::uuid);
+ IF p->>'eligible'<>'true' THEN RAISE EXCEPTION 'cancelled task still blocks: %',p; END IF;
+ r:=public.paperworld_luna_create_finding_task_v1(current_setting('t.f_open')::uuid,p->>'digest');
+ IF r->>'state'<>'planned' OR r->>'missionId'=current_setting('t.m1') THEN RAISE EXCEPTION 'second task: %',r; END IF;
+ -- acknowledged, in_progress and regressed findings are active too
+ FOREACH old IN ARRAY array['t.f_ack','t.f_prog','t.f_regr','t.f_long'] LOOP
+  p:=public.paperworld_luna_finding_task_preview_v1(current_setting(old)::uuid);
+  IF p->>'eligible'<>'true' THEN RAISE EXCEPTION '% not eligible: %',old,p; END IF;
+ END LOOP;
+ -- triage after the preview: the owner must look again
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_ack')::uuid);
+ PERFORM public.paperworld_luna_set_finding_status_v1(current_setting('t.f_ack')::uuid,'in_progress');
+ e:=t.try(format('select public.paperworld_luna_create_finding_task_v1(%L,%L)',current_setting('t.f_ack'),p->>'digest'));
+ IF e NOT LIKE '%luna_task_preview_stale%' THEN RAISE EXCEPTION 'stale after triage: %',e; END IF;
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_ack')::uuid);
+ r:=public.paperworld_luna_create_finding_task_v1(current_setting('t.f_ack')::uuid,p->>'digest');
+ IF r->>'state'<>'planned' THEN RAISE EXCEPTION 'fresh preview refused: %',r; END IF;
+ -- the longest allowed codes still pass the V5 engine's validator
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_long')::uuid);
+ IF length(p->'spec'->>'title')>120 OR length(p->'spec'->>'summary')>800 OR octet_length((p->'spec')::text)>7000
+ THEN RAISE EXCEPTION 'long spec exceeds engine limits'; END IF;
+ r:=public.paperworld_luna_create_finding_task_v1(current_setting('t.f_long')::uuid,p->>'digest');
+ IF r->>'state'<>'planned' THEN RAISE EXCEPTION 'long spec refused: %',r; END IF;
+END $$;
+RESET ROLE;
+
+-- 11. A finding resolved after its task was planned: no new task, the old one stays visible.
+UPDATE public.paperworld_luna_findings_v1 SET status='resolved',resolved_at=now(),is_current_cause=false WHERE id=current_setting('t.f_long')::uuid;
+SET ROLE authenticated;
+DO $$ DECLARE p jsonb; BEGIN
+ p:=public.paperworld_luna_finding_task_preview_v1(current_setting('t.f_long')::uuid);
+ IF p->>'refusal'<>'task_exists' THEN RAISE EXCEPTION 'resolved finding with task: %',p; END IF;
+END $$;
+RESET ROLE;
+DO $$ BEGIN
+ IF EXISTS(SELECT 1 FROM public.paperworld_autonomous_missions_v5 WHERE status NOT IN ('planned','cancelled'))
+  OR EXISTS(SELECT 1 FROM public.paperworld_autonomous_steps_v5)
+ THEN RAISE EXCEPTION 'something beyond planned exists'; END IF;
+ IF (SELECT count(*) FROM public.paperworld_luna_finding_tasks_v1)<>4 THEN RAISE EXCEPTION 'link count'; END IF;
+END $$;
+SELECT 'luna finding tasks ok' AS result;

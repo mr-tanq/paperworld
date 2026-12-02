@@ -301,6 +301,61 @@ function when(v){
   .formatToParts(new Date(t)).map(x=>[x.type,x.value]));
  return p.day+'/'+p.month+'/'+p.year+' '+p.hour+':'+p.minute;
 }
+// ---------- L8: finding -> Developer task (preview + explicit confirmation) ----------
+// The database decides; these helpers only shape what the owner sees and never widen anything.
+const TASK_ACTIVE=['open','acknowledged','in_progress','regressed'];
+const TASK_DONE=['completed','failed','cancelled'];
+const TASK_STATUS={draft:'Πρόχειρη',planned:'Σχεδιασμένη · δεν έχει ανατεθεί',queued:'Σε ουρά',running:'Σε εκτέλεση',working:'Σε εξέλιξη',
+ verifying:'Σε επαλήθευση',needs_you:'Χρειάζεται εσένα',paused_budget:'Σε παύση (όριο)',completed:'Ολοκληρώθηκε',failed:'Απέτυχε',cancelled:'Ακυρώθηκε'};
+const TASK_REFUSALS={finding_not_active:'Το εύρημα δεν είναι πλέον ενεργό.',
+ friends_monitor_only:'Friends Edition: μόνο παρακολούθηση. Δεν δημιουργούνται εργασίες χωρίς ξεχωριστή έγκριση.',
+ repo_not_task_shaped:'Το εύρημα δεν αφορά μία συγκεκριμένη εφαρμογή.',finding_superseded:'Αυτή η αιτία αντικαταστάθηκε από νεότερη.',
+ provenance_unverified:'Η προέλευση του ευρήματος δεν επαληθεύεται πια (λείπει το επαληθευμένο report).',
+ no_director_thread:'Δεν υπάρχει συνομιλία με τον Listening Director.',task_exists:'Υπάρχει ήδη ενεργή εργασία για αυτό το εύρημα.',
+ luna_task_preview_stale:'Το εύρημα άλλαξε μετά την προεπισκόπηση. Δες την ξανά πριν επιβεβαιώσεις.',
+ luna_task_digest_invalid:'Η προεπισκόπηση δεν είναι έγκυρη. Δες την ξανά.',luna_finding_not_found:'Το εύρημα δεν βρέθηκε.',
+ luna_not_signed_in:'Χρειάζεται σύνδεση.',luna_task_plan_refused:'Ο Task Engine δεν δέχτηκε την προδιαγραφή.',
+ invalid:'Η απάντηση δεν ήταν έγκυρη. Τίποτα δεν δημιουργήθηκε.',unavailable:'Η υπηρεσία δεν είναι διαθέσιμη. Τίποτα δεν δημιουργήθηκε.'};
+const SPEC_KEYS='acceptance,allowedPaths,directorId,maxFiles,noAutoDeploy,noAutoMerge,projectId,repository,requiredTests,summary,title';
+const DIGEST=/^[0-9a-f]{64}$/;
+const refusalLabel=code=>{const c=String(code||'').replace(/^luna_task_refused:/,'');return TASK_REFUSALS[c]||TASK_REFUSALS.unavailable};
+// What the card offers before asking the server. The server re-checks everything.
+function taskOffer(f,task){
+ if(task&&!TASK_DONE.includes(task.status))return {state:'exists',label:'Εργασία Developer: '+(TASK_STATUS[task.status]||task.status),task};
+ if(!f||!TASK_ACTIVE.includes(f.status))return {state:'none'};
+ if(f.repo==='friends')return {state:'monitor_only',label:TASK_REFUSALS.friends_monitor_only};
+ if(f.repo!=='concerts'||f.is_current_cause!==true)return {state:'none'};
+ return {state:'offer'};
+}
+// The active task of each finding (the newest link whose mission is not finished).
+function tasksByFinding(rows){
+ const map=new Map();
+ for(const r of Array.isArray(rows)?rows:[])if(r&&typeof r.findingId==='string'&&!TASK_DONE.includes(r.status)&&!map.has(r.findingId))map.set(r.findingId,r);
+ return map;
+}
+// Strict reading of the preview: only an engine-shaped, merge/deploy-free spec with a digest is shown.
+function taskPreviewModel(p){
+ if(!p||typeof p!=='object')return {state:'refused',reason:'invalid',label:TASK_REFUSALS.invalid};
+ if(p.state==='error')return {state:'refused',reason:p.code,label:refusalLabel(p.code)};
+ if(p.eligible!==true){const r=typeof p.refusal==='string'?p.refusal:'invalid';
+  return {state:'refused',reason:r,label:refusalLabel(r),task:p.task&&typeof p.task.missionId==='string'?p.task:null}}
+ const s=p.spec;
+ const list=(v,n)=>Array.isArray(v)&&v.length>=1&&v.length<=n&&v.every(x=>typeof x==='string'&&x.length>0);
+ if(!s||typeof s!=='object'||Object.keys(s).sort().join(',')!==SPEC_KEYS||!DIGEST.test(p.digest||'')||
+   s.repository!=='mr-tanq/concerts'||s.projectId!=='listening'||s.noAutoMerge!==true||s.noAutoDeploy!==true||
+   typeof s.title!=='string'||typeof s.summary!=='string'||!list(s.acceptance,5)||!list(s.allowedPaths,8)||!list(s.requiredTests,10)||
+   !Number.isInteger(s.maxFiles)||s.maxFiles<1||s.maxFiles>10)
+  return {state:'refused',reason:'invalid',label:TASK_REFUSALS.invalid};
+ return {state:'ready',digest:p.digest,title:s.title,summary:s.summary.split('\n'),acceptance:[...s.acceptance],
+  scope:'Αποθετήριο '+s.repository+' · διαδρομές '+s.allowedPaths.join(' ')+' · έως '+s.maxFiles+' αρχεία · tests: '+s.requiredTests.join(', '),
+  guard:'Χωρίς αυτόματο merge, χωρίς deploy. Η εργασία μένει «Σχεδιασμένη»: καμία ανάθεση και καμία κλήση AI.'};
+}
+function taskCreateModel(r){
+ if(r&&r.state==='planned'&&typeof r.missionId==='string')return {state:'planned',label:'Η εργασία δημιουργήθηκε ως «Σχεδιασμένη». Δεν ανατέθηκε σε κανέναν.'};
+ if(r&&r.state==='task_exists')return {state:'exists',label:TASK_REFUSALS.task_exists};
+ if(r&&r.state==='error')return {state:'error',reason:r.code,label:refusalLabel(r.code)};
+ return {state:'error',reason:'invalid',label:TASK_REFUSALS.invalid};
+}
 const SYNC_KEY='paperworld-luna-sync-at-v1';
 function mount(host,ui){
  const doc=host.ownerDocument,el=(tag,cls,txt)=>{const n=doc.createElement(tag);if(cls)n.className=cls;if(txt!==undefined)n.textContent=txt;return n};
@@ -319,6 +374,7 @@ function mount(host,ui){
  const out=el('div','pw-luna-body');
  host.append(header,actions,status,syncLog,out);
  let busy=false,last=null,cooldownTimer=null,generation=0;
+ let tasks=new Map();   // L8: the active Developer task of each finding (unknown -> the server still dedupes)
  let lastSync=0;try{lastSync=Number(host.ownerDocument.defaultView.localStorage.getItem(SYNC_KEY))||0}catch(_){}
  const card=(title,hint)=>{const b=el('section','pw-dave-card pw-luna-card');b.append(el('h3','pw-dave-heading',title));if(hint)b.append(el('p','pw-section-hint',hint));out.append(b);return b};
  const chip=(t,text)=>{const c=el('span','pw-luna-chip',text||TONES[t]||t);c.dataset.tone=t;return c};
@@ -393,6 +449,34 @@ function mount(host,ui){
    list.append(d);
   }
  }
+ async function previewTask(f,box,button){
+  if(!same()||busy)return;busy=true;button.disabled=true;status.textContent='Προεπισκόπηση εργασίας…';
+  let p=null;try{p=await ui.lunaTaskPreview(owner,f.id)}catch(_){p=null}
+  busy=false;if(!same())return;button.disabled=false;
+  const v=taskPreviewModel(p);
+  box.querySelector('.pw-luna-task-preview')?.remove();
+  const panel=el('div','pw-luna-task-preview');panel.dataset.state=v.state;box.append(panel);
+  if(v.state!=='ready'){panel.append(el('p','pw-empty',v.label));status.textContent=v.label;return}
+  panel.append(el('h5','pw-luna-task-title',v.title));
+  const sum=el('div','pw-luna-task-summary');for(const line of v.summary)sum.append(el('p','',line));
+  const acc=el('ol','pw-luna-task-acceptance');for(const a of v.acceptance)acc.append(el('li','',a));
+  panel.append(sum,el('p','pw-section-hint','Κριτήρια αποδοχής'),acc,el('p','pw-section-hint pw-luna-task-scope',v.scope),el('p','pw-luna-task-guard',v.guard));
+  const label=el('label','pw-luna-task-confirm');const cb=el('input');cb.type='checkbox';cb.dataset.lunaTaskCheck='';
+  label.append(cb,doc.createTextNode(' Το είδα και επιβεβαιώνω τη δημιουργία αυτής της εργασίας.'));
+  const ok=btn('Επιβεβαίωση δημιουργίας',()=>void createTask(f,v.digest,ok,panel),'pw-btn-primary');ok.disabled=true;ok.dataset.lunaTaskConfirm='';
+  cb.addEventListener('change',()=>{ok.disabled=!cb.checked});
+  const cancel=btn('Άκυρο',()=>{panel.remove();if(same())status.textContent='Δεν δημιουργήθηκε εργασία.'});cancel.dataset.lunaTaskCancel='';
+  const row=el('div','pw-luna-actions');row.append(ok,cancel);panel.append(label,row);
+  status.textContent='Έλεγξε την προεπισκόπηση και επιβεβαίωσε ρητά.';
+ }
+ async function createTask(f,digest,button,panel){
+  if(!same()||busy||!button.isConnected)return;busy=true;button.disabled=true;status.textContent='Δημιουργία εργασίας…';
+  let r=null;try{r=await ui.lunaCreateTask(owner,f.id,digest)}catch(_){r=null}
+  busy=false;if(!same())return;
+  const v=taskCreateModel(r);
+  if(v.state==='error'){panel.dataset.state='error';panel.replaceChildren(el('p','pw-empty',v.label));status.textContent=v.label;return}
+  await load();if(same())status.textContent=v.label;
+ }
  async function triage(f,next,button){
   if(!same()||busy)return;busy=true;button.disabled=true;status.textContent='Αποθήκευση…';
   try{await ui.lunaSetFindingStatus(owner,f.id,next);if(same())status.textContent='Η κατάσταση άλλαξε σε «'+STATUS[next]+'».'}
@@ -413,6 +497,13 @@ function mount(host,ui){
    x.append(ev);
    const acts=el('div','pw-luna-actions');
    for(const [s,l] of [['acknowledged','Το είδα'],['in_progress','Σε εξέλιξη']])if(f.status!==s){const b=btn(l,()=>void triage(f,s,b));acts.append(b)}
+   // L8: one Developer task per verified, active Listening Mirror finding (preview, then explicit confirmation)
+   if(typeof ui.lunaTaskPreview==='function'&&typeof ui.lunaCreateTask==='function'){
+    const offer=taskOffer(f,tasks.get(f.id));
+    if(offer.state==='exists'){const t=el('p','pw-luna-task',offer.label);t.dataset.task=offer.task.status;x.append(t)}
+    else if(offer.state==='monitor_only'){const t=el('p','pw-section-hint pw-luna-task',offer.label);t.dataset.task='monitor_only';x.append(t)}
+    else if(offer.state==='offer'){const b=btn('Δημιουργία εργασίας',()=>void previewTask(f,x,b));b.dataset.lunaTask='';acts.append(b)}
+   }
    x.append(acts);
   }
   return x;
@@ -569,10 +660,11 @@ function mount(host,ui){
  async function load(){
   if(!same())return;const mine=++generation;status.textContent='Φόρτωση…';reload.disabled=true;
   const safe=fn=>Promise.resolve().then(fn).catch(()=>null);
-  const [data,mon,pipe]=await Promise.all([safe(()=>ui.lunaHealth()),safe(()=>typeof ui.lunaMonitor==='function'?ui.lunaMonitor():null),
-   typeof ui.lunaPipeline==='function'?safe(()=>ui.lunaPipeline()):undefined]);
+  const [data,mon,pipe,links]=await Promise.all([safe(()=>ui.lunaHealth()),safe(()=>typeof ui.lunaMonitor==='function'?ui.lunaMonitor():null),
+   typeof ui.lunaPipeline==='function'?safe(()=>ui.lunaPipeline()):undefined,
+   typeof ui.lunaFindingTasks==='function'?safe(()=>ui.lunaFindingTasks()):null]);
   // An older load never overwrites a newer one (or a newer owner's view).
-  if(!same()||mine!==generation)return false;reload.disabled=false;paint(data,mon,pipe);
+  if(!same()||mine!==generation)return false;reload.disabled=false;tasks=tasksByFinding(links);paint(data,mon,pipe);
   status.textContent=data===null?'Η φόρτωση απέτυχε.':data.failed?.length?'Ενημερώθηκε με κενά: '+data.failed.join(', ')+'.':'Ενημερώθηκε '+when(new Date().toISOString())+'.';
   return true;
  }
@@ -591,5 +683,5 @@ function mount(host,ui){
  paintSync();void load();
  return Object.freeze({reload:()=>load(),model:()=>last});
 }
-return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,monitorModel,pipelineModel,when,mount});
+return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,monitorModel,pipelineModel,taskOffer,tasksByFinding,taskPreviewModel,taskCreateModel,when,mount});
 });

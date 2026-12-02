@@ -474,6 +474,14 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-luna-evidence{display:grid;grid-template-columns:minmax(0,auto) minmax(0,1fr);gap:3px 10px;margin:0;font-size:12px}
 .pw-workspace .pw-luna-evidence dt{color:var(--pw-text-3);overflow-wrap:anywhere}
 .pw-workspace .pw-luna-evidence dd{margin:0;color:var(--pw-text);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+/* Luna L8: finding -> Developer task (preview + explicit confirmation) */
+.pw-workspace .pw-luna-task{margin:6px 0 0;font-size:13px;overflow-wrap:anywhere}
+.pw-workspace .pw-luna-task-preview{margin-top:10px;padding:10px 12px;border:1px solid var(--pw-line,rgba(255,255,255,.14));border-radius:10px;min-width:0;overflow-wrap:anywhere}
+.pw-workspace .pw-luna-task-title{margin:0 0 6px;font-size:14px}
+.pw-workspace .pw-luna-task-summary p{margin:0 0 4px;font-size:12px;color:var(--pw-text-2,inherit)}
+.pw-workspace .pw-luna-task-acceptance{margin:4px 0 8px;padding-left:20px;font-size:12px}
+.pw-workspace .pw-luna-task-guard{font-size:12px;font-weight:600;margin:6px 0}
+.pw-workspace .pw-luna-task-confirm{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:8px 0}
 .pw-workspace .pw-luna-bars{display:flex;align-items:flex-end;gap:3px;height:72px;padding:6px;border-radius:10px;background:var(--pw-s2);overflow:hidden}
 .pw-workspace .pw-luna-bar{flex:1;min-width:2px;max-width:18px;border-radius:3px 3px 0 0;background:var(--pw-accent)}
 .pw-workspace .pw-luna-bar[data-history="dropped"]{background:#d9aa6c}
