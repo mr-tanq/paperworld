@@ -297,6 +297,22 @@
    if(!owner||!LUNA_UUID.test(id||'')||!['acknowledged','in_progress'].includes(status))throw Error('Invalid request');
    return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_set_finding_status_v1',{method:'POST',data:{p_finding:id,p_status:status}});
   }
+  // Luna L6: the owner's monitoring status (read-only) and the SAFETY controls only.
+  // Activation approvals (dry run / live) are deliberately not callable from the app.
+  async function lunaMonitor(){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const [settings,notifications,pending,runs]=await Promise.all([
+    daveOwnerRows('paperworld_luna_monitor_settings_v1','mode,paused,killed,baseline_at,dry_run_approved_at,dry_run_until,live_approved_at','&limit=1'),
+    daveOwnerRows('paperworld_luna_monitor_notifications_v1','id,mode,day,text,event_count,created_at','&order=created_at.desc,id.desc&limit=10'),
+    daveOwnerRows('paperworld_luna_monitor_events_v1','id','&delivery=eq.pending&limit=50'),
+    daveOwnerRows('paperworld_luna_monitor_runs_v1','outcome,mode,detected,delivered,held,started_at','&order=started_at.desc,id.desc&limit=14')]);
+   if(ownerId()!==owner)throw Error('Owner changed');
+   return {settings:settings[0]||null,notifications,pending,runs};
+  }
+  async function lunaMonitorControl(owner,action){
+   if(!owner||!['pause','resume','kill'].includes(action))throw Error('Invalid request');
+   return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_monitor_control_v1',{method:'POST',data:{p_action:action}});
+  }
   // James's shop: turn an approved idea into a product (server checks it all).
   async function shopBuild(proposalId){
    if(!/^[0-9a-f-]{36}$/i.test(proposalId||''))throw Error('Invalid proposal');
@@ -1347,7 +1363,7 @@
    }
   }
   return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
-   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
+   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaMonitor,lunaMonitorControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
    previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,

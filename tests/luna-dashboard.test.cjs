@@ -285,3 +285,29 @@ test('triage goes through the owner-bound write: no call for another owner, no r
  await assert.rejects(c401.lunaSetFindingStatus(OWNER,IDS.APP_NOW,'in_progress'),/401/);
  assert.equal(k.length,1,'no automatic retry');
 });
+
+// ---- L6 monitoring card: read-only status + safety controls only ----
+test('monitor model: modes, dry-run countdown, today count; unavailable when not loaded',()=>{
+ assert.deepEqual(L.monitorModel(null),{state:'unavailable'});
+ const now=new Date('2030-05-10T10:00:00Z');
+ const v=L.monitorModel({settings:{mode:'dry_run',paused:false,killed:false,dry_run_until:'2030-05-13T09:00:00Z'},
+  notifications:[{mode:'dry_run',day:'2030-05-10',text:'a'},{mode:'dry_run',day:'2030-05-09',text:'b'}],pending:[{id:'x'}],runs:[]},now);
+ assert.equal(v.mode,'dry_run');assert.equal(v.daysLeft,3);assert.equal(v.dryRunComplete,false);assert.equal(v.today,1);assert.equal(v.pending,1);assert.equal(v.limit,3);
+ assert.equal(L.monitorModel({settings:{mode:'dry_run',dry_run_until:'2030-05-01T00:00:00Z'}},now).dryRunComplete,true);
+ assert.equal(L.monitorModel({settings:{mode:'off',killed:true}},now).mode,'killed');
+ assert.equal(L.monitorModel({settings:null},now).mode,'off');
+});
+test('lunaMonitor reads only the owner\'s rows; controls are pause / resume / kill only, owner-bound, no retry',async()=>{
+ const {c,calls}=client(url=>[200,url.includes('settings')?[{mode:'off',paused:false,killed:false}]:[]]);
+ const m=await c.lunaMonitor();
+ assert.equal(m.settings.mode,'off');
+ for(const x of calls){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/limit=\d+/);assert.equal(x.opts.method,'GET')}
+ const {c:w,calls:k}=client(()=>[200,{mode:'off'}]);
+ await w.lunaMonitorControl(OWNER,'pause');
+ assert.match(k[0].url,/rpc\/paperworld_luna_monitor_control_v1$/);assert.deepEqual(JSON.parse(k[0].opts.body),{p_action:'pause'});
+ for(const a of ['approve_dry_run','approve_live','clear_kill','off','activate'])await assert.rejects(w.lunaMonitorControl(OWNER,a),/Invalid/,a);
+ await assert.rejects(w.lunaMonitorControl('22222222-2222-4222-8222-222222222222','kill'),/Owner changed/);
+ assert.equal(k.length,1);
+ const {c:c401,calls:k401}=client(()=>[401,{message:'JWT expired'}]);
+ await assert.rejects(c401.lunaMonitorControl(OWNER,'kill'),/401/);assert.equal(k401.length,1,'no automatic retry');
+});

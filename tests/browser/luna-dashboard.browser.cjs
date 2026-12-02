@@ -7,25 +7,26 @@ const ROOT=path.resolve(__dirname,'..','..');
 const {populated,empty}=require('../fixtures/luna-dashboard/synthetic.cjs');
 const SHOTS=process.env.LUNA_SHOTS||'';
 const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data."&&!/luna-dashboard\.js/.test(e.stack);
-async function open(browser,context,data,{sync}={}){
+async function open(browser,context,data,{sync,monitor}={}){
  const page=await browser.newPage(context);
  const errors=[];page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack||''}));
  const outside=[];
  await page.route('**/*',r=>{const u=r.request().url();if(u.startsWith('file:'))return r.continue();outside.push(u);return r.abort()});
  await page.goto('file://'+path.join(ROOT,'index.html'));
  await page.waitForFunction(()=>window.PaperworldWorkspace&&window.PaperworldLunaDashboard&&window.PaperworldCloudUI);
- await page.evaluate(({data,sync})=>{
+ await page.evaluate(({data,sync,monitor})=>{
   try{localStorage.removeItem('paperworld-luna-sync-at-v1')}catch(_){}
-  window.__calls={health:0,sync:0,triage:[]};
+  window.__calls={health:0,sync:0,triage:[],control:[]};
   const old=window.PaperworldCloudUI;
   const answers=sync.slice();
   window.PaperworldCloudUI={...old,signedIn:()=>true,ownerId:()=>'synthetic-owner',
    loadHumanWork:async()=>({tasks:[],jobs:[],proposals:[]}),listAutonomousMissions:async()=>[],listDismissed:async()=>[],listProposals:async()=>[],
    lunaHealth:async()=>{window.__calls.health++;return JSON.parse(JSON.stringify(data))},
    lunaSync:async owner=>{window.__calls.sync++;window.__calls.syncOwner=owner;return answers.shift()||{state:'done',results:[]}},
-   lunaSetFindingStatus:async(owner,id,status)=>{window.__calls.triage.push([owner,id,status]);return status}};
+   lunaSetFindingStatus:async(owner,id,status)=>{window.__calls.triage.push([owner,id,status]);return status},
+   ...(monitor?{lunaMonitor:async()=>JSON.parse(JSON.stringify(monitor)),lunaMonitorControl:async(owner,action)=>{window.__calls.control.push([owner,action]);return {}}}:{})};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
- },{data,sync:sync||[]});
+ },{data,sync:sync||[],monitor:monitor||null});
  const center=page.locator('.pw-luna-center');await center.waitFor();
  return {page,center,errors,outside};
 }
@@ -166,7 +167,36 @@ async function finish(page,errors,outside,label){
    await noOverflow(page,center,'unavailable');
    await finish(page,errors,outside,'unavailable watermark');
   }
-  // 7. Signed out: no private panel.
+  // 7. L6 monitoring card: dry-run status, what WOULD be sent, safety controls only (no approvals).
+  for(const [label,context] of viewports){
+   const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam'}).format(new Date());
+   const monitor={settings:{mode:'dry_run',paused:false,killed:false,dry_run_until:new Date(Date.now()+3*864e5).toISOString()},
+    notifications:[{id:'n1',mode:'dry_run',day:today,created_at:new Date().toISOString(),event_count:1,
+     text:'Luna · Listening Health — αλλαγές από επαληθευμένα reports:\n• Νέο πρόβλημα · Listening Mirror · Καρτέλα Live · Υπολογιστής · βλάβη · αιτία: horizontal_overflow · τεκμήρια: overflowPx=42 · run 777\nΚαμία εργασία δεν ανατέθηκε. Λεπτομέρειες στον πίνακα της Luna.'}],
+    pending:[{id:'p1'},{id:'p2'}],runs:[{outcome:'delivered',mode:'dry_run',detected:1,delivered:1,held:0,started_at:new Date().toISOString()}]};
+   const {page,center,errors,outside}=await open(browser,context,populated(),{monitor});
+   const card=center.locator('.pw-luna-monitor');await card.waitFor();
+   assert.equal(await card.getAttribute('data-mode'),'dry_run');
+   await card.getByText(/Καταγράφεται τι θα στελνόταν· κανένα μήνυμα στον Matt/).waitFor();
+   assert.equal(await card.locator('.pw-dave-stat strong').first().textContent(),'1/3');
+   await card.getByText(/Πρόσφατες ειδοποιήσεις/).click();
+   await card.getByText('Θα στελνόταν (dry run)',{exact:true}).waitFor();
+   assert.match(await card.locator('.pw-luna-note-text').textContent(),/overflowPx=42 · run 777/);
+   assert.equal(await card.getByRole('button',{name:/έγκριση|Ενεργοποίηση|approve/i}).count(),0,label+': no activation control in the app');
+   await card.locator('[data-luna-monitor="pause"]').click();
+   await page.waitForFunction(()=>window.__calls.control.length===1);
+   assert.deepEqual(await page.evaluate(()=>window.__calls.control[0]),['synthetic-owner','pause']);
+   const kill=center.locator('.pw-luna-monitor [data-luna-monitor="kill"]');
+   await kill.click();
+   assert.equal(await page.evaluate(()=>window.__calls.control.length),1,label+': kill needs a second press');
+   await kill.click();
+   await page.waitForFunction(()=>window.__calls.control.length===2);
+   assert.deepEqual(await page.evaluate(()=>window.__calls.control[1]),['synthetic-owner','kill']);
+   await noOverflow(page,center,label+' monitor');
+   if(SHOTS){await card.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-monitor.png')})}
+   await finish(page,errors,outside,label+' monitor');
+  }
+  // 8. Signed out: no private panel.
   {
    const page=await browser.newPage({...devices['Pixel 7']});
    await page.route('**/*',r=>r.request().url().startsWith('file:')?r.continue():r.abort());

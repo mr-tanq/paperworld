@@ -1726,3 +1726,11 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - `supabase/functions/paperworld-watch/index.mjs`: initiatives run only for `INITIATIVE_PROJECTS=['pokemon']`. Luna (listening) no longer reads concerts runs for initiatives, creates missions, or posts "Η Luna είδε ότι απέτυχε…".
 - Joey is unchanged (same limits: 1/day, 7-day cooldown, pause switch). Morning health check, Sunday meeting and Dave check-in are unchanged.
 - Takes effect only after the owner redeploys `paperworld-watch`. No SQL, no cron change, no secret.
+
+## 2026-12-02 — Luna 2.0, L6: Proactive Monitoring (built, NOT activated)
+- Rules (`supabase/functions/paperworld-luna-monitor/monitor.mjs`, pure): compares the L4 findings with Luna's last snapshot → `new`, `worsened` (stale < warning < fail), `resolved`, `regressed`. Owner triage is not an event. Deterministic; no AI, no GitHub, no missions, no assignment.
+- Edge Function `paperworld-luna-monitor`: existing trigger secret + `PAPERWORLD_OWNER_ID`; refuses to run until `PAPERWORLD_LUNA_LEGACY_MISSIONS_OFF=1` (set after the safety PR is deployed). Env kill switch `PAPERWORLD_LUNA_MONITOR_KILL=1` stops it before any read. Never judges on a partial read.
+- SQL `sql/paperworld_luna_monitor_v1.sql` (additive): settings (mode off → dry_run → live), seen snapshot, events (unique dedupe key, supersede, 72 h expiry), notifications, runs; owner RLS read. Enforced in SQL: ≤3 notifications per Amsterdam day, quiet hours 22:00–08:00, pause, owner kill, mode match, dry run writes no chat message, live only after a 7-day dry run on 7 distinct days and a separate approval. Live writes ONE Matt message per notification (Matt thread, `listening-director`, kind notification), with exact evidence and run ids.
+- First approved run is a baseline (records, announces nothing).
+- Dashboard: "Παρακολούθηση" card — mode, dry-run countdown, today n/3, pending, what would be sent, runs; Pause/Resume and Kill (two presses). No activation control in the app.
+- Activation (separate approvals, in order): safety PR merged + `paperworld-watch` redeployed → apply `paperworld_luna_monitor_v1.sql`, deploy the function with the env flag → owner `approve_dry_run` → apply `paperworld_luna_monitor_schedule_v1.ACTIVATION.sql` (every 2 h) → after 7 days, separate `approve_live`.
