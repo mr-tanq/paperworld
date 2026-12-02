@@ -1721,3 +1721,8 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   3. A green verdict needs: both current reports, complete checks/findings, every tab passed, no Inspector limits, Friends coverage compared (derived check). A current confirmed failure or a coverage drop counts even without its finding loaded. Each gap is listed on the app card.
   4. Triage uses `daveOwnerWrite` (owner-bound, no retry after 401); sync is bound to the pressing owner, no retry; a load-generation guard drops older loads.
   5. Sync shows owner_not_configured / credentials_unavailable / ingest_unavailable separately, and one line per run (rejected and deferred first) with run id and reason code.
+
+## 2026-12-02 — Safety before Luna L6: no automatic Listening Mirror Developer missions
+- `supabase/functions/paperworld-watch/index.mjs`: initiatives run only for `INITIATIVE_PROJECTS=['pokemon']`. Luna (listening) no longer reads concerts runs for initiatives, creates missions, or posts "Η Luna είδε ότι απέτυχε…".
+- Joey is unchanged (same limits: 1/day, 7-day cooldown, pause switch). Morning health check, Sunday meeting and Dave check-in are unchanged.
+- Takes effect only after the owner redeploys `paperworld-watch`. No SQL, no cron change, no secret.
