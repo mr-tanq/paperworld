@@ -29,7 +29,7 @@ function fakeDb({missions=[],runs=[run({})],paused=false}){
  const fetcher=async(url,o={})=>{const m=o.method||'GET';calls.push([m,url]);
   const json=b=>({ok:true,status:200,json:async()=>b});
   if(url.includes('api.github.com')){if(url.includes('/jobs'))return json({jobs:[{name:'discover',conclusion:'failure',steps:[{name:'Run discovery',conclusion:'failure'}]}]});
-   return json({workflow_runs:url.includes('concerts')?runs:[]})}
+   return json({workflow_runs:runs.map(r=>({...r,html_url:r.html_url.replace('concerts',url.includes('pokemon-echoes')?'pokemon-echoes':'concerts')}))})}
   if(url.includes('paperworld_autonomous_controller_v5'))return json([{engine:'v1',dispatch_enabled:true,initiatives_paused:paused}]);
   if(url.includes('rpc/'))return json(true);
   if(url.includes('paperworld_agent_messages')){posts.push(JSON.parse(o.body));return {ok:true,status:201,json:async()=>null}}
@@ -46,24 +46,38 @@ function fakeDb({missions=[],runs=[run({})],paused=false}){
 }
 const env={SUPABASE_SERVICE_ROLE_KEY:'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'t'.repeat(30)};
 const clock=()=>Date.parse('2026-11-21T06:47:30Z');
-test('a failing workflow becomes one queued mission and Matt tells the owner',async()=>{
- const {createWatcher}=await load();const f=fakeDb({});
+test('SAFETY: Luna never opens an automatic Developer mission; Joey still does',async()=>{
+ const {createWatcher,INITIATIVE_PROJECTS}=await load();
+ assert.deepEqual([...INITIATIVE_PROJECTS],['pokemon']);
+ const f=fakeDb({});
  const r=await createWatcher({environment:k=>env[k],fetcher:f.fetcher,clock}).runOnce();
- assert.equal(r.results.find(x=>x.projectId==='listening').state,'initiative_queued');
+ assert.equal(r.results.find(x=>x.projectId==='listening'),undefined,'Luna is not even considered');
+ assert.ok(!f.calls.some(([,u])=>u.includes('api.github.com/repos/mr-tanq/concerts/actions')),'concerts runs are not read for initiatives');
+ assert.ok(!f.missions.some(m=>m.project_id==='listening'),'no listening mission is created');
+ assert.ok(!f.posts.some(x=>/Η Luna είδε ότι απέτυχε/.test(x.content)),'no Luna initiative message');
+ // Joey is unchanged: one queued mission + Matt tells the owner.
+ assert.equal(r.results.find(x=>x.projectId==='pokemon').state,'initiative_queued');
  assert.equal(f.missions.length,1);
- const m=f.missions[0];assert.equal(m.policy.initiative,true);assert.equal(m.policy.retryOf,undefined,'never inherits a retry marker');
+ const m=f.missions[0];assert.equal(m.project_id,'pokemon');assert.equal(m.policy.initiative,true);assert.equal(m.policy.retryOf,undefined,'never inherits a retry marker');
  assert.equal(m.owner_id,owner);assert.equal(m.thread_id,thread);
- assert.match(f.posts.find(x=>/είδε ότι απέτυχε/.test(x.content)).content,/Η Luna είδε ότι απέτυχε η αυτόματη εργασία «Discover concerts» και την έδωσε μόνη της στον Developer/);
+ assert.match(f.posts.find(x=>/είδε ότι απέτυχε/.test(x.content)).content,/Ο Joey είδε ότι απέτυχε η αυτόματη εργασία «Discover concerts» και την έδωσε μόνος του στον Developer/);
  assert.ok(f.calls.some(([,u])=>u.includes('rpc/paperworld_v5_plan_task'))&&f.calls.some(([,u])=>u.includes('rpc/paperworld_v5_queue_task')));
 });
-test('limits: one per Director per day, never the same workflow twice, pause stops all',async()=>{
+test('SAFETY: Luna stays silent even with her own past initiatives and a failing concerts workflow',async()=>{
  const {createWatcher}=await load();
- const one=fakeDb({missions:[{id:'m1',project_id:'listening',created_at:'2026-11-21T06:00:00Z',policy:{initiative:true,initiativeWorkflow:'99'}}]});
+ const f=fakeDb({missions:[{id:'old',project_id:'listening',created_at:'2026-11-10T06:00:00Z',policy:{initiative:true,initiativeWorkflow:'77'}}]});
+ const r=await createWatcher({environment:k=>env[k],fetcher:f.fetcher,clock}).runOnce();
+ assert.deepEqual(r.results.map(x=>x.projectId),['pokemon']);
+ assert.equal(f.missions.filter(m=>m.project_id==='listening').length,1,'only the old seeded row; nothing new');
+});
+test('limits for Joey: one per day, never the same workflow twice, pause stops all',async()=>{
+ const {createWatcher}=await load();
+ const one=fakeDb({missions:[{id:'m1',project_id:'pokemon',created_at:'2026-11-21T06:00:00Z',policy:{initiative:true,initiativeWorkflow:'99'}}]});
  const r1=await createWatcher({environment:k=>env[k],fetcher:one.fetcher,clock}).runOnce();
- assert.equal(r1.results.find(x=>x.projectId==='listening'),undefined,'Luna already used today\'s initiative');
- const twice=fakeDb({missions:[{id:'m2',project_id:'listening',created_at:'2026-11-18T06:00:00Z',policy:{initiative:true,initiativeWorkflow:'10'}}]});
+ assert.equal(r1.results.find(x=>x.projectId==='pokemon'),undefined,'Joey already used today\'s initiative');
+ const twice=fakeDb({missions:[{id:'m2',project_id:'pokemon',created_at:'2026-11-18T06:00:00Z',policy:{initiative:true,initiativeWorkflow:'10'}}]});
  const r2=await createWatcher({environment:k=>env[k],fetcher:twice.fetcher,clock}).runOnce();
- assert.equal(r2.results.find(x=>x.projectId==='listening').state,'all_green','same workflow within 7 days is left alone');
+ assert.equal(r2.results.find(x=>x.projectId==='pokemon').state,'all_green','same workflow within 7 days is left alone');
  const paused=fakeDb({paused:true});
  assert.equal((await createWatcher({environment:k=>env[k],fetcher:paused.fetcher,clock}).runOnce()).state,'paused');
  const sql=fs.readFileSync('sql/paperworld_initiatives_v1.sql','utf8');

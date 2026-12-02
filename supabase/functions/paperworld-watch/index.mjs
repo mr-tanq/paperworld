@@ -1,5 +1,8 @@
 /* Paperworld initiatives, phase A — the Directors' "eyes".
- * Once a day Luna (concerts) and Joey (pokemon-echoes) look at their repo's
+ * SAFETY (Luna L6): Luna (listening) no longer starts Developer missions on her own.
+ * Only the projects in INITIATIVE_PROJECTS do; today that is Joey alone. Luna's
+ * monitoring is the deterministic, report-only L6 path, which never assigns work.
+ * Once a day Joey (pokemon-echoes) looks at the repo's
  * scheduled/push workflows on main. When a workflow's LATEST run failed (hard
  * evidence, no AI used to look), the Director starts a fix through the normal
  * Task Engine (same budget caps, trusted tests, auto-merge rule) and Matt says
@@ -14,6 +17,8 @@ import {skillsWeek,SKILL_DIRECTORS} from './skill-week.mjs';
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PREFIX='@paperworld-matt:v1:';
 const PER_DIRECTOR=1,PER_DAY=2,COOLDOWN_DAYS=7;
+// Projects allowed to open automatic Developer missions. 'listening' is deliberately absent.
+const INITIATIVE_PROJECTS=Object.freeze(['pokemon']);
 const EVENTS=new Set(['schedule','push']);
 const IGNORE=/paperworld|copilot|generate-supabase-migration/i;
 const NAME={listening:'Η Luna',pokemon:'Ο Joey'};
@@ -219,7 +224,7 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
   const today=amsterdamDay(clock());
   const todays=(recent||[]).filter(m=>amsterdamDay(m.created_at)===today);
   const results=[];
-  for(const projectId of ['listening','pokemon'])try{
+  for(const projectId of INITIATIVE_PROJECTS)try{
    if(todays.length>=PER_DAY)break;
    if(todays.filter(m=>m.project_id===projectId).length>=PER_DIRECTOR)continue;
    const repo=REGISTRY[projectId].repository;
@@ -268,7 +273,7 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
  }
  return Object.freeze({handle,runOnce});
 }
-export {createWatcher,failingWorkflows,brief,amsterdamDay,weekly,jamesWeek,isSunday,weekday};
+export {createWatcher,failingWorkflows,brief,amsterdamDay,weekly,jamesWeek,isSunday,weekday,INITIATIVE_PROJECTS};
 export {skillsWeek} from './skill-week.mjs';
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function'){
  Deno.serve(createWatcher({environment:k=>Deno.env.get(k)}).handle);
