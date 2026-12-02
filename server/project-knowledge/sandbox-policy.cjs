@@ -25,7 +25,7 @@ const IMAGE_HOST='images.sandbox.invalid';
 const AUTH_HOSTS=Object.freeze(['accounts.spotify.com','api.spotify.com','open.spotify.com','github.com','test-0k.onrender.com']);
 const DENY=Object.freeze(['bad_url','websocket','non_https','method_not_allowed','auth_service','unknown_host','outside_app','app_path_not_allowed','mock_path_not_allowed']);
 const ACTIONS=Object.freeze(['app_file','fixture','mock_github','mock_raw','stub_font_css','stub_image','deny']);
-const safePath=p=>!p.split('/').some(s=>s==='..'||s==='.')&&!p.includes('\\')&&!p.includes('\0');
+const safePath=p=>!p.split('/').some(s=>s==='..'||s==='.'||s.startsWith('.'))&&!p.includes('\\')&&!p.includes('\0');
 
 function decide({url,method='GET',app}){
  let u;try{u=new URL(url)}catch{return {action:'deny',reason:'bad_url',host:''}}

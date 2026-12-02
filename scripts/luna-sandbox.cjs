@@ -24,6 +24,7 @@
 const fs=require('node:fs');
 const path=require('node:path');
 const {execFileSync}=require('node:child_process');
+const crypto=require('node:crypto');
 const F=require('../server/project-knowledge/sandbox-fixtures.cjs');
 const P=require('../server/project-knowledge/sandbox-policy.cjs');
 const R=require('../server/project-knowledge/sandbox-report.cjs');
@@ -65,25 +66,41 @@ function stepOutcome(e){
 }
 
 // ---------- the app's own code, from its checkout ----------
+/* Only approved code files are served. BOTH the requested path and the REAL path it resolves to
+ * (after every symlink) must be approved: a top-level code file or a file under js/ css/ assets/,
+ * no segment starting with "." (.git, .env, .npmrc ...), no credential- or config-looking name,
+ * an approved static extension, inside the checkout, outside its data/ folder. A symlink that
+ * points anywhere else — even inside the checkout — is refused. */
+const SERVE_EXT=new Set(['.html','.js','.mjs','.css','.webmanifest','.svg','.png','.jpg','.jpeg','.webp','.ico','.woff2']);
+const SENSITIVE_NAME=/(^|[._-])(env|secrets?|credentials?|tokens?|passwords?|id_rsa|id_ed25519|npmrc|netrc|htpasswd|pem|key|p12|pfx|keystore)([._-]|$)/i;
+function approvedRel(rel){
+ const parts=rel.split(/[\\/]/);
+ if(!parts.length||parts.some(p=>!p||p==='.'||p==='..'||p.startsWith('.')))return false;
+ if(parts.length===1){if(!P.CODE_FILES.includes(parts[0]))return false}
+ else if(!P.CODE_DIRS.includes(parts[0]+'/'))return false;
+ const name=parts[parts.length-1];
+ return SERVE_EXT.has(path.extname(name).toLowerCase())&&!SENSITIVE_NAME.test(name.replace(/\.[^.]+$/,''));
+}
 function appFile(root,rel){
- // Only code paths the policy allowed; the resolved real path must stay inside the checkout.
- const full=path.resolve(root,rel);
- let real;try{real=fs.realpathSync(full)}catch{return null}
- const base=fs.realpathSync(root)+path.sep;
- if(!real.startsWith(base)||!fs.statSync(real).isFile())return null;
- if(path.relative(fs.realpathSync(root),real).split(path.sep)[0]==='data')return null;
- return {body:fs.readFileSync(real),type:TYPES[path.extname(real).toLowerCase()]||'application/octet-stream'};
+ if(!approvedRel(rel))return null;
+ let base,real;
+ try{base=fs.realpathSync(root);real=fs.realpathSync(path.resolve(base,rel))}catch{return null}
+ const realRel=path.relative(base,real);
+ if(realRel.startsWith('..')||path.isAbsolute(realRel)||!approvedRel(realRel))return null;
+ let st;try{st=fs.statSync(real)}catch{return null}
+ if(!st.isFile()||st.size>8*1024*1024)return null;
+ return {body:fs.readFileSync(real),type:TYPES[path.extname(real).toLowerCase()]};
 }
 
 function newCounters(){return {app_file:0,fixture:0,fixture_missing:0,mock_github:0,mock_raw:0,stub_font_css:0,stub_image:0,
- denied:0,denied_dependencies:0,undecided:0,hosts:new Map()}}
+ denied:0,denied_expected:0,denied_dependencies:0,undecided:0,hosts:new Map()}}
 function requestsEvidence(c){
  const denied_hosts=[...c.hosts.values()].sort((a,b)=>b.count-a.count||a.host.localeCompare(b.host)).slice(0,40);
  const {hosts,...rest}=c;return {...rest,denied_hosts};
 }
 
 /* One attempt of one scenario on one viewport, in fresh browser contexts. */
-async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evidenceDir,attempt,shotPrefix}){
+async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evidenceDir,attempt}){
  const app=scenario.app;
  const counters=newCounters();
  const fake=createFakeGithub({...fixtures.concerts.github,files:fixtures.concerts.repo,clock:()=>Date.parse(F.SANDBOX_NOW)});
@@ -94,8 +111,13 @@ async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evi
  const device=viewport==='mobile'?devices['Pixel 7']:{viewport:{width:1280,height:800},deviceScaleFactor:1,isMobile:false,hasTouch:false};
  const seeded=scenario.storage==='friends'?{lm_friends_v1:JSON.stringify(fixtures.friends.storage)}:(scenario.storage||{});
 
+ /* A scenario may declare the denials it PROVOKES on purpose (egress probes): {reason, host}.
+  * Any other denied request of a dependency type counts against a pass (blocked). */
+ const expected=scenario.expectDenied||[];
  function noteDenied(reason,host,type){
-  counters.denied++;if(R.DEPENDENCY_TYPES.includes(type))counters.denied_dependencies++;
+  counters.denied++;
+  if(expected.some(x=>x.reason===reason&&x.host===host))counters.denied_expected++;
+  else if(R.DEPENDENCY_TYPES.includes(type))counters.denied_dependencies++;
   const k=host+'|'+reason;const h=counters.hosts.get(k)||{host:String(host||'').toLowerCase().replace(/[^a-z0-9.-]/g,'').slice(0,120),reason,count:0};
   h.count++;counters.hosts.set(k,h);
  }
@@ -133,7 +155,7 @@ async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evi
   contexts.push(ctx);
   const tracker=trackRequests(ctx);trackers.push(tracker);
   await ctx.route('**/*',route=>handle(route,tracker));
-  if(typeof ctx.routeWebSocket==='function')await ctx.routeWebSocket(/.*/,ws=>{counters.denied++;counters.denied_dependencies++;ws.close().catch(()=>{})});
+  if(typeof ctx.routeWebSocket==='function')await ctx.routeWebSocket(/.*/,ws=>{noteDenied('websocket',(()=>{try{return new URL(ws.url()).hostname}catch{return ''}})(),'websocket');ws.close().catch(()=>{})});
   await ctx.clock.setFixedTime(new Date(F.SANDBOX_NOW));
   await ctx.addInitScript(()=>{
    const refuse=()=>function(){throw new DOMException('blocked by the sandbox','SecurityError')};
@@ -181,7 +203,7 @@ async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evi
   async isolatedPage(){const p=await openContext({});return p}
  };
 
- let shot;
+ let shot,shotSha;
  const t0=Date.now();
  try{
   page=await openContext(seeded);
@@ -193,16 +215,26 @@ async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evi
  let storageKeys=[];
  try{storageKeys=(await page.evaluate(()=>Object.keys(localStorage))).filter(k=>/^[a-z0-9_]{1,60}$/.test(k)).sort().slice(0,30)}catch(_){}
  if(failed&&evidenceDir&&page){
-  shot=`${shotPrefix}-a${attempt}.png`.replace(/[^a-z0-9._-]/g,'_');
-  try{await page.screenshot({path:path.join(evidenceDir,shot),fullPage:false})}catch(_){shot=undefined}
+  // Synthetic pages only; still: inputs are masked, and a page whose text or storage looks
+  // sensitive (token shapes, e-mail addresses...) is never captured.
+  shot=R.screenshotName(scenario.id,viewport,attempt);
+  try{
+   const text=await page.evaluate(()=>document.body.innerText+' '+JSON.stringify(Object.entries(localStorage).filter(([k])=>k!=='lm_github_config')));
+   if(R.SECRETISH.test(text))throw Error('sensitive');
+   const buf=await page.screenshot({fullPage:false,mask:[page.locator('input, textarea')],maskColor:'#777'});
+   fs.writeFileSync(path.join(evidenceDir,shot),buf);
+   shotSha='sha256:'+crypto.createHash('sha256').update(buf).digest('hex');
+  }catch(_){shot=undefined;shotSha=undefined}
  }
  // Let late requests reach the route before counting what it never saw.
  try{await page.waitForTimeout(150)}catch(_){}
  counters.undecided=trackers.reduce((n,tr)=>n+tr.undecided(),0);
  for(const tr of trackers)for(const r of tr.refusedByBrowser())noteDenied('non_https',new URL(r.url()).hostname,r.resourceType());
  for(const c of contexts)await c.close().catch(()=>{});
- const ev={writes:fake.writes(),storageKeys,pageErrors:errors.page,consoleErrors:errors.console,requests:requestsEvidence(counters)};
- if(shot)ev.screenshot=shot;
+ const writes=fake.writes().slice(0,50).map(w=>({method:w.method,kind:w.kind,paths:w.paths.slice(0,10),
+  message:R.safeMessage(w.message)?w.message:R.REDACTED,at:w.at}));
+ const ev={harnessError,writes,storageKeys,pageErrors:errors.page,consoleErrors:errors.console,requests:requestsEvidence(counters)};
+ if(shot){ev.screenshot=shot;ev.screenshotSha256=shotSha}
  return {attempt:{steps,harnessError,undecided:counters.undecided,fixtureMissing:counters.fixture_missing,deniedDependencies:counters.denied_dependencies},
   evidence:ev,ms:Date.now()-t0};
 }
@@ -210,25 +242,28 @@ async function runAttempt({browser,devices,scenario,viewport,fixtures,appDir,evi
 /* One scenario on one viewport: a first attempt and, for a candidate app failure, a second one. */
 async function runScenario(o){
  const {scenario,viewport,meta}=o;
- const prefix=`${scenario.id}-${viewport}`;
- const first=await runAttempt({...o,attempt:1,shotPrefix:prefix});
+ const first=await runAttempt({...o,attempt:1});
  const c1=R.classifyAttempt(first.attempt);
  let second=null,c2=null;
- if(c1.status==='app_failure'){second=await runAttempt({...o,attempt:2,shotPrefix:prefix});c2=R.classifyAttempt(second.attempt)}
+ if(c1.status==='app_failure'){second=await runAttempt({...o,attempt:2});c2=R.classifyAttempt(second.attempt)}
  const {candidate,...verdict}=R.confirmScenario(c1,c2);
- const base={appCommit:meta.commit,fixtureDigest:meta.digest,clock:F.SANDBOX_NOW,reproduce:meta.reproduce(scenario,viewport)};
+ const base=meta.base(scenario,viewport);
  const evidence={...base,...first.evidence};
- if(second)evidence.second={...base,...second.evidence};
+ // The second attempt keeps its OWN recorded steps: the report contract re-derives the verdict.
+ if(second)evidence.second={...base,...second.evidence,steps:second.attempt.steps};
  const out={app:scenario.app,scenario:scenario.id,viewport,areas:[...scenario.areas],steps:first.attempt.steps,evidence,...verdict};
  for(const k of Object.keys(out))if(out[k]===undefined)delete out[k];
  return out;
 }
 
-/* A scenario that cannot run because the fixtures are invalid: fixture_failure, no browser. */
-function fixtureFailed(scenario,viewport,meta,code){
- return {app:scenario.app,scenario:scenario.id,viewport,areas:[...scenario.areas],status:'fixture_failure',attempts:1,step:'fixtures_valid',code,
-  steps:[{id:'fixtures_valid',kind:'fixture',status:'fail',code}],
-  evidence:{appCommit:meta.commit,fixtureDigest:meta.digest,clock:F.SANDBOX_NOW,reproduce:meta.reproduce(scenario,viewport),
+/* A scenario that is not run at all: invalid fixtures (fixture_failure) or an unproven checkout
+ * (harness_error checkout_unproven: without a verified commit and a clean checkout no result of
+ * that app may count). No browser is used for it. */
+function notRun(scenario,viewport,meta,kind,code){
+ const steps=kind==='fixture'?[{id:'fixtures_valid',kind:'fixture',status:'fail',code}]:[];
+ const verdict=kind==='fixture'?{status:'fixture_failure',step:'fixtures_valid',code}:{status:'harness_error',code};
+ return {app:scenario.app,scenario:scenario.id,viewport,areas:[...scenario.areas],...verdict,attempts:1,steps,
+  evidence:{...meta.base(scenario,viewport),harnessError:kind==='fixture'?null:code,
    requests:requestsEvidence(newCounters()),writes:[],storageKeys:[],pageErrors:0,consoleErrors:0}};
 }
 
@@ -240,6 +275,23 @@ function checkoutSource(app,dir,verify=verifyCheckout){
  return {repository,commit:proven?sha:null,checkoutProven:proven};
 }
 
+/* The evidence folder may hold exactly the screenshots the report names, each a PNG with the
+ * recorded hash: nothing else is uploaded as an artifact. */
+function verifyEvidenceDir(report,dir){
+ const want=new Map();
+ for(const x of report.results)for(const e of [x.evidence,x.evidence.second].filter(Boolean))if(e.screenshot)want.set(e.screenshot,e.screenshotSha256);
+ const have=fs.readdirSync(dir);
+ if(have.length!==want.size||have.some(f=>!want.has(f)))throw Error('evidence_dir_mismatch');
+ for(const [f,sha] of want){
+  const p=path.join(dir,f),st=fs.lstatSync(p);
+  if(!st.isFile()||st.size>4*1024*1024)throw Error('evidence_file_invalid');
+  const b=fs.readFileSync(p);
+  if(b.subarray(0,8).toString('hex')!=='89504e470d0a1a0a')throw Error('evidence_not_png');
+  if('sha256:'+crypto.createHash('sha256').update(b).digest('hex')!==sha)throw Error('evidence_hash_mismatch');
+ }
+ return true;
+}
+
 /* Run the sandbox. Returns the validated report. */
 async function runSandbox({chromium,devices,dirs,scenarios=SCENARIOS,viewports=R.VIEWPORTS,evidenceDir=null,fixtures=F.buildFixtures(),
  sinkPort=9,generatedAt=new Date().toISOString(),log=()=>{},verify}){
@@ -247,22 +299,29 @@ async function runSandbox({chromium,devices,dirs,scenarios=SCENARIOS,viewports=R
  const problems=F.validateFixtures(fixtures);
  const apps=Object.keys(dirs).filter(a=>dirs[a]);
  const sources={};for(const a of apps)sources[a]=checkoutSource(a,dirs[a],verify);
- if(evidenceDir)fs.mkdirSync(evidenceDir,{recursive:true});
+ if(evidenceDir){fs.mkdirSync(evidenceDir,{recursive:true});if(fs.readdirSync(evidenceDir).length)throw Error('evidence_dir_not_empty')}
  const results=[];
- const browser=problems.length?null:await chromium.launch({args:launchArgs(sinkPort)});
+ const runnable=scenarios.filter(s=>apps.includes(s.app));
+ const needBrowser=!problems.length&&runnable.some(s=>sources[s.app].checkoutProven);
+ const browser=needBrowser?await chromium.launch({args:launchArgs(sinkPort)}):null;
  try{
-  for(const scenario of scenarios.filter(s=>apps.includes(s.app)))for(const viewport of viewports){
+  for(const scenario of runnable)for(const viewport of viewports){
    const src=sources[scenario.app];
-   const meta={commit:src.commit,digest,reproduce:(s,v)=>`node scripts/luna-sandbox.cjs --${s.app} <checkout of ${src.repository}${src.commit?'@'+src.commit.slice(0,12):''}> --scenario ${s.id} --viewport ${v} --out sandbox.json`};
-   const r=problems.length?fixtureFailed(scenario,viewport,meta,'fixture_invalid:'+String(problems[0]).replace(/[^a-z0-9_.-]/g,'_').slice(0,60))
+   const meta={base:(s,v)=>({appCommit:src.commit,fixtureDigest:digest,clock:F.SANDBOX_NOW,reproduce:R.reproduceLine(s.app,src.repository,src.commit,s.id,v)})};
+   const r=!src.checkoutProven?notRun(scenario,viewport,meta,'checkout','checkout_unproven')
+    :problems.length?notRun(scenario,viewport,meta,'fixture','fixture_invalid:'+String(problems[0]).replace(/[^a-z0-9_.-]/g,'_').slice(0,60))
     :await runScenario({browser,devices,scenario,viewport,fixtures,appDir:dirs[scenario.app],evidenceDir,meta});
-   log(`${r.status.padEnd(15)} ${scenario.id} ${viewport}${r.code?' '+r.step+' '+r.code:''}`);
+   log(`${r.status.padEnd(15)} ${scenario.id} ${viewport}${r.code?' '+(r.step||'-')+' '+r.code:''}`);
    results.push(r);
   }
  }finally{if(browser)await browser.close().catch(()=>{})}
+ // The checkouts must still be the same clean commits after the run.
+ for(const a of apps)if(sources[a].checkoutProven){const again=checkoutSource(a,dirs[a],verify);
+  if(again.commit!==sources[a].commit)throw Error('checkout_changed_during_run:'+a)}
  const report=R.buildReport({generatedAt,sources,results,
   sandbox:{clock:F.SANDBOX_NOW,timezone:F.TIMEZONE,fixtureDigest:digest,network:'default_deny_local_only',viewports:[...viewports]}});
  R.validateReport(report);
+ if(evidenceDir)verifyEvidenceDir(report,evidenceDir);
  return report;
 }
 
@@ -273,7 +332,7 @@ function summaryMarkdown(r){
  L.push('| app | scenario | mobile | desktop |','|---|---|---|---|');
  const ids=[...new Set(r.results.map(x=>x.app+'|'+x.scenario))];
  for(const id of ids){const [app,sc]=id.split('|');const cell=vp=>{const x=r.results.find(y=>y.app===app&&y.scenario===sc&&y.viewport===vp);
-  return x?x.status+(x.code?` (${x.step}: ${x.code})`:''):'—'};L.push(`| ${app} | ${sc} | ${cell('mobile')} | ${cell('desktop')} |`)}
+  return x?x.status+(x.code?` (${x.step||'-'}: ${x.code})`:''):'—'};L.push(`| ${app} | ${sc} | ${cell('mobile')} | ${cell('desktop')} |`)}
  L.push('','| app | area | state | passed / scenarios |','|---|---|---|---|');
  for(const [app,areas] of Object.entries(r.coverage))for(const [area,c] of Object.entries(areas))
   if(r.sources[app])L.push(`| ${app} | ${area} | ${c.state} | ${c.passed} / ${c.scenarios} |`);
@@ -302,4 +361,4 @@ async function main(argv=process.argv.slice(2),{log=console.log,err=console.erro
  return report.summary.harness_error>0?3:0;
 }
 if(require.main===module)main().then(c=>{process.exitCode=c},e=>{console.error('sandbox_failed:',e&&e.message);process.exitCode=1});
-module.exports={trackRequests,runSandbox,runScenario,runAttempt,summaryMarkdown,parseArgs,main,appFile,stepOutcome,checkoutSource,Fail,Absent};
+module.exports={verifyEvidenceDir,approvedRel,notRun,trackRequests,runSandbox,runScenario,runAttempt,summaryMarkdown,parseArgs,main,appFile,stepOutcome,checkoutSource,Fail,Absent};

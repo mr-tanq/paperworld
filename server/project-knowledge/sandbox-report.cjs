@@ -22,21 +22,33 @@ const STATUSES=Object.freeze(['pass','app_failure','fixture_failure','unsupporte
 const STEP_KINDS=Object.freeze(['fixture','probe','act','check']);
 const AREAS=Object.freeze(['load','navigation','filters','decisions','calendar','settings','persistence','isolation']);
 const APPS=Object.freeze(['concerts','friends']);
+const REPOSITORIES=Object.freeze({concerts:'mr-tanq/concerts',friends:'mr-tanq/listening-mirror-friends'});
 const VIEWPORTS=Object.freeze(['mobile','desktop']);
 const REPORT_SCHEMA='paperworld-luna-sandbox-v1';
 const CODE=/^[a-z][a-z0-9_]{1,60}(:[a-z0-9_.-]{1,60})?$/;
 const DEPENDENCY_TYPES=Object.freeze(['document','script','stylesheet','fetch','xhr','eventsource','websocket','other']);
 
-/* attempt: {steps:[{id,kind,status:'pass'|'fail'|'absent'|'skipped',code?}], harnessError?:code,
+/* A pass is only a COMPLETE pass (steps exist, all ran, a check passed, no missing fixture, no
+ * denied dependency); otherwise the attempt is harness_error / fixture_failure / blocked.
+ * attempt: {steps:[{id,kind,status:'pass'|'fail'|'absent'|'skipped',code?}], harnessError?:code,
  *  undecided:n, fixtureMissing:n, deniedDependencies:n} */
 function classifyAttempt(a){
  if(a.harnessError)return {status:'harness_error',code:a.harnessError};
  if((a.undecided|0)>0)return {status:'harness_error',code:'policy_bypass_detected'};
  const steps=a.steps||[];
+ if(!steps.length)return {status:'harness_error',code:'scenario_without_steps'};
  const absent=steps.find(s=>s.kind==='probe'&&s.status==='absent');
  if(absent)return {status:'unsupported',step:absent.id,code:absent.code||'feature_absent'};
  const failed=steps.find(s=>s.status==='fail');
- if(!failed)return {status:'pass'};
+ if(!failed){
+  // A pass must be a COMPLETE pass: every step ran, at least one real check passed, the app got
+  // every data file it asked for and no request it depended on was denied.
+  if(steps.some(s=>s.status!=='pass'))return {status:'harness_error',code:'steps_not_run'};
+  if(!steps.some(s=>s.kind==='check'))return {status:'harness_error',code:'scenario_without_checks'};
+  if((a.fixtureMissing|0)>0)return {status:'fixture_failure',code:'fixture_missing'};
+  if((a.deniedDependencies|0)>0)return {status:'blocked',code:'dependency_denied'};
+  return {status:'pass'};
+ }
  if(failed.kind==='fixture')return {status:'fixture_failure',step:failed.id,code:failed.code};
  if(failed.kind==='probe')return {status:'harness_error',step:failed.id,code:failed.code};
  if((a.fixtureMissing|0)>0)return {status:'fixture_failure',step:failed.id,code:'fixture_missing',appCode:failed.code};
@@ -93,35 +105,68 @@ const SHA=v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v);
 const DIGEST=v=>typeof v==='string'&&/^sha256:[0-9a-f]{64}$/.test(v);
 const ISO=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(v);
 const count=v=>Number.isSafeInteger(v)&&v>=0;
-const SECRETISH=/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sb_secret_|eyJ[A-Za-z0-9_-]{20,}|Bearer\s/;
+/* Privacy: token shapes, auth headers, e-mail addresses, local file paths. */
+const SECRETISH=/gh[pousr]_[A-Za-z0-9]{20,}|github_pat_|sb_secret_|sb_publishable_|eyJ[A-Za-z0-9_-]{20,}|Bearer\s|[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+\.[A-Za-z0-9.-]*[a-z]{2,}|\/home\/|\/Users\/|\/root\/|[A-Za-z]:\\\\/;
+/* Commit messages are kept only in the apps' own fixed "chore: <verb ...> <synthetic id> (app)"
+ * form; every token must be a plain word, a small number or a SYNTHETIC fixture id. The runner
+ * replaces anything else by REDACTED before it reaches the report. */
+const REDACTED='chore: [redacted] (app)';
+const MESSAGE_TOKEN=/^(?:[a-z]{1,20}|\d{1,3}|concert\(s\)|(?:rec|planned|archive)-sandbox-[a-z0-9]{1,20}|sandbox-event-\d{1,3})$/;
+function safeMessage(m){
+ if(m===REDACTED)return true;
+ if(typeof m!=='string'||m.length>120||!m.startsWith('chore: ')||!m.endsWith(' (app)'))return false;
+ const words=m.slice(7,-6).split(' ');
+ return words.length>=1&&words.length<=8&&words.every(w=>MESSAGE_TOKEN.test(w));
+}
+const reproduceLine=(app,repository,commit,scenario,viewport)=>
+ `node scripts/luna-sandbox.cjs --${app} <checkout of ${repository}${commit?'@'+commit.slice(0,12):''}> --scenario ${scenario} --viewport ${viewport} --out sandbox.json`;
+const screenshotName=(scenario,viewport,attempt)=>`${scenario}-${viewport}-a${attempt}.png`;
 const RESULT_KEYS=['app','scenario','viewport','areas','status','attempts','steps','evidence'];
-const RESULT_OPT=['step','code','appCode','why','confirmed','firstStep','firstCode','secondStep','secondCode'];
-const EVIDENCE_KEYS=['appCommit','fixtureDigest','clock','reproduce','requests','writes','storageKeys','pageErrors','consoleErrors'];
-const EVIDENCE_OPT=['screenshot','second'];
-const REQUEST_KEYS=['app_file','fixture','fixture_missing','mock_github','mock_raw','stub_font_css','stub_image','denied','denied_dependencies','undecided','denied_hosts'];
+const VERDICT_KEYS=['status','attempts','step','code','appCode','why','confirmed','firstStep','firstCode','secondStep','secondCode'];
+const RESULT_OPT=VERDICT_KEYS.filter(k=>!RESULT_KEYS.includes(k));
+const EVIDENCE_KEYS=['appCommit','fixtureDigest','clock','reproduce','harnessError','requests','writes','storageKeys','pageErrors','consoleErrors'];
+const EVIDENCE_OPT=['screenshot','screenshotSha256','second'];
+const SECOND_KEYS=[...EVIDENCE_KEYS,'steps'];
+const REQUEST_KEYS=['app_file','fixture','fixture_missing','mock_github','mock_raw','stub_font_css','stub_image','denied','denied_expected','denied_dependencies','undecided','denied_hosts'];
+const STEP_ID=/^[a-z][a-z0-9_]{1,60}$/;
 function validateRequests(q,bad){
  if(!exact(q,REQUEST_KEYS))bad('requests_keys');
  for(const k of REQUEST_KEYS.filter(k=>k!=='denied_hosts'))if(!count(q[k]))bad('requests_count');
+ if(q.denied_expected+q.denied_dependencies>q.denied)bad('requests_count');
  if(!Array.isArray(q.denied_hosts)||q.denied_hosts.length>40||!q.denied_hosts.every(h=>exact(h,['host','reason','count'])&&
   /^[a-z0-9.-]{0,120}$/.test(h.host)&&CODE.test(h.reason)&&count(h.count)))bad('denied_hosts');
 }
-function validateEvidence(e,bad){
- if(!exact(e,EVIDENCE_KEYS,EVIDENCE_OPT))bad('evidence_keys');
- if(!(e.appCommit===null||SHA(e.appCommit)))bad('evidence_commit');
- if(!DIGEST(e.fixtureDigest))bad('evidence_fixture_digest');
- if(!ISO(e.clock))bad('evidence_clock');
- if(typeof e.reproduce!=='string'||e.reproduce.length>400||!e.reproduce.startsWith('node scripts/luna-sandbox.cjs '))bad('evidence_reproduce');
+function validSteps(steps){
+ return Array.isArray(steps)&&steps.length<=60&&steps.every(s=>exact(s,['id','kind','status'],['code'])&&STEP_ID.test(s.id)&&
+  STEP_KINDS.includes(s.kind)&&['pass','fail','absent','skipped'].includes(s.status)&&(s.code===undefined||CODE.test(s.code))&&
+  (s.status==='pass'||s.status==='skipped')===(s.code===undefined));
+}
+/* One attempt's evidence. x = the result, attempt = 1 | 2, src = the app's source. */
+function validateEvidence(e,x,attempt,src,sandbox,bad){
+ if(!exact(e,attempt===1?EVIDENCE_KEYS:SECOND_KEYS,attempt===1?EVIDENCE_OPT:['screenshot','screenshotSha256']))bad('evidence_keys');
+ if(e.appCommit!==src.commit||!(e.appCommit===null||SHA(e.appCommit)))bad('evidence_provenance');
+ if(e.fixtureDigest!==sandbox.fixtureDigest||!DIGEST(e.fixtureDigest))bad('evidence_provenance');
+ if(e.clock!==sandbox.clock||!ISO(e.clock))bad('evidence_provenance');
+ if(e.reproduce!==reproduceLine(x.app,src.repository,src.commit,x.scenario,x.viewport))bad('evidence_reproduce');
+ if(!(e.harnessError===null||CODE.test(e.harnessError)))bad('evidence_harness');
  validateRequests(e.requests,bad);
  if(!Array.isArray(e.writes)||e.writes.length>50||!e.writes.every(w=>exact(w,['method','kind','paths','message','at'])&&
-  ['PATCH','PUT'].includes(w.method)&&w.kind==='commit'&&Array.isArray(w.paths)&&w.paths.every(p=>/^data\/[a-z0-9-]+\.json$/.test(p))&&
-  typeof w.message==='string'&&w.message.length<=200&&ISO(w.at)))bad('evidence_writes');
+  ['PATCH','PUT'].includes(w.method)&&w.kind==='commit'&&Array.isArray(w.paths)&&w.paths.length>=1&&w.paths.length<=10&&
+  w.paths.every(p=>/^data\/[a-z0-9-]+\.json$/.test(p))&&safeMessage(w.message)&&w.at===sandbox.clock))bad('evidence_writes');
  if(!Array.isArray(e.storageKeys)||e.storageKeys.length>30||!e.storageKeys.every(k=>typeof k==='string'&&/^[a-z0-9_]{1,60}$/.test(k)))bad('evidence_storage');
  if(!count(e.pageErrors)||!count(e.consoleErrors))bad('evidence_errors');
- if(e.screenshot!==undefined&&!(typeof e.screenshot==='string'&&/^[a-z0-9._-]{1,120}\.png$/.test(e.screenshot)))bad('evidence_screenshot');
- if(e.second!==undefined)validateEvidence({...e.second,second:undefined,screenshot:e.second.screenshot},bad);
+ // A screenshot exists only for a failed attempt, under its fixed name, with its content hash.
+ if((e.screenshot===undefined)!==(e.screenshotSha256===undefined))bad('evidence_screenshot');
+ if(e.screenshot!==undefined&&(e.screenshot!==screenshotName(x.scenario,x.viewport,attempt)||!/^sha256:[0-9a-f]{64}$/.test(e.screenshotSha256)))bad('evidence_screenshot');
+ if(attempt===2&&!validSteps(e.steps))bad('second_steps');
 }
+const attemptOf=(steps,e)=>({steps,harnessError:e.harnessError,undecided:e.requests.undecided,
+ fixtureMissing:e.requests.fixture_missing,deniedDependencies:e.requests.denied_dependencies});
+const norm=v=>v===undefined?null:v;
 function validateReport(r){
  const bad=why=>{throw Error('bad_sandbox_report:'+why)};
+ // Privacy first: nothing secret-like, no e-mail address, no local path anywhere in the report.
+ if(SECRETISH.test(JSON.stringify(r)))bad('secret_like_content');
  if(!exact(r,['schema','kind','generatedAt','sandbox','sources','summary','coverage','results']))bad('top_level');
  if(r.schema!==REPORT_SCHEMA||r.kind!=='sandbox_inspection')bad('schema');
  if(!ISO(r.generatedAt))bad('generatedAt');
@@ -129,32 +174,49 @@ function validateReport(r){
  if(r.sandbox.network!=='default_deny_local_only'||!DIGEST(r.sandbox.fixtureDigest)||!ISO(r.sandbox.clock))bad('sandbox');
  if(!Array.isArray(r.sandbox.viewports)||!r.sandbox.viewports.every(v=>VIEWPORTS.includes(v)))bad('sandbox');
  if(!isObj(r.sources)||!Object.keys(r.sources).every(k=>APPS.includes(k)))bad('sources');
- for(const s of Object.values(r.sources))if(!exact(s,['repository','commit','checkoutProven'])||!(s.commit===null||SHA(s.commit))||s.checkoutProven!==SHA(s.commit))bad('source');
+ for(const [app,s] of Object.entries(r.sources))
+  if(!exact(s,['repository','commit','checkoutProven'])||s.repository!==REPOSITORIES[app]||!(s.commit===null||SHA(s.commit))||s.checkoutProven!==SHA(s.commit))bad('source');
  if(!Array.isArray(r.results)||r.results.length>400)bad('results');
  const ids=new Set();
  for(const x of r.results){
   if(!exact(x,RESULT_KEYS,RESULT_OPT))bad('result_keys');
-  if(!APPS.includes(x.app)||!Object.hasOwn(r.sources,x.app)||!VIEWPORTS.includes(x.viewport)||!STATUSES.includes(x.status))bad('result_value');
-  if(typeof x.scenario!=='string'||!/^(lm|fe)\.[a-z_]{2,40}$/.test(x.scenario))bad('result_scenario');
+  if(!APPS.includes(x.app)||!Object.hasOwn(r.sources,x.app)||!r.sandbox.viewports.includes(x.viewport)||!STATUSES.includes(x.status))bad('result_value');
+  if(typeof x.scenario!=='string'||!/^(lm|fe)\.[a-z_]{2,40}$/.test(x.scenario)||x.scenario.slice(0,2)!==(x.app==='concerts'?'lm':'fe'))bad('result_scenario');
   const id=x.app+'|'+x.scenario+'|'+x.viewport;if(ids.has(id))bad('result_duplicate');ids.add(id);
-  if(!Array.isArray(x.areas)||!x.areas.length||!x.areas.every(a=>AREAS.includes(a)))bad('result_areas');
+  if(!Array.isArray(x.areas)||!x.areas.length||new Set(x.areas).size!==x.areas.length||!x.areas.every(a=>AREAS.includes(a)))bad('result_areas');
   if(![1,2].includes(x.attempts))bad('result_attempts');
   for(const k of ['code','appCode','firstCode','secondCode'])if(x[k]!=null&&!CODE.test(x[k]))bad('result_code');
-  for(const k of ['step','firstStep','secondStep'])if(x[k]!=null&&!/^[a-z][a-z0-9_]{1,60}$/.test(x[k]))bad('result_step');
+  for(const k of ['step','firstStep','secondStep'])if(x[k]!=null&&!STEP_ID.test(x[k]))bad('result_step');
   if(x.status==='pass'&&(x.code||x.step))bad('result_pass_with_failure');
   if(x.status!=='pass'&&!x.code)bad('result_failure_without_code');
   if(x.status==='app_failure'&&!(x.attempts===2&&x.confirmed===true))bad('app_failure_unconfirmed');
-  if(!Array.isArray(x.steps)||x.steps.length>60||!x.steps.every(s=>exact(s,['id','kind','status'],['code'])&&/^[a-z][a-z0-9_]{1,60}$/.test(s.id)&&
-   STEP_KINDS.includes(s.kind)&&['pass','fail','absent','skipped'].includes(s.status)&&(s.code===undefined||CODE.test(s.code))))bad('result_steps');
-  validateEvidence(x.evidence,bad);
-  if(x.evidence.fixtureDigest!==r.sandbox.fixtureDigest||x.evidence.appCommit!==r.sources[x.app].commit)bad('evidence_provenance');
+  if(!validSteps(x.steps))bad('result_steps');
+  const src=r.sources[x.app];
+  validateEvidence(x.evidence,x,1,src,r.sandbox,bad);
+  if(x.evidence.second!==undefined)validateEvidence(x.evidence.second,x,2,src,r.sandbox,bad);
+  if((x.attempts===2)!==(x.evidence.second!==undefined))bad('result_attempts');
+  // Without a proven, clean checkout of a known commit NO result of that app counts.
+  if(!src.checkoutProven&&!(x.status==='harness_error'&&x.code==='checkout_unproven'&&x.steps.length===0))bad('result_without_proven_checkout');
+  // The verdict must be exactly what the recorded steps and evidence give.
+  const c1=classifyAttempt(attemptOf(x.steps,x.evidence));
+  if(x.code==='checkout_unproven'&&src.checkoutProven)bad('verdict_mismatch');
+  const c2=x.evidence.second?classifyAttempt(attemptOf(x.evidence.second.steps,x.evidence.second)):null;
+  if((c1.status==='app_failure')!==(c2!==null))bad('verdict_mismatch');
+  // Screenshots are taken of FAILED attempts only.
+  if(x.evidence.screenshot&&c1.status==='pass')bad('evidence_screenshot');
+  if(c2&&x.evidence.second.screenshot&&c2.status==='pass')bad('evidence_screenshot');
+  const {candidate,...v}=confirmScenario(c1,c2);
+  if(!VERDICT_KEYS.every(k=>norm(v[k])===norm(x[k])))bad('verdict_mismatch');
+  if(x.status==='app_failure'){
+   const f1=x.steps.find(s=>s.status==='fail'),f2=x.evidence.second.steps.find(s=>s.status==='fail');
+   if(!f1||!f2||f1.id!==x.step||f2.id!==x.step||f1.code!==x.code||f2.code!==x.code)bad('verdict_mismatch');
+  }
  }
  const s=summary(r.results);
  if(!exact(r.summary,STATUSES)||STATUSES.some(k=>r.summary[k]!==s[k]))bad('summary');
  if(JSON.stringify(r.coverage)!==JSON.stringify(coverage([...r.results])))bad('coverage');
- if(SECRETISH.test(JSON.stringify(r)))bad('secret_like_content');
  if(JSON.stringify(r).length>2*1024*1024)bad('too_large');
  return true;
 }
-module.exports=Object.freeze({classifyAttempt,confirmScenario,coverage,summary,buildReport,validateReport,
+module.exports=Object.freeze({safeMessage,reproduceLine,screenshotName,REDACTED,SECRETISH,REPOSITORIES,classifyAttempt,confirmScenario,coverage,summary,buildReport,validateReport,
  STATUSES,STEP_KINDS,AREAS,APPS,VIEWPORTS,REPORT_SCHEMA,DEPENDENCY_TYPES});

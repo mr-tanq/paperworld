@@ -6,7 +6,9 @@ name: Luna sandbox inspector (manual only)
 # No secrets, no production tokens, no production writes, no AI, no cost beyond the
 # runner minutes of a manual run. It never fixes, files or assigns anything.
 # The artifact holds the report (codes, counts, synthetic ids) and, for failed scenarios
-# only, screenshots of the synthetic sandbox pages.
+# only, screenshots of the synthetic sandbox pages (inputs masked, hashed in the report).
+# Checkouts that are not proven (right origin, clean, HEAD = the commit) make every result
+# of that app a harness_error (checkout_unproven): nothing from them counts.
 on:
   workflow_dispatch: {}
 permissions:
@@ -51,8 +53,10 @@ jobs:
           --out luna-sandbox-report.json
           --evidence-dir luna-sandbox-evidence
           --summary "$GITHUB_STEP_SUMMARY"
+      # Uploaded only when the runner wrote its report, i.e. after the report passed the strict
+      # contract (privacy included) and the evidence folder held exactly the hashed screenshots it names.
       - name: Keep the report and evidence (synthetic only, 7 days)
-        if: always()
+        if: always() && hashFiles('luna-sandbox-report.json') != ''
         uses: actions/upload-artifact@v4
         with:
           name: luna-sandbox-inspection

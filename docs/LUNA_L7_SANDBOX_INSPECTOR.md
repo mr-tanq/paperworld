@@ -75,6 +75,50 @@ It is `3` if any `harness_error` happened and `2` for bad arguments.
   - A night that a scenario plans itself does trigger the prompt. `lm.decide_interested`
     answers it and checks the commit.
 
+## Validity rules (PR #375 review)
+
+1. **Proven checkouts only.** Before the run, each checkout is verified: the right GitHub origin,
+   clean (`git status` empty), and HEAD equal to the recorded commit. It is verified again after
+   the run, and a change aborts the run.
+   - An unproven checkout gets **no browser at all**. Every one of its results is
+     `harness_error` / `checkout_unproven`.
+   - The report contract rejects any other result from an unproven source.
+2. **File confinement.** Both the requested path and the **real path after every symlink** must
+   be an approved code file:
+   - a top-level `index.html` or `manifest.webmanifest`, or a file under `js/`, `css/` or
+     `assets/`;
+   - no segment starting with `.` (`.git`, `.env`, …);
+   - no credential- or config-looking names (`secret`, `token`, `key`, `pem`, `env`, …);
+   - only static code or image extensions;
+   - never `data/`.
+   A symlink inside the checkout that points to `.git`, a config folder, a credential file or
+   `data/` is refused.
+3. **No false pass.** A pass needs every step run, at least one passing `check` step, no missing
+   fixture and no denied dependency. Otherwise:
+   - zero steps → `harness_error` `scenario_without_steps`;
+   - no check → `harness_error` `scenario_without_checks`;
+   - a silently missing fixture → `fixture_failure`;
+   - a silently denied dependency → `blocked`.
+   Denials a scenario provokes on purpose (egress probes) must be declared in `expectDenied`.
+   They are counted separately as `denied_expected`.
+4. **Evidence that proves the verdict.**
+   - A confirmed `app_failure` stores the **second attempt's own steps**.
+   - The report contract **re-derives every verdict** from the recorded steps and evidence of
+     both attempts, and rejects any disagreement.
+   - It checks that the commit, fixture digest, clock, scenario and viewport agree, through the
+     exact `reproduce` line and the screenshot names `<scenario>-<viewport>-a<attempt>.png`.
+   - Screenshots exist only for failed attempts, each with a `sha256`.
+5. **Privacy.**
+   - Evidence fields come from a fixed allowlist.
+   - Commit messages are kept only in the apps' fixed `chore: … (app)` form with synthetic
+     fixture ids; anything else is replaced by `chore: [redacted] (app)`.
+   - Commit times are the sandbox clock.
+   - The whole report is rejected if it contains a token shape, an auth header, an e-mail
+     address or a local file path.
+   - Screenshots mask every input field, and are not taken when the page text looks sensitive.
+   - The evidence folder must hold exactly the hashed PNGs the report names. The workflow
+     uploads the artifact only after the runner has verified this.
+
 ## Verdicts
 
 Each scenario is a list of typed steps:
@@ -94,7 +138,7 @@ A verdict is decided in this order:
 | `blocked` | A failing step ran while the default-deny policy stopped a request the app needed |
 | `app_failure` | An act or check failed **twice**, in two fresh contexts with fresh fixtures, at the **same step with the same code** |
 | `not_confirmed` | It failed once but not the same way again. This is reported, never hidden |
-| `pass` | Every step passed |
+| `pass` | Every step ran and passed, a check passed, no missing fixture and no denied dependency |
 
 ## Evidence and coverage
 
