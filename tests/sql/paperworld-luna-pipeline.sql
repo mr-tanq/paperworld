@@ -28,10 +28,13 @@ CREATE FUNCTION t.as_owner(o uuid) RETURNS void LANGUAGE sql AS $$ SELECT set_co
 CREATE FUNCTION t.ctl(o uuid,a text) RETURNS jsonb LANGUAGE plpgsql AS $$ DECLARE r jsonb; BEGIN
  PERFORM t.as_owner(o); SET LOCAL ROLE authenticated; r:=public.paperworld_luna_pipeline_control_v1(a); RESET ROLE; RETURN r; END $$;
 CREATE FUNCTION t.claim(o uuid,at text) RETURNS jsonb LANGUAGE sql AS $$ SELECT public.paperworld_luna_pipeline_claim_v1(o,at::timestamptz) $$;
-CREATE FUNCTION t.res(dh text,ai text,dh_run bigint DEFAULT NULL,ai_run bigint DEFAULT NULL,err text DEFAULT NULL) RETURNS jsonb LANGUAGE sql AS $$
- SELECT jsonb_build_object('data_health',jsonb_strip_nulls(jsonb_build_object('state',dh,'run_id',dh_run)),
-  'app_inspection',jsonb_strip_nulls(jsonb_build_object('state',ai,'run_id',ai_run)),'error',err) $$;
-CREATE FUNCTION t.fin(o uuid,day text,att int,r jsonb) RETURNS jsonb LANGUAGE sql AS $$ SELECT public.paperworld_luna_pipeline_finish_v1(o,day::date,att,r) $$;
+-- a stored kind is usable unless said otherwise (dh_use / ai_use)
+CREATE FUNCTION t.res(dh text,ai text,dh_run bigint DEFAULT NULL,ai_run bigint DEFAULT NULL,err text DEFAULT NULL,dh_use boolean DEFAULT true,ai_use boolean DEFAULT true) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('data_health',jsonb_strip_nulls(jsonb_build_object('state',dh,'run_id',dh_run,'usable',CASE WHEN dh='stored' THEN dh_use END)),
+  'app_inspection',jsonb_strip_nulls(jsonb_build_object('state',ai,'run_id',ai_run,'usable',CASE WHEN ai='stored' THEN ai_use END)),'error',err) $$;
+-- finish as the Edge Function sends it: with the revision its claim returned
+CREATE FUNCTION t.fin(o uuid,dd text,att int,r jsonb) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT public.paperworld_luna_pipeline_finish_v1(o,dd::date,att,coalesce((SELECT x.claim_revision FROM public.paperworld_luna_pipeline_days_v1 x WHERE x.owner_id=o AND x.day=dd::date),0),r) $$;
 CREATE FUNCTION t.day(o uuid,d text) RETURNS public.paperworld_luna_pipeline_days_v1 LANGUAGE sql AS $$
  SELECT * FROM public.paperworld_luna_pipeline_days_v1 WHERE owner_id=o AND day=d::date $$;
 CREATE FUNCTION t.raises(q text,code text) RETURNS void LANGUAGE plpgsql AS $$ BEGIN
@@ -91,7 +94,7 @@ BEGIN
  ASSERT r->>'day_state'='waiting' AND r->>'data_health'='stored',r::text;
  d:=t.day(o,'2026-12-02'); ASSERT d.data_health_run_id=8001 AND d.last_error='github_http_500' AND d.finished_at IS NOT NULL;
  -- dedupe: the next claim says which kind is already stored (not read again)
- r:=t.claim(o,'2026-12-02 07:07Z'); ASSERT r->'stored'='{"data_health":8001,"app_inspection":null}'::jsonb,r::text;
+ r:=t.claim(o,'2026-12-02 07:07Z'); ASSERT r->'stored'='{"data_health":{"run_id":8001,"usable":true},"app_inspection":null}'::jsonb,r::text;
  -- a stored kind stays stored even if a later attempt reports something else
  r:=t.fin(o,'2026-12-02',3,t.res('error','stored',NULL,8002));
  ASSERT r->>'day_state'='done' AND r->>'data_health'='stored',r::text;
@@ -112,6 +115,11 @@ BEGIN
  -- a claim used up without a finish (function crashed) also ends after 6
  FOR n IN 1..6 LOOP PERFORM t.claim(o,('2026-12-04 06:07Z'::timestamptz+(n-1)*interval '30 minutes')::text); END LOOP;
  ASSERT public.paperworld_luna_pipeline_due_v1(o,'2026-12-04 09:40Z')->>'reason'='attempts_used';
+ -- the 6th attempt (08:37) never reported: it is finalized deterministically, not left waiting
+ ASSERT t.claim(o,'2026-12-04 08:40Z')->>'reason'='attempts_used','within the 5-minute grace: still open';
+ ASSERT (t.day(o,'2026-12-04')).state='waiting';
+ ASSERT t.claim(o,'2026-12-04 08:43Z')->>'reason'='day_late';
+ ASSERT (t.day(o,'2026-12-04')).state='late' AND (t.day(o,'2026-12-04')).last_error='attempts_exhausted';
 
  -- 6. Final outcomes: failed / skipped end the day without 'done'.
  PERFORM t.claim(o,'2026-12-05 06:07Z');
@@ -150,14 +158,16 @@ END $$;
 -- 10. Grants + RLS: the owner reads only their rows; nobody but the service claims or finishes;
 --     the internal clock-explicit claim is callable by nobody.
 DO $$ DECLARE f text; BEGIN
- FOREACH f IN ARRAY ARRAY['paperworld_luna_pipeline_begin_v1(uuid)','paperworld_luna_pipeline_finish_v1(uuid,date,int,jsonb)',
-  'paperworld_luna_pipeline_due_v1(uuid,timestamptz)','paperworld_luna_pipeline_wakeup()'] LOOP
+ FOREACH f IN ARRAY ARRAY['paperworld_luna_pipeline_begin_v1(uuid)','paperworld_luna_pipeline_finish_v1(uuid,date,int,bigint,jsonb)',
+  'paperworld_luna_pipeline_due_v1(uuid,timestamptz)','paperworld_luna_pipeline_wakeup()',
+  'paperworld_luna_pipeline_active_v1(uuid,bigint)','paperworld_luna_pipeline_stored_v1(uuid,text,bigint,int)'] LOOP
   ASSERT has_function_privilege('service_role','public.'||f,'execute'),f;
   ASSERT NOT has_function_privilege('authenticated','public.'||f,'execute'),f;
   ASSERT NOT has_function_privilege('anon','public.'||f,'execute'),f;
  END LOOP;
  FOREACH f IN ARRAY ARRAY['service_role','authenticated','anon'] LOOP
   ASSERT NOT has_function_privilege(f,'public.paperworld_luna_pipeline_claim_v1(uuid,timestamptz)','execute'),f;
+  ASSERT NOT has_function_privilege(f,'public.paperworld_luna_pipeline_finalize_v1(uuid,timestamptz)','execute'),f;
  END LOOP;
  ASSERT has_function_privilege('authenticated','public.paperworld_luna_pipeline_control_v1(text)','execute');
  ASSERT NOT has_function_privilege('anon','public.paperworld_luna_pipeline_control_v1(text)','execute');
@@ -214,6 +224,108 @@ DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; k text; i uuid; r 
  ASSERT (SELECT count(*) FROM public.paperworld_luna_inspections_v1 WHERE event='schedule')=2;
  -- 49 hours later (no new scheduled report) the guard falls back to stale
  ASSERT NOT (public.paperworld_luna_monitor_freshness_v1(o,now()+interval '49 hours')->>'fresh')::boolean;
+END $$;
+
+-- 14. Kill safety: an attempt already running cannot record after a disable, a kill or a re-activation.
+DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; r jsonb; rev bigint; d record; BEGIN
+ PERFORM t.ctl(o,'enable');
+ r:=t.claim(o,'2026-12-09 06:07Z'); rev:=(r->>'revision')::bigint;
+ ASSERT rev=(SELECT revision FROM public.paperworld_luna_pipeline_settings_v1 WHERE owner_id=o),'the claim carries the current revision';
+ ASSERT public.paperworld_luna_pipeline_active_v1(o,rev);
+ PERFORM t.ctl(o,'disable');
+ ASSERT NOT public.paperworld_luna_pipeline_active_v1(o,rev),'disabled: no longer active';
+ r:=public.paperworld_luna_pipeline_finish_v1(o,'2026-12-09',1,rev,t.res('stored','stored',9001,9002));
+ ASSERT r->>'state'='cancelled',r::text;
+ d:=t.day(o,'2026-12-09'); ASSERT d.data_health='not_started' AND d.app_inspection='not_started' AND d.state='waiting' AND d.last_error='cancelled';
+ -- re-activated while the old attempt runs: the old attempt still cannot record (revision moved)
+ PERFORM t.ctl(o,'enable');
+ ASSERT NOT public.paperworld_luna_pipeline_active_v1(o,rev),'re-activation: old revision is not active';
+ r:=public.paperworld_luna_pipeline_finish_v1(o,'2026-12-09',1,rev,t.res('stored','stored',9001,9002));
+ ASSERT r->>'state'='cancelled',r::text;
+ ASSERT (t.day(o,'2026-12-09')).data_health='not_started';
+ -- a new attempt under the new revision records normally
+ r:=t.claim(o,'2026-12-09 06:37Z'); rev:=(r->>'revision')::bigint;
+ ASSERT t.fin(o,'2026-12-09',2,t.res('stored','running',9001))->>'state'='recorded';
+ -- killed mid-attempt: cancelled
+ r:=t.claim(o,'2026-12-09 07:07Z');
+ PERFORM t.ctl(o,'kill');
+ ASSERT public.paperworld_luna_pipeline_finish_v1(o,'2026-12-09',3,(r->>'revision')::bigint,t.res('stored','stored',9001,9002))->>'state'='cancelled';
+ ASSERT (t.day(o,'2026-12-09')).app_inspection='running','nothing of the killed attempt was recorded';
+ -- a forged revision never records
+ PERFORM t.ctl(o,'clear_kill'); PERFORM t.ctl(o,'enable');
+ r:=t.claim(o,'2026-12-10 06:07Z');
+ ASSERT public.paperworld_luna_pipeline_finish_v1(o,'2026-12-10',1,(r->>'revision')::bigint+1,t.res('stored','stored',1,2))->>'state'='stale_attempt';
+ ASSERT NOT public.paperworld_luna_pipeline_active_v1('22222222-2222-4222-8222-222222222222',0),'no settings row: never active';
+ -- every control raises the revision
+ rev:=(SELECT revision FROM public.paperworld_luna_pipeline_settings_v1 WHERE owner_id=o);
+ PERFORM t.ctl(o,'disable'); PERFORM t.ctl(o,'enable');
+ ASSERT (SELECT revision FROM public.paperworld_luna_pipeline_settings_v1 WHERE owner_id=o)=rev+2;
+END $$;
+
+-- 15. stored vs usable: finish needs an explicit usable flag for stored kinds only; stored_v1 reads L4.
+DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; r jsonb; i uuid; BEGIN
+ PERFORM t.claim(o,'2026-12-11 06:07Z');
+ PERFORM t.raises($q$SELECT t.fin('11111111-1111-4111-8111-111111111111','2026-12-11',1,'{"data_health":{"state":"stored","run_id":5},"app_inspection":{"state":"running"}}')$q$,'luna_pipeline_invalid');
+ PERFORM t.raises($q$SELECT t.fin('11111111-1111-4111-8111-111111111111','2026-12-11',1,'{"data_health":{"state":"running","usable":true},"app_inspection":{"state":"running"}}')$q$,'luna_pipeline_invalid');
+ PERFORM t.raises($q$SELECT t.fin('11111111-1111-4111-8111-111111111111','2026-12-11',1,'{"data_health":{"state":"stored","run_id":5,"usable":"yes"},"app_inspection":{"state":"running"}}')$q$,'luna_pipeline_invalid');
+ r:=t.fin(o,'2026-12-11',1,t.res('stored','stored',5,6,NULL,false,true));
+ ASSERT r->>'day_state'='done' AND (r->>'data_health_usable')::boolean=false AND (r->>'app_inspection_usable')::boolean,r::text;
+ PERFORM t.raises($q$UPDATE public.paperworld_luna_pipeline_days_v1 SET data_health_usable=NULL WHERE day='2026-12-11'$q$,'23514');
+ -- the next claim reports the stored kinds with their usable flag
+ ASSERT public.paperworld_luna_pipeline_due_v1(o,'2026-12-11 07:07Z')->>'reason'='day_done';
+ -- stored_v1: exactly this workflow + run + attempt, with the facts L4 recorded
+ ASSERT public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424242,1)='{"found":false}'::jsonb;
+ INSERT INTO public.paperworld_luna_inspections_v1(owner_id,kind,schema_name,workflow,repository,run_id,run_attempt,head_sha,run_started_at,run_updated_at,
+  artifact_id,artifact_created_at,artifact_bytes,artifact_sha256,artifact_digest_verified,report_bytes,report_sha256,generated_at,sources,summary,
+  checks_count,applied,skip_reason,ingested_at,event)
+ VALUES(o,'data_health','paperworld-listening-health-v2','luna-data-health.yml','mr-tanq/paperworld',424242,1,repeat('a',40),now()-interval '2 hours',now()-interval '1 hour',
+  424342,now()-interval '90 minutes',900,repeat('e',64),true,2000,repeat('d',64),now()-interval '95 minutes','{}','{}',0,true,NULL,now(),'schedule'),
+  (o,'data_health','paperworld-listening-health-v2','luna-data-health.yml','mr-tanq/paperworld',424243,1,repeat('a',40),now()-interval '2 hours',now()-interval '1 hour',
+  424343,now()-interval '90 minutes',900,repeat('f',64),true,2000,repeat('c',64),now()-interval '96 minutes','{}','{}',0,false,'older_than_current',now(),'schedule'),
+  (o,'data_health','paperworld-listening-health-v2','luna-data-health.yml','mr-tanq/paperworld',424244,1,repeat('a',40),now()-interval '2 hours',now()-interval '1 hour',
+  424344,now()-interval '90 minutes',900,repeat('b',64),false,2000,repeat('9',64),now()-interval '97 minutes','{}','{}',0,true,NULL,now(),'schedule'),
+  (o,'data_health','paperworld-listening-health-v2','luna-data-health.yml','mr-tanq/paperworld',424245,1,repeat('a',40),now()-interval '3 days',now()-interval '3 days',
+  424345,now()-interval '3 days',900,repeat('8',64),true,2000,repeat('7',64),now()-interval '3 days','{}','{}',0,true,NULL,now(),'schedule');
+ r:=public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424242,1);
+ ASSERT (r->>'found')::boolean AND r->>'event'='schedule' AND r->>'artifact_sha256'=repeat('e',64) AND r->>'report_sha256'=repeat('d',64)
+  AND (r->>'run_attempt')::int=1 AND r->>'kind'='data_health' AND (r->>'applied')::boolean AND (r->>'usable')::boolean,r::text;
+ ASSERT public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424242,2)->>'found'='false','another attempt is not this one';
+ ASSERT public.paperworld_luna_pipeline_stored_v1(o,'luna-app-inspector.yml',424242,1)->>'found'='false','another workflow is not this one';
+ ASSERT public.paperworld_luna_pipeline_stored_v1('22222222-2222-4222-8222-222222222222','luna-data-health.yml',424242,1)->>'found'='false','another owner';
+ ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424243,1)->>'usable')::boolean,'stored but not applied: not usable';
+ ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424244,1)->>'usable')::boolean,'not digest-verified: not usable';
+ ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424245,1)->>'usable')::boolean,'older than 48 h: not usable';
+ DELETE FROM public.paperworld_luna_inspections_v1 WHERE run_id BETWEEN 424242 AND 424245;
+END $$;
+
+-- 16. Deterministic finalization: no day stays 'waiting' for ever.
+DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; r jsonb; BEGIN
+ -- window expired: last attempt at 09:37 never reported
+ PERFORM t.claim(o,'2026-12-12 09:37Z');
+ ASSERT public.paperworld_luna_pipeline_finalize_v1(o,'2026-12-12 09:59Z')=0,'before 10:00: open';
+ ASSERT public.paperworld_luna_pipeline_finalize_v1(o,'2026-12-12 10:07Z')=1;
+ ASSERT (t.day(o,'2026-12-12')).state='late' AND (t.day(o,'2026-12-12')).last_error='window_expired';
+ -- its finish, arriving later, can no longer change the day
+ ASSERT t.fin(o,'2026-12-12',1,t.res('stored','stored',1,2))->>'state'='already_final';
+ -- an attempt still within the 5-minute grace at 10:00 is not cut off
+ PERFORM t.claim(o,'2026-12-13 09:58Z');
+ ASSERT public.paperworld_luna_pipeline_finalize_v1(o,'2026-12-13 10:01Z')=0;
+ ASSERT t.fin(o,'2026-12-13',1,t.res('stored','running',1))->>'day_state'='waiting';
+ ASSERT public.paperworld_luna_pipeline_finalize_v1(o,'2026-12-13 10:07Z')=1;
+ -- the day ended (no wake-up after 10:00 at all): finalized by the next day's first claim
+ PERFORM t.claim(o,'2026-12-14 07:00Z');
+ r:=t.claim(o,'2026-12-15 06:07Z'); ASSERT r->>'state'='claimed';
+ ASSERT (t.day(o,'2026-12-14')).state='late' AND (t.day(o,'2026-12-14')).last_error='day_ended';
+ -- done / failed / already late days are never touched
+ ASSERT (t.day(o,'2026-12-02')).state='done' AND (t.day(o,'2026-12-05')).state='failed';
+ ASSERT public.paperworld_luna_pipeline_finalize_v1(NULL,'2027-01-01 00:00Z')>=1;
+ ASSERT (t.day(o,'2026-12-02')).state='done' AND (t.day(o,'2026-12-05')).state='failed';
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_luna_pipeline_days_v1 WHERE state='waiting'),'every open day of every owner finalized';
+ -- the wake-up finalizes too (every owner), without any HTTP call
+ INSERT INTO public.paperworld_luna_pipeline_days_v1(owner_id,day) VALUES('22222222-2222-4222-8222-222222222222',(now() AT TIME ZONE 'UTC')::date-1);
+ r:=public.paperworld_luna_pipeline_wakeup();
+ ASSERT (r->>'finalized')::int>=1,r::text;
+ ASSERT (SELECT state FROM public.paperworld_luna_pipeline_days_v1 WHERE owner_id='22222222-2222-4222-8222-222222222222' AND day=(now() AT TIME ZONE 'UTC')::date-1)='late';
 END $$;
 
 -- 13. Additive only: no cron in this file, no L4/L6 object changed, every owner off.

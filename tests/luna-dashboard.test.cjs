@@ -338,9 +338,9 @@ test('pipeline model: off by default, last automatic success per kind, next run 
  assert.equal(v.mode,'off');assert.deepEqual(v.next,[],'no next run while off');assert.deepEqual(v.delays,[],'no delay warnings while off');
  assert.deepEqual(v.last.map(l=>[l.kind,l.at]),[['data_health',null],['app_inspection',null]]);
  assert.equal(L.pipelineModel({settings:{mode:'off',killed:true}},now).mode,'killed');
- const sched=[{kind:'data_health',run_id:5,generated_at:'2030-05-09T05:20:00Z'},{kind:'data_health',run_id:7,generated_at:'2030-05-10T05:20:00Z'},
-  {kind:'app_inspection',run_id:6,generated_at:'2030-05-10T05:52:00Z'}];
- v=L.pipelineModel({settings:{mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'},days:[{day:'2030-05-10',state:'done',attempts:1,data_health:'stored',app_inspection:'stored'}],scheduled:sched},now);
+ const sched=[{applied:true,artifact_digest_verified:true,kind:'data_health',run_id:5,generated_at:'2030-05-09T05:20:00Z'},{applied:true,artifact_digest_verified:true,kind:'data_health',run_id:7,generated_at:'2030-05-10T05:20:00Z'},
+  {applied:true,artifact_digest_verified:true,kind:'app_inspection',run_id:6,generated_at:'2030-05-10T05:52:00Z'}];
+ v=L.pipelineModel({settings:{mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'},days:[{day:'2030-05-10',state:'done',attempts:1,data_health:'stored',app_inspection:'stored',data_health_usable:true,app_inspection_usable:true}],scheduled:sched},now);
  assert.equal(v.mode,'on');
  assert.deepEqual(v.last.map(l=>[l.kind,l.runId,l.at]),[['data_health',7,'2030-05-10T05:20:00Z'],['app_inspection',6,'2030-05-10T05:52:00Z']],'newest per kind');
  assert.deepEqual(v.next.map(n=>n.at),['2030-05-11T05:17:00.000Z','2030-05-11T05:47:00.000Z'],'next scheduled (tomorrow, already past today)');
@@ -350,8 +350,8 @@ test('pipeline model: off by default, last automatic success per kind, next run 
 });
 test('pipeline model: delays — late day, failed/skipped/rejected kinds, no attempt by 10:00 UTC, no success for 26 hours',()=>{
  const on={mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'};
- const fresh=[{kind:'data_health',run_id:1,generated_at:'2030-05-10T05:20:00Z'},{kind:'app_inspection',run_id:2,generated_at:'2030-05-10T05:50:00Z'}];
- let v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'late',attempts:6,data_health:'stored',app_inspection:'running'}],scheduled:fresh},new Date('2030-05-10T11:00:00Z'));
+ const fresh=[{applied:true,artifact_digest_verified:true,kind:'data_health',run_id:1,generated_at:'2030-05-10T05:20:00Z'},{applied:true,artifact_digest_verified:true,kind:'app_inspection',run_id:2,generated_at:'2030-05-10T05:50:00Z'}];
+ let v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'late',attempts:6,data_health:'stored',app_inspection:'running',data_health_usable:true}],scheduled:fresh},new Date('2030-05-10T11:00:00Z'));
  assert.deepEqual(v.delays.map(d=>d.code),['day_late']);
  v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'failed',attempts:1,data_health:'skipped',app_inspection:'failed'}],scheduled:fresh},new Date('2030-05-10T07:00:00Z'));
  assert.deepEqual(v.delays.map(d=>[d.code,d.tone]),[['data_health_skipped','limit'],['app_inspection_failed','fail']]);
@@ -374,7 +374,7 @@ test('lunaPipeline reads only the owner\'s rows (scheduled reports only); the ap
  const p=await c.lunaPipeline();
  assert.equal(p.settings.mode,'off');assert.deepEqual(p.days,[]);assert.deepEqual(p.scheduled,[]);
  assert.ok(calls.some(x=>/paperworld_luna_pipeline_days_v1\?/.test(x.url)&&/order=day\.desc/.test(x.url)));
- assert.ok(calls.some(x=>/paperworld_luna_inspections_v1\?select=kind,run_id,generated_at,ingested_at&/.test(x.url)&&/event=eq\.schedule/.test(x.url)),'automatic successes = scheduled reports');
+ assert.ok(calls.some(x=>/paperworld_luna_inspections_v1\?select=kind,run_id,run_attempt,generated_at,ingested_at,applied,artifact_digest_verified&/.test(x.url)&&/event=eq\.schedule/.test(x.url)),'automatic successes = scheduled reports');
  for(const x of calls){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/limit=\d+/);assert.equal(x.opts.method,'GET')}
  const {c:w,calls:k}=client(()=>[200,{mode:'off',killed:true}]);
  await w.lunaPipelineControl(OWNER,'kill');
@@ -386,4 +386,19 @@ test('lunaPipeline reads only the owner\'s rows (scheduled reports only); the ap
  await assert.rejects(c401.lunaPipelineControl(OWNER,'kill'),/401/);assert.equal(k401.length,1,'no automatic retry');
  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','js','luna-dashboard.js'),'utf8');
  assert.doesNotMatch(src,/lunaPipelineControl\(owner,'(enable|disable|clear_kill)'/,'the app never enables the pipeline');
+});
+test('pipeline model (review fix 3): only applied + digest-verified scheduled reports count; stored-but-not-usable is a warning',()=>{
+ const on={mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'},now=new Date('2030-05-10T08:00:00Z');
+ const r=(kind,id,at,o={})=>({kind,run_id:id,generated_at:at,applied:true,artifact_digest_verified:true,...o});
+ let v=L.pipelineModel({settings:on,days:[],scheduled:[r('data_health',1,'2030-05-09T05:20:00Z'),r('data_health',2,'2030-05-10T05:20:00Z',{applied:false}),
+  r('app_inspection',3,'2030-05-10T05:50:00Z',{artifact_digest_verified:false})]},now);
+ assert.deepEqual(v.last.map(l=>[l.kind,l.runId]),[['data_health',1],['app_inspection',null]],'a stored but not applied / not verified report is not a success');
+ v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'done',attempts:1,data_health:'stored',app_inspection:'stored',data_health_usable:false,app_inspection_usable:true}],
+  scheduled:[r('data_health',1,'2030-05-10T05:20:00Z'),r('app_inspection',3,'2030-05-10T05:50:00Z')]},now);
+ assert.deepEqual(v.delays.map(d=>[d.code,d.tone]),[['data_health_not_usable','limit']]);
+ assert.equal(v.days[0].data_health_usable,false);
+ // a late day says why (finalized deterministically)
+ v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'late',attempts:2,data_health:'running',app_inspection:'running',last_error:'window_expired'}],
+  scheduled:[r('data_health',1,'2030-05-10T05:20:00Z'),r('app_inspection',3,'2030-05-10T05:50:00Z')]},new Date('2030-05-10T10:10:00Z'));
+ assert.match(v.delays.find(d=>d.code==='day_late').text,/έληξε το παράθυρο 10:00 UTC/);
 });

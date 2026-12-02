@@ -67,7 +67,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
   conclusion:runs[file].conclusion,repository:{full_name:'mr-tanq/paperworld',id:REPO_ID},head_repository:{full_name:'mr-tanq/paperworld',id:REPO_ID},
   run_attempt:1,head_sha:SHA,created_at:iso(start),run_started_at:iso(start),updated_at:iso(start+180000)});
  const fileOfRun=id=>Object.keys(runs).find(f=>runs[f].id===id);
- const calls=[];let simulated='06:07';
+ const calls=[];let simulated='06:07',onArtifacts=null;
  const j=(status,body)=>({ok:status>=200&&status<300,status,json:async()=>body,headers:{get:()=>null}});
  const fetcher=async(url,init={})=>{
   calls.push({method:init.method||'GET',url});
@@ -78,7 +78,9 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
     paperworld_luna_pipeline_begin_v1:()=>`select public.paperworld_luna_pipeline_claim_v1(${lit(b.p_owner)}::uuid,${lit(day+'T'+simulated+':00Z')}::timestamptz)`,
     paperworld_luna_begin_ingest_v1:()=>`select public.paperworld_luna_begin_ingest_v1(${lit(b.p_owner)}::uuid)`,
     paperworld_luna_ingest_v1:()=>`select public.paperworld_luna_ingest_v1(${lit(b.p_owner)}::uuid,${lit(JSON.stringify(b.p_meta))}::jsonb,${lit(JSON.stringify(b.p_report))}::jsonb)`,
-    paperworld_luna_pipeline_finish_v1:()=>`select public.paperworld_luna_pipeline_finish_v1(${lit(b.p_owner)}::uuid,${lit(b.p_day)}::date,${Number(b.p_attempt)},${lit(JSON.stringify(b.p_result))}::jsonb)`
+    paperworld_luna_pipeline_finish_v1:()=>`select public.paperworld_luna_pipeline_finish_v1(${lit(b.p_owner)}::uuid,${lit(b.p_day)}::date,${Number(b.p_attempt)},${Number(b.p_revision)},${lit(JSON.stringify(b.p_result))}::jsonb)`,
+    paperworld_luna_pipeline_active_v1:()=>`select to_jsonb(public.paperworld_luna_pipeline_active_v1(${lit(b.p_owner)}::uuid,${Number(b.p_revision)}))`,
+    paperworld_luna_pipeline_stored_v1:()=>`select public.paperworld_luna_pipeline_stored_v1(${lit(b.p_owner)}::uuid,${lit(b.p_workflow)},${Number(b.p_run_id)},${Number(b.p_run_attempt)})`
    }[rpc[1]];
    if(!sql)return j(404,{});
    try{return j(200,JSON.parse(psql(sql())))}catch(e){return j(400,{message:e.message})}
@@ -91,6 +93,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
   if((r=/^\/actions\/runs\/(\d+)\/attempts\/1$/.exec(p)))return j(200,runOf(fileOfRun(+r[1])));
   if(/^\/compare\/[0-9a-f]{40}\.\.\.main$/.test(p))return j(200,{status:'identical',behind_by:0});
   if((r=/^\/actions\/runs\/(\d+)\/artifacts\?per_page=100$/.exec(p))){const f=fileOfRun(+r[1]);
+   if(onArtifacts){const h=onArtifacts;onArtifacts=null;h()}
    return j(200,{artifacts:[{id:+r[1]+100,name:WF[f].artifact,expired:false,size_in_bytes:zips[f].length,created_at:iso(start+150000),updated_at:iso(start+151000),
     expires_at:iso(now+7*864e5),digest:'sha256:'+crypto.createHash('sha256').update(zips[f]).digest('hex'),
     workflow_run:{id:+r[1],head_sha:SHA,head_branch:'main',repository_id:REPO_ID,head_repository_id:REPO_ID}}]})}
@@ -123,6 +126,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  w=await wake();
  assert.equal(w.due,true);assert.equal(w.status,200,JSON.stringify(w.body));
  assert.deepEqual([w.body.state,w.body.attempt,w.body.data_health,w.body.app_inspection,w.body.day_state],['attempted',1,'stored','running','waiting'],JSON.stringify(w.body));
+ assert.deepEqual(w.body.usable,{data_health:true,app_inspection:null},'re-read from L4: applied, digest-verified, fresh');
  let d=dayRow();assert.deepEqual([d.state,d.attempts,d.data_health,d.data_health_run_id,d.app_inspection],['waiting',1,'stored',9301,'running']);
  assert.equal(psql(`select string_agg(kind||':'||event,',' order by kind) from public.paperworld_luna_inspections_v1`),'data_health:schedule');
  assert.ok(!calls.some(c=>c.url.includes('/actions/runs/9302/')),'a run that has not completed is never read further');
@@ -131,18 +135,29 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  simulated='06:20';const before=calls.length;
  w=await wake();assert.deepEqual(w.body,{state:'not_due',reason:'too_soon'});assert.equal(calls.length,before+1,'only the claim RPC');
 
- // 4. 06:37 — L3 completed: only L3 is read (L2 already stored), verified and stored; the day is done.
+ // 4. 06:37 — L3 completed, but the owner DISABLES the pipeline while this attempt is reading GitHub:
+ //    the running attempt ingests nothing more and records nothing (kill safety, real SQL).
  runs['luna-app-inspector.yml'].status='completed';runs['luna-app-inspector.yml'].conclusion='success';
  psql(`update public.paperworld_luna_ingest_gate_v1 set last_started_at='-infinity'`);
- simulated='06:37';const mark=calls.length;
+ simulated='06:37';
+ onArtifacts=()=>asOwner(`select public.paperworld_luna_pipeline_control_v1('disable')`);
  w=await wake();
- assert.deepEqual([w.body.attempt,w.body.data_health,w.body.app_inspection,w.body.day_state],[2,'stored','stored','done'],JSON.stringify(w.body));
+ assert.deepEqual([w.body.recorded,w.body.error],['cancelled','cancelled'],JSON.stringify(w.body));
+ assert.equal(psql(`select count(*) from public.paperworld_luna_inspections_v1 where kind='app_inspection'`),'0','nothing ingested after the disable');
+ d=dayRow();assert.deepEqual([d.state,d.attempts,d.app_inspection,d.last_error],['waiting',2,'running','cancelled']);
+ // the owner approves again: a NEW revision; the next attempt (07:07) completes the day
+ asOwner(`select public.paperworld_luna_pipeline_control_v1('enable')`);
+ psql(`update public.paperworld_luna_ingest_gate_v1 set last_started_at='-infinity'`);
+ simulated='07:07';const mark=calls.length;
+ w=await wake();
+ assert.deepEqual([w.body.attempt,w.body.data_health,w.body.app_inspection,w.body.day_state],[3,'stored','stored','done'],JSON.stringify(w.body));
+ assert.deepEqual(w.body.usable,{data_health:true,app_inspection:true});
  assert.ok(!calls.slice(mark).some(c=>c.url.includes('luna-data-health.yml')),'the stored kind is not re-read');
- d=dayRow();assert.deepEqual([d.state,d.attempts,d.app_inspection_run_id],['done',2,9302]);
+ d=dayRow();assert.deepEqual([d.state,d.attempts,d.app_inspection_run_id,d.data_health_usable,d.app_inspection_usable],['done',3,9302,true,true]);
  assert.equal(psql(`select string_agg(kind||':'||event||':'||applied,',' order by kind) from public.paperworld_luna_inspections_v1`),'app_inspection:schedule:true,data_health:schedule:true');
 
- // 5. 07:07 — the day is done: no more attempts.
- simulated='07:07';w=await wake();assert.deepEqual(w.body,{state:'not_due',reason:'day_done'});
+ // 5. 07:37 — the day is done: no more attempts.
+ simulated='07:37';w=await wake();assert.deepEqual(w.body,{state:'not_due',reason:'day_done'});
 
  // 6. L6 hand-off: the monitor's freshness guard now passes on these scheduled reports.
  assert.equal(fresh(),true,'scheduled reports make L6 fresh');
@@ -151,7 +166,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  const L=require('../js/luna-dashboard.js');
  const settings=JSON.parse(psql(`select to_jsonb(s) from public.paperworld_luna_pipeline_settings_v1 s`));
  const days=JSON.parse(psql(`select coalesce(jsonb_agg(to_jsonb(d) order by day desc),'[]') from public.paperworld_luna_pipeline_days_v1 d`));
- const scheduled=JSON.parse(psql(`select coalesce(jsonb_agg(jsonb_build_object('kind',kind,'run_id',run_id,'generated_at',generated_at) order by generated_at desc),'[]') from public.paperworld_luna_inspections_v1 where event='schedule'`));
+ const scheduled=JSON.parse(psql(`select coalesce(jsonb_agg(jsonb_build_object('kind',kind,'run_id',run_id,'generated_at',generated_at,'applied',applied,'artifact_digest_verified',artifact_digest_verified) order by generated_at desc),'[]') from public.paperworld_luna_inspections_v1 where event='schedule'`));
  const v=L.pipelineModel({settings,days,scheduled},new Date(day+'T09:00:00Z'));
  assert.equal(v.mode,'on');assert.equal(v.today.state,'done');assert.deepEqual(v.delays,[]);
  assert.deepEqual(v.last.map(l=>[l.kind,l.runId]),[['data_health',9301],['app_inspection',9302]]);

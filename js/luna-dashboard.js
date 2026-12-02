@@ -263,12 +263,15 @@ const PIPE_STALE_HOURS=26;
 const PIPE_KIND=Object.freeze({not_started:'Δεν ξεκίνησε ακόμη',running:'Σε εξέλιξη',stored:'Αποθηκεύτηκε',failed:'Το workflow απέτυχε',
  skipped:'Παραλείφθηκε (μεταβλητή GitHub ανενεργή)',rejected:'Απορρίφθηκε στον έλεγχο',error:'Σφάλμα · νέα προσπάθεια'});
 const PIPE_DAY=Object.freeze({waiting:'Σε αναμονή',done:'Ολοκληρώθηκε',failed:'Ολοκληρώθηκε με αποτυχία',late:'Καθυστέρηση'});
+const PIPE_ERR=Object.freeze({cancelled:'ακυρώθηκε (απενεργοποίηση ή kill)',attempts_exhausted:'εξαντλήθηκαν οι προσπάθειες',
+ window_expired:'έληξε το παράθυρο 10:00 UTC',day_ended:'η ημέρα τελείωσε χωρίς ολοκλήρωση',stored_record_mismatch:'η αποθηκευμένη εγγραφή δεν ταίριαξε'});
 function nextUtc(now,h,m){const t=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate(),h,m));if(t<=now)t.setUTCDate(t.getUTCDate()+1);return t.toISOString()}
 function pipelineModel(p,now=new Date()){
  if(!p||typeof p!=='object')return {state:'unavailable'};
  const s=p.settings||null,mode=s?.killed?'killed':s?.mode==='on'?'on':'off',on=mode==='on';
  const days=arr(p.days).slice(0,7),today=now.toISOString().slice(0,10),day=days.find(d=>d.day===today)||null;
- const last=PIPE_SCHEDULE.map(([kind,label])=>{const r=arr(p.scheduled).filter(x=>x.kind===kind).sort(byTimeDesc('generated_at'))[0]||null;
+ // Last SUCCESSFUL automatic check = a scheduled report that L4 applied and digest-verified.
+ const last=PIPE_SCHEDULE.map(([kind,label])=>{const r=arr(p.scheduled).filter(x=>x.kind===kind&&x.applied===true&&x.artifact_digest_verified===true).sort(byTimeDesc('generated_at'))[0]||null;
   return {kind,label,at:r?.generated_at||null,runId:r?.run_id??null}});
  const next=on?PIPE_SCHEDULE.map(([kind,label,h,m])=>({kind,label,at:nextUtc(now,h,m)})):[];
  const delays=[];
@@ -276,16 +279,20 @@ function pipelineModel(p,now=new Date()){
   const enabled=Date.parse(s.enabled_at||'');
   const minutes=now.getUTCHours()*60+now.getUTCMinutes(),deadline=PIPE_SYNC.deadline[0]*60+PIPE_SYNC.deadline[1];
   const enabledBeforeToday=Number.isFinite(enabled)&&new Date(enabled).toISOString().slice(0,10)<today;
-  if(day?.state==='late')delays.push({tone:'warning',code:'day_late',text:'Σήμερα: οι έλεγχοι δεν ολοκληρώθηκαν μετά από '+day.attempts+' προσπάθειες.'});
+  if(day?.state==='late')delays.push({tone:'warning',code:'day_late',text:'Σήμερα: οι έλεγχοι δεν ολοκληρώθηκαν ('+(PIPE_ERR[day.last_error]||day.attempts+' προσπάθειες')+').'});
   else if(minutes>=deadline&&enabledBeforeToday&&(!day||day.state==='waiting'))delays.push({tone:'warning',code:'no_attempt',text:'Σήμερα: καμία ολοκληρωμένη προσπάθεια ως τις '+pad(PIPE_SYNC.deadline[0])+':00 UTC.'});
   if(day&&day.state!=='done')for(const [kind,label] of PIPE_SCHEDULE){const k=day[kind];
    if(['failed','skipped','rejected'].includes(k))delays.push({tone:k==='skipped'?'limit':'fail',code:kind+'_'+k,text:label+': '+PIPE_KIND[k]+'.'})}
+  // stored is not the same as usable: applied as current, digest-verified and fresh
+  if(day)for(const [kind,label] of PIPE_SCHEDULE)if(day[kind]==='stored'&&day[kind+'_usable']!==true)
+   delays.push({tone:'limit',code:kind+'_not_usable',text:label+': αποθηκεύτηκε σήμερα, αλλά δεν είναι χρησιμοποιήσιμο (όχι τρέχον, χωρίς επαληθευμένο digest ή παλιό).'});
   for(const l of last){const t=Date.parse(l.at||'');
    if(Number.isFinite(enabled)&&now-enabled>PIPE_STALE_HOURS*36e5&&(!Number.isFinite(t)||now-t>PIPE_STALE_HOURS*36e5))
     delays.push({tone:'stale',code:l.kind+'_stale',text:l.label+': κανένας επιτυχημένος αυτόματος έλεγχος τις τελευταίες '+PIPE_STALE_HOURS+' ώρες.'})}
  }
  return {state:'ok',mode,enabledAt:s?.enabled_at||null,last,next,delays,today:day,
-  days:days.map(d=>({day:d.day,state:d.state,attempts:d.attempts,data_health:d.data_health,app_inspection:d.app_inspection,error:d.last_error||null}))};
+  days:days.map(d=>({day:d.day,state:d.state,attempts:d.attempts,data_health:d.data_health,app_inspection:d.app_inspection,
+   data_health_usable:d.data_health_usable??null,app_inspection_usable:d.app_inspection_usable??null,error:d.last_error||null}))};
 }
 const pad=n=>String(n).padStart(2,'0');
 function when(v){
@@ -547,8 +554,9 @@ function mount(host,ui){
    k.dataset.lunaPipeline='kill';acts.append(k);b.append(acts)}
   const hist=el('details','pw-dave-details');hist.append(el('summary','','Τελευταίες ημέρες · '+v.days.length));
   if(!v.days.length)hist.append(el('p','pw-empty','Καμία ακόμη.'));
-  for(const d of v.days)hist.append(el('div','pw-luna-line',d.day+' · '+(PIPE_DAY[d.state]||d.state)+' · προσπάθειες '+d.attempts+' · L2: '+(PIPE_KIND[d.data_health]||d.data_health)+
-   ' · L3: '+(PIPE_KIND[d.app_inspection]||d.app_inspection)+(d.error?' · '+d.error:'')));
+  const kindText=(k,u)=>(PIPE_KIND[k]||k)+(k==='stored'?(u===true?' · χρησιμοποιήσιμο':' · όχι χρησιμοποιήσιμο'):'');
+  for(const d of v.days)hist.append(el('div','pw-luna-line',d.day+' · '+(PIPE_DAY[d.state]||d.state)+' · προσπάθειες '+d.attempts+' · L2: '+kindText(d.data_health,d.data_health_usable)+
+   ' · L3: '+kindText(d.app_inspection,d.app_inspection_usable)+(d.error?' · '+(PIPE_ERR[d.error]||d.error):'')));
   b.append(hist);
  }
  function paint(data,mon,pipe){

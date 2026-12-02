@@ -9,6 +9,12 @@
  *     >=25 min apart, one at a time). It asks GitHub whether TODAY's scheduled L2/L3 runs have really
  *     completed; only successful ones go through the unchanged verified ingestion below, and the
  *     outcome per kind is recorded with paperworld_luna_pipeline_finish_v1.
+ * DEPLOYMENT (L6.1): deploy with verify_jwt=false. The Supabase gateway cannot check the custom
+ * trigger secret, so authentication is done HERE for every request, fail closed:
+ *  - manual entry: the full owner check below (Bearer token verified online with /auth/v1/user AND
+ *    equal to PAPERWORLD_OWNER_ID); the trigger secret is refused on this entry without being sent on;
+ *  - scheduled entry: only the trigger secret (constant-time compare), no browser origin.
+ * No request reaches GitHub, storage or an ingestion RPC before one of these checks has passed.
  * Owner authorization (server side, fail closed): the existing PAPERWORLD_OWNER_ID MUST be
  * configured for this function, and the verified Supabase session (/auth/v1/user) must be that
  * user. A signed-in session alone never authorizes use of the shared GitHub token.
@@ -42,8 +48,11 @@ const WORKFLOWS=Object.freeze({
  'luna-data-health.yml':Object.freeze({kind:'data_health',artifact:'luna-data-health',member:'luna-data-health.json'}),
  'luna-app-inspector.yml':Object.freeze({kind:'app_inspection',artifact:'luna-app-inspection',member:'luna-app-inspection.json'})
 });
+// Scheduled entry: 38 s of work + 7 s kept for the final finish RPC = 45 s, inside the 60 s HTTP
+// timeout of paperworld_luna_pipeline_wakeup() (pg_net), so the caller never cuts an attempt short.
 const LIMITS=Object.freeze({runs:5,artifactBytes:1048576,reportBytes:524288,clockSkewMs:120000,
- budgetMs:45000,runReserveMs:10000,githubRequests:50,requestMs:12000});
+ budgetMs:45000,runReserveMs:10000,githubRequests:50,requestMs:12000,
+ scheduledWorkMs:38000,finishMs:7000,wakeupTimeoutMs:60000});
 // Run events that may carry a report: manual dispatch, and (L6.1) the workflows' own daily schedule.
 const EVENTS=Object.freeze(['workflow_dispatch','schedule']);
 const KINDS=Object.freeze(['data_health','app_inspection']);
@@ -81,8 +90,8 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const l=env('SUPABASE_SERVICE_ROLE_KEY');return typeof l==='string'&&l.length>20?l:null;
  }
  // One ingestion = one budget: total time and number of GitHub requests.
- function budget(){
-  const until=clock()+LIMITS.budgetMs;let requests=0;
+ function budget(ms=LIMITS.budgetMs){
+  const until=clock()+ms;let requests=0;
   return {
    left:()=>until-clock(),
    timeout(ms){const left=until-clock();if(left<=0)throw Error('time_budget_exhausted');return AbortSignal.timeout(Math.min(ms,left))},
@@ -221,40 +230,90 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(run.conclusion==='skipped')return {state:'skipped',runId:run.id};// LUNA_SCHEDULED_REPORTS is not 'on'
   return {state:'failed',runId:run.id};
  }
+ // L6.1: a successful scheduled run without its artifact — was the job really skipped?
+ // GitHub reports a run whose only job was skipped (job `if:` false) with conclusion 'success',
+ // so the real job conclusions of THAT attempt decide: skipped | failed | null (stays rejected).
+ async function jobsOutcome(b,run){
+  const list=await github(b,'/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=30');
+  const jobs=Array.isArray(list?.jobs)?list.jobs:[];
+  if(!jobs.length||!jobs.every(j=>j&&j.run_id===run.id&&j.run_attempt===run.run_attempt&&j.head_sha===run.head_sha&&j.status==='completed'))return null;
+  if(jobs.every(j=>j.conclusion==='skipped'))return 'skipped';
+  if(jobs.some(j=>['failure','cancelled','timed_out','action_required','startup_failure'].includes(j.conclusion)))return 'failed';
+  return null;
+ }
+ // L6.1: what did L4 REALLY store for this run attempt? An ingest answer alone is never enough.
+ // With `meta` (just verified here) the stored digests must be the same bytes; without it (stored
+ // earlier) the stored record must still be exactly this scheduled run attempt.
+ async function confirmStored(b,owner,file,run,meta){
+  const r=await rpc(b,'paperworld_luna_pipeline_stored_v1',{p_owner:owner,p_workflow:file,p_run_id:run.id,p_run_attempt:run.run_attempt});
+  if(r?.found!==true||r.workflow!==file||r.kind!==WORKFLOWS[file].kind||r.run_id!==run.id||r.run_attempt!==run.run_attempt||r.event!=='schedule'||
+   typeof r.applied!=='boolean'||typeof r.artifact_digest_verified!=='boolean'||typeof r.usable!=='boolean')throw Error('stored_record_mismatch');
+  if(meta&&(r.artifact_sha256!==meta.artifact_sha256||r.report_sha256!==meta.report_sha256||r.artifact_digest_verified!==meta.artifact_digest_verified))
+   throw Error('stored_record_mismatch');
+  // usable = applied as current + digest-verified + fresh (decided by the database)
+  return r.usable===true&&r.applied===true&&r.artifact_digest_verified===true;
+ }
+ const storedEntry=v=>v===null||v===undefined||(v&&typeof v==='object'&&ID(v.run_id)&&typeof v.usable==='boolean');
  // L6.1 scheduled ingestion for the configured owner. Every step is bounded; the database decides
  // whether an attempt is due and records exactly what this attempt found.
- async function scheduled(owner,b=budget()){
+ async function scheduled(owner){
+  const b=budget(LIMITS.scheduledWorkMs);
   const claim=await rpc(b,'paperworld_luna_pipeline_begin_v1',{p_owner:owner});
   if(claim?.state==='not_due')return {state:'not_due',reason:/^[a-z_]{2,40}$/.test(claim.reason||'')?claim.reason:'not_due'};
   if(claim?.state!=='claimed'||!/^\d{4}-\d{2}-\d{2}$/.test(claim.day||'')||!Number.isSafeInteger(claim.attempt)||claim.attempt<1||claim.attempt>6||
-   !claim.stored||typeof claim.stored!=='object')throw Error('database_response_invalid');
+   !Number.isSafeInteger(claim.revision)||claim.revision<0||!claim.stored||typeof claim.stored!=='object'||!KINDS.every(k=>storedEntry(claim.stored[k])))
+   throw Error('database_response_invalid');
+  // Disabled, killed or re-activated since the claim? Checked before every write.
+  let cancelled=false;
+  const stillActive=async()=>{
+   if(cancelled)return false;
+   if(env('PAPERWORLD_LUNA_INGEST_CRON_OFF')){cancelled=true;return false}
+   let ok=false;try{ok=await rpc(b,'paperworld_luna_pipeline_active_v1',{p_owner:owner,p_revision:claim.revision})===true}catch(_){ok=false}
+   if(!ok)cancelled=true;return ok;
+  };
   const out={},found={};let error=null;
   for(const [file,spec] of Object.entries(WORKFLOWS)){
    const done=claim.stored[spec.kind];
-   if(ID(done)){out[spec.kind]={state:'stored',run_id:done};continue}
+   if(done){out[spec.kind]={state:'stored',run_id:done.run_id,usable:done.usable};continue}
    try{found[file]=await scheduledRun(b,file,claim.day)}catch(e){found[file]={state:'error'};error=error||code(e)}
    const f=found[file];
    out[spec.kind]={state:f.state==='succeeded'?'error':f.state,...(ID(f.runId)?{run_id:f.runId}:{})};
   }
   const ready=Object.entries(found).filter(([,f])=>f.state==='succeeded');
-  if(ready.length){
+  if(ready.length&&await stillActive()){
    let known=null;
    try{known=await gate(b,owner)}catch(e){error=error||(e?.message==='luna_rate_limited'?'rate_limited':'ingest_unavailable')}
    for(const [file,f] of ready){
     const kind=WORKFLOWS[file].kind;
     if(!known)continue;// stays 'error': retried at the next attempt
-    if(known.has(file+'#'+f.run.id+'#'+f.run.run_attempt)){out[kind]={state:'stored',run_id:f.run.id};continue}
+    if(!await stillActive())break;
     if(b.left()<LIMITS.runReserveMs){out[kind]={state:'error',run_id:f.run.id};error=error||'time_budget_exhausted';continue}
     try{
-     const {meta,report}=await verifyRun(file,WORKFLOWS[file],f.wf,f.run,b);
-     await ingestRpc(b,owner,meta,report);
-     out[kind]={state:'stored',run_id:f.run.id};
-    }catch(e){out[kind]={state:'rejected',run_id:f.run.id};error=error||code(e)}
+     if(known.has(file+'#'+f.run.id+'#'+f.run.run_attempt)){
+      out[kind]={state:'stored',run_id:f.run.id,usable:await confirmStored(b,owner,file,f.run,null)};continue}
+     let verified;
+     try{verified=await verifyRun(file,WORKFLOWS[file],f.wf,f.run,b)}
+     catch(e){
+      if(e?.message==='artifact_missing_or_ambiguous'){
+       const real=await jobsOutcome(b,f.run).catch(()=>null);
+       if(real){out[kind]={state:real,run_id:f.run.id};continue}
+      }
+      throw e;
+     }
+     if(!await stillActive())break;
+     await ingestRpc(b,owner,verified.meta,verified.report);
+     out[kind]={state:'stored',run_id:f.run.id,usable:await confirmStored(b,owner,file,f.run,verified.meta)};
+    }catch(e){out[kind]={state:e?.message==='time_budget_exhausted'?'error':'rejected',run_id:f.run.id};error=error||code(e)}
    }
   }
-  const rec=await rpc(b,'paperworld_luna_pipeline_finish_v1',{p_owner:owner,p_day:claim.day,p_attempt:claim.attempt,p_result:{...out,error}});
+  if(cancelled)error='cancelled';
+  // The finish RPC has its own reserved time, so it is sent even when the work used all of its budget;
+  // the database records it only if the pipeline is still on at this attempt's revision.
+  const rec=await rpc(budget(LIMITS.finishMs),'paperworld_luna_pipeline_finish_v1',
+   {p_owner:owner,p_day:claim.day,p_attempt:claim.attempt,p_revision:claim.revision,p_result:{...out,error}});
   return {state:'attempted',attempt:claim.attempt,recorded:typeof rec?.state==='string'?rec.state:'unknown',
-   day_state:typeof rec?.day_state==='string'?rec.day_state:null,data_health:out.data_health.state,app_inspection:out.app_inspection.state,error};
+   day_state:typeof rec?.day_state==='string'?rec.day_state:null,data_health:out.data_health.state,app_inspection:out.app_inspection.state,
+   usable:{data_health:out.data_health.usable??null,app_inspection:out.app_inspection.usable??null},error};
  }
  async function sameSecret(a,b){
   const [x,y]=await Promise.all([a,b].map(v=>crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))));
@@ -286,6 +345,10 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    return handleScheduled(request,ownerId);
   }
   if(keys.length!==1)return respond(400,{error:'invalid_action'},origin);
+  // The trigger secret is never an owner session: refused here, without being sent anywhere.
+  const trigger=env('PAPERWORLD_DISPATCH_TRIGGER_SECRET');
+  if(typeof trigger==='string'&&trigger.length>=32&&await sameSecret(request.headers.get('authorization')||'','Bearer '+trigger))
+   return respond(401,{error:'unauthorized'},origin);
   const b=budget();// ONE deadline from here on: session check, RPCs, GitHub, downloads
   let owner;try{owner=await ownerOf(b,request.headers.get('authorization')||'')}catch(_){owner=null}
   if(!owner)return respond(401,{error:'unauthorized'},origin);

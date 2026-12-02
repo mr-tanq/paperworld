@@ -47,7 +47,7 @@ async function world(o={}){
  const runs=o.runs||{'luna-data-health.yml':[run('luna-data-health.yml',9001)],'luna-app-inspector.yml':[run('luna-app-inspector.yml',9002)]};
  const zips={};
  const zipOf=file=>zips[file]??=(o.zip?o.zip(file):zip([[WF[file].member,reports[file]]],{deflate:file==='luna-app-inspector.yml'}));
- const calls=[],rpc=[];let now=T0+120000;
+ const calls=[],rpc=[],stored={};let now=T0+120000;
  const fileOf=id=>Object.keys(runs).find(f=>runs[f].some(x=>x.id===id));
  const art=(file,r)=>({id:r.id+100,name:WF[file].artifact,expired:false,size_in_bytes:2000,
   created_at:iso(T0+30000),updated_at:iso(T0+31000),expires_at:iso(T0+7*86400000),digest:'sha256:'+sha256(zipOf(file)),
@@ -64,12 +64,28 @@ async function world(o={}){
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_ingest_v1'){
    const b=JSON.parse(init.body);rpc.push(b);
    if(o.dbError)return j(400,{message:o.dbError});
+   stored[b.p_meta.workflow+'#'+b.p_meta.run_id+'#'+b.p_meta.run_attempt]=b.p_meta;
    return j(200,{state:o.dbState||'applied',inspection_id:crypto.randomUUID()});
   }
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_begin_v1'){
    rpc.push({begin:JSON.parse(init.body)});
    if(o.beginError)return j(400,{message:o.beginError});
-   return j(200,o.claim||{state:'claimed',day:'2026-12-02',attempt:1,stored:{data_health:null,app_inspection:null}});
+   return j(200,o.claim||{state:'claimed',day:'2026-12-02',attempt:1,revision:0,stored:{data_health:null,app_inspection:null}});
+  }
+  if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_active_v1'){
+   const b=JSON.parse(init.body);rpc.push({active:b});
+   return j(200,typeof o.active==='function'?o.active(rpc.filter(x=>x.active).length):o.active??true);
+  }
+  if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_stored_v1'){
+   const b=JSON.parse(init.body);rpc.push({storedq:b});
+   const m=stored[b.p_workflow+'#'+b.p_run_id+'#'+b.p_run_attempt];
+   const applied=(o.dbState||'applied')==='applied';
+   const KIND={'luna-data-health.yml':'data_health','luna-app-inspector.yml':'app_inspection'}[b.p_workflow];
+   const row=m?{found:true,kind:KIND,workflow:b.p_workflow,run_id:b.p_run_id,run_attempt:b.p_run_attempt,event:m.event,
+     artifact_sha256:m.artifact_sha256,report_sha256:m.report_sha256,artifact_digest_verified:m.artifact_digest_verified,applied,usable:applied&&m.artifact_digest_verified}
+    :o.known?{found:true,kind:KIND,workflow:b.p_workflow,run_id:b.p_run_id,run_attempt:b.p_run_attempt,event:'schedule',
+     artifact_sha256:'e'.repeat(64),report_sha256:'d'.repeat(64),artifact_digest_verified:true,applied:true,usable:true}:{found:false};
+   return j(200,o.storedRow?o.storedRow(row,b):row);
   }
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_finish_v1'){
    const b=JSON.parse(init.body);rpc.push({finish:b});
@@ -90,6 +106,11 @@ async function world(o={}){
   if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&event=schedule&per_page=3$/.exec(p))){
    if(o.scheduleListError)return j(500,{});
    return j(200,{workflow_runs:(o.scheduled||runs)[r[1]]||[]});
+  }
+  if((r=/^\/actions\/runs\/(\d+)\/attempts\/(\d+)\/jobs\?per_page=30$/.exec(p))){
+   const x=runs[fileOf(+r[1])].find(y=>y.id===+r[1]);
+   const job=c=>({run_id:x.id,run_attempt:x.run_attempt,head_sha:x.head_sha,status:'completed',conclusion:c});
+   return j(200,{jobs:(o.jobs||['success']).map(c=>typeof c==='string'?job(c):{...job('success'),...c})});
   }
   if((r=/^\/actions\/runs\/(\d+)\/attempts\/(\d+)$/.exec(p))){
    const x=runs[fileOf(+r[1])].find(y=>y.id===+r[1]);
@@ -113,7 +134,7 @@ async function world(o={}){
   headers:{authorization:auth,'content-type':'application/json',origin:'https://mr-tanq.github.io'},...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})}));
  const scheduledCall=(auth='Bearer '+SECRET,body={action:'ingest',source:'schedule'},headers={})=>fn.handle(new Request('https://fn.example/',{method:'POST',
   headers:{authorization:auth,'content-type':'application/json',...headers},body:JSON.stringify(body)}));
- return {call,scheduledCall,calls,get rpc(){return rpc.filter(x=>!x.gate&&!x.begin&&!x.finish)},get gate(){return rpc.filter(x=>x.gate)},
+ return {call,scheduledCall,calls,get rpc(){return rpc.filter(x=>!x.gate&&!x.begin&&!x.finish&&!x.active&&!x.storedq)},get active(){return rpc.filter(x=>x.active)},get storedq(){return rpc.filter(x=>x.storedq)},get gate(){return rpc.filter(x=>x.gate)},
   get begin(){return rpc.filter(x=>x.begin)},get finish(){return rpc.filter(x=>x.finish).map(x=>x.finish)},fn,zipOf};
 }
 const results=async res=>{assert.equal(res.status,200);return (await res.json()).results};
@@ -325,8 +346,9 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  const src=fs.readFileSync(path.join(dir,'index.mjs'),'utf8')+fs.readFileSync(path.join(dir,'zip.mjs'),'utf8');
  assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|\/dispatches|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
  assert.equal([...src.matchAll(/method:'POST'/g)].length,1,'the only POST is the database RPC helper');
- assert.deepEqual([...src.matchAll(/rpc\(b,'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1',
-  'paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1']);
+ assert.deepEqual([...src.matchAll(/rpc\((?:b|budget\(LIMITS\.finishMs\)),\s*'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1',
+  'paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1']);
+ assert.equal([...src.matchAll(/rpc\(/g)].length,7,'the helper + these 6 calls: no other database call');
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');
@@ -383,7 +405,9 @@ test('L6.1 scheduled entry: the database decides whether an attempt is due; not 
   assert.deepEqual(w.begin,[{begin:{p_owner:OWNER}}],'claimed for the configured owner only');
   assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);assert.equal(w.finish.length,0);assert.equal(w.gate.length,0);
  }
- for(const claim of [{state:'claimed',day:'x',attempt:1,stored:{}},{state:'claimed',day:'2026-12-02',attempt:7,stored:{}},{state:'claimed',day:'2026-12-02',attempt:1},{state:'weird'}]){
+ for(const claim of [{state:'claimed',day:'x',attempt:1,revision:0,stored:{}},{state:'claimed',day:'2026-12-02',attempt:7,revision:0,stored:{}},
+  {state:'claimed',day:'2026-12-02',attempt:1,revision:0},{state:'claimed',day:'2026-12-02',attempt:1,stored:{}},
+  {state:'claimed',day:'2026-12-02',attempt:1,revision:0,stored:{data_health:9201}},{state:'weird'}]){
   const w=await world({...bothScheduled(),claim});const r=await w.scheduledCall();
   assert.equal(r.status,503,JSON.stringify(claim));assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);
  }
@@ -394,9 +418,12 @@ test('L6.1 scheduled entry: only COMPLETED successful runs of today are ingested
  // both succeeded today: both verified + stored, then finish
  let w=await world(bothScheduled());
  let r=await (await w.scheduledCall()).json();
- assert.deepEqual(r,{state:'attempted',attempt:1,recorded:'recorded',day_state:'waiting',data_health:'stored',app_inspection:'stored',error:null});
+ assert.deepEqual(r,{state:'attempted',attempt:1,recorded:'recorded',day_state:'waiting',data_health:'stored',app_inspection:'stored',
+  usable:{data_health:true,app_inspection:true},error:null});
  assert.equal(w.rpc.length,2);assert.equal(w.gate.length,1,'the existing ingestion gate is used');
- assert.deepEqual(w.finish,[{p_owner:OWNER,p_day:'2026-12-02',p_attempt:1,p_result:{data_health:{state:'stored',run_id:9201},app_inspection:{state:'stored',run_id:9202},error:null}}]);
+ assert.deepEqual(w.finish,[{p_owner:OWNER,p_day:'2026-12-02',p_attempt:1,p_revision:0,
+  p_result:{data_health:{state:'stored',run_id:9201,usable:true},app_inspection:{state:'stored',run_id:9202,usable:true},error:null}}]);
+ assert.equal(w.storedq.length,2,'what L4 really stored is re-read for each kind');
  // not completed yet / not started / skipped by the variable gate / failed: nothing downloaded, nothing ingested
  const states=[[{status:'in_progress',conclusion:null},'running'],[{status:'queued',conclusion:null},'running'],[{conclusion:'skipped'},'skipped'],
   [{conclusion:'failure'},'failed'],[{conclusion:'cancelled'},'failed'],[{conclusion:'timed_out'},'failed']];
@@ -419,7 +446,7 @@ test('L6.1 scheduled entry: only COMPLETED successful runs of today are ingested
  r=await (await w.scheduledCall()).json();assert.equal(r.data_health,'stored');assert.equal(w.finish[0].p_result.data_health.run_id,9203);
 });
 test('L6.1 scheduled entry: dedupe — a kind already stored today is not read again; an attempt already stored is not downloaded',async()=>{
- let w=await world({...bothScheduled(),claim:{state:'claimed',day:'2026-12-02',attempt:2,stored:{data_health:9201,app_inspection:null}}});
+ let w=await world({...bothScheduled(),claim:{state:'claimed',day:'2026-12-02',attempt:2,revision:3,stored:{data_health:{run_id:9201,usable:true},app_inspection:null}}});
  let r=await (await w.scheduledCall()).json();
  assert.equal(r.data_health,'stored');assert.equal(r.app_inspection,'stored');
  assert.ok(!w.calls.some(c=>c.url.includes('luna-data-health.yml')),'the stored kind is not read from GitHub');
@@ -454,4 +481,107 @@ test('L6.1 scheduled entry: failures are bounded and recorded for a later retry;
  assert.ok(w.rpc.length<=1,'at most one ingest before the deadline');
  // GitHub is read-only on this entry too
  assert.ok(w.calls.filter(c=>c.url.startsWith('https://api.github.com/')).every(c=>c.method==='GET'));
+});
+// ---------- L6.1 review fixes ----------
+test('fix 1 — deployment with verify_jwt=false: the function authenticates every request itself, fail closed',async()=>{
+ const src=fs.readFileSync(path.join(__dirname,'..','supabase','functions','paperworld-luna-health','index.mjs'),'utf8');
+ assert.match(src,/deploy with verify_jwt=false/);
+ const doc=fs.readFileSync(path.join(__dirname,'..','docs','LUNA_L6_REPORT_AUTOMATION_DESIGN.md'),'utf8');
+ assert.match(doc,/verify_jwt=false/);assert.match(doc,/\/auth\/v1\/user/);
+ // a request with NO token / a forged token / an expired session never gets past the online owner check
+ let w=await world();
+ for(const auth of ['','Bearer ','Bearer x','Bearer eyJ.forged.token-0123456789','Basic abc']){
+  const r=await w.call(undefined,auth);assert.equal(r.status,401,auth);
+ }
+ assert.equal(w.calls.filter(c=>!c.url.endsWith('/auth/v1/user')).length,0,'nothing but the session check is contacted');
+ assert.equal(w.gate.length,0);
+ // the manual entry still requires the verified session to be the configured owner
+ w=await world({user:OTHER});assert.equal((await w.call()).status,403);assert.equal(w.gate.length,0);
+ // the trigger secret on the MANUAL entry: refused without being sent anywhere (not even to Auth)
+ w=await world();
+ const r=await w.call({action:'ingest'},'Bearer '+SECRET);
+ assert.equal(r.status,401);assert.equal(w.calls.length,0,'the secret is never forwarded to /auth/v1/user');
+ // an owner session on the SCHEDULED entry: refused, nothing contacted
+ w=await world(bothScheduled());assert.equal((await w.scheduledCall('Bearer owner-token-0123456789')).status,401);assert.equal(w.calls.length,0);
+});
+test('fix 2 — time limits: work + reserved finish fit inside the wake-up HTTP timeout; finish is sent after a slow attempt',async()=>{
+ const {LIMITS}=await load();
+ const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_pipeline_v1.sql'),'utf8');
+ const ms=+/timeout_milliseconds:=(\d+)/.exec(sql)[1];
+ assert.equal(ms,LIMITS.wakeupTimeoutMs,'SQL and Edge agree on the HTTP timeout');
+ assert.ok(LIMITS.scheduledWorkMs+LIMITS.finishMs<=45000,'work + reserved finish: at most 45 s');
+ assert.ok(ms-(LIMITS.scheduledWorkMs+LIMITS.finishMs)>=15000,'at least 15 s of margin inside the 60 s HTTP timeout');
+ assert.ok(LIMITS.finishMs>=LIMITS.requestMs*0.5&&LIMITS.finishMs>=5000);
+ // a download that eats the whole work budget: no ingestion after the deadline, but finish is still sent
+ const w=await world({...bothScheduled(),slowStorage:40000});
+ const r=await w.scheduledCall();assert.equal(r.status,200);
+ const body=await r.json();
+ assert.equal(w.finish.length,1,'the finish RPC has its own reserved time');
+ assert.ok(['error','stored'].includes(body.data_health)&&['error','stored'].includes(body.app_inspection),JSON.stringify(body));
+ assert.ok(w.rpc.length<=1,'no ingestion after the work deadline');
+});
+test('fix 3 — "stored" only after L4 really holds THIS scheduled run attempt with the same digests; usable is separate',async()=>{
+ // duplicate / stored_not_applied answers are not enough by themselves
+ for(const dbState of ['duplicate','stored_not_applied']){
+  const w=await world({...bothScheduled(),dbState,storedRow:()=>({found:false})});
+  const b=await (await w.scheduledCall()).json();
+  assert.equal(b.data_health,'rejected',dbState);assert.equal(b.error,'stored_record_mismatch');
+  assert.deepEqual(w.finish[0].p_result.data_health,{state:'rejected',run_id:9201});
+ }
+ // stored under another event, another attempt, other bytes, another kind: rejected
+ for(const [why,patch] of [['manual event',{event:'workflow_dispatch'}],['other attempt',{run_attempt:2}],['other artifact bytes',{artifact_sha256:'0'.repeat(64)}],
+  ['other report bytes',{report_sha256:'0'.repeat(64)}],['digest flag differs',{artifact_digest_verified:false}],['other kind',{kind:'app_inspection'}],
+  ['malformed',{applied:'yes'}]]){
+  const w=await world({...bothScheduled(),storedRow:row=>row.workflow==='luna-data-health.yml'?{...row,...patch}:row});
+  const b=await (await w.scheduledCall()).json();
+  assert.equal(b.data_health,'rejected',why);assert.equal(b.app_inspection,'stored',why);
+ }
+ // really stored but NOT applied as current (an older report): stored, not usable
+ let w=await world({...bothScheduled(),dbState:'stored_not_applied'});
+ let b=await (await w.scheduledCall()).json();
+ assert.deepEqual([b.data_health,b.usable.data_health],['stored',false]);
+ assert.deepEqual(w.finish[0].p_result.data_health,{state:'stored',run_id:9201,usable:false});
+ // stored + applied but GitHub gave no digest: stored, not usable (the L6 freshness guard needs it)
+ w=await world({...bothScheduled(),artifacts:a=>[{...a,digest:null}]});
+ b=await (await w.scheduledCall()).json();assert.deepEqual([b.data_health,b.usable.data_health],['stored',false]);
+ // the database's own usable verdict (e.g. too old) is respected
+ w=await world({...bothScheduled(),storedRow:row=>({...row,usable:false})});
+ b=await (await w.scheduledCall()).json();assert.deepEqual(b.usable,{data_health:false,app_inspection:false});
+ // already stored before (known attempt): still re-read and checked, never assumed
+ w=await world({...bothScheduled(),known:[{workflow:DH,run_id:9201,run_attempt:1},{workflow:INSPECTOR,run_id:9202,run_attempt:1}],
+  storedRow:row=>row.workflow===INSPECTOR?{...row,event:'workflow_dispatch'}:row});
+ b=await (await w.scheduledCall()).json();
+ assert.deepEqual([b.data_health,b.app_inspection],['stored','rejected']);assert.equal(w.storedq.length,2);
+});
+test('fix 4 — kill / disable / re-activation during an attempt: nothing more is ingested and the finish carries the claimed revision',async()=>{
+ // killed after the GitHub reads, before the first ingestion: no ingestion at all
+ let w=await world({...bothScheduled(),active:false});
+ let b=await (await w.scheduledCall()).json();
+ assert.equal(w.rpc.length,0,'no ingestion once inactive');assert.equal(w.gate.length,0);assert.equal(b.error,'cancelled');
+ assert.equal(w.finish[0].p_revision,0);assert.equal(w.finish.length,1,'finish is still sent; the database refuses to record it');
+ // killed between the two kinds: the second kind is not ingested
+ w=await world({...bothScheduled(),active:n=>n<=3});// before the gate, before DH, after DH's proofs; then killed
+ b=await (await w.scheduledCall()).json();
+ assert.deepEqual(w.rpc.map(x=>x.p_meta.workflow),[DH]);assert.equal(b.error,'cancelled');
+ // the revision of the claim is what the finish carries
+ w=await world({...bothScheduled(),claim:{state:'claimed',day:'2026-12-02',attempt:1,revision:41,stored:{data_health:null,app_inspection:null}}});
+ await w.scheduledCall();assert.ok(w.active.every(a=>a.active.p_revision===41&&a.active.p_owner===OWNER));assert.equal(w.finish[0].p_revision,41);
+ // an active-check failure counts as inactive (fail closed)
+ w=await world({...bothScheduled(),active:'maybe'});await w.scheduledCall();assert.equal(w.rpc.length,0);
+});
+test('fix 5 — a "successful" scheduled run without artifact: the real job conclusions tell skipped from failed and rejected',async()=>{
+ const noArt={...bothScheduled(),artifacts:()=>[]};
+ let w=await world({...noArt,jobs:['skipped']});let b=await (await w.scheduledCall()).json();
+ assert.deepEqual([b.data_health,b.app_inspection],['skipped','skipped'],'job if: false -> skipped, not rejected');
+ assert.ok(w.calls.some(c=>c.url.endsWith('/actions/runs/9201/attempts/1/jobs?per_page=30')),'the exact attempt\'s jobs are read');
+ w=await world({...noArt,jobs:['skipped','failure']});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'failed');
+ w=await world({...noArt,jobs:['success']});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'rejected');assert.equal(b.error,'artifact_missing_or_ambiguous');
+ w=await world({...noArt,jobs:[]});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'rejected');
+ // jobs of another attempt / run are not trusted
+ w=await world({...noArt,jobs:[{conclusion:'skipped',run_attempt:2}]});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'rejected');
+ w=await world({...noArt,jobs:[{conclusion:'skipped',run_id:1}]});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'rejected');
+ w=await world({...noArt,jobs:[{conclusion:'skipped',status:'in_progress'}]});b=await (await w.scheduledCall()).json();assert.equal(b.data_health,'rejected');
+ // with an artifact present the jobs are not consulted
+ w=await world({...bothScheduled(),jobs:['skipped']});b=await (await w.scheduledCall()).json();
+ assert.equal(b.data_health,'stored');assert.ok(!w.calls.some(c=>c.url.includes('/jobs?')));
 });

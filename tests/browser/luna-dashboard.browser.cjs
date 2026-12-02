@@ -240,8 +240,9 @@ async function finish(page,errors,outside,label){
    await finish(page,errors,outside,label+' pipeline off');
    const now=Date.now(),today=new Date(now).toISOString().slice(0,10);
    const on={settings:{mode:'on',killed:false,enabled_at:new Date(now-10*864e5).toISOString()},
-    days:[{day:today,state:'failed',attempts:2,data_health:'stored',app_inspection:'failed',last_error:null}],
-    scheduled:[{kind:'data_health',run_id:321,generated_at:new Date(now-3*36e5).toISOString()},{kind:'app_inspection',run_id:300,generated_at:new Date(now-3*864e5).toISOString()}]};
+    days:[{day:today,state:'failed',attempts:2,data_health:'stored',app_inspection:'failed',data_health_usable:false,last_error:null}],
+    scheduled:[{kind:'data_health',run_id:321,generated_at:new Date(now-3*36e5).toISOString(),applied:true,artifact_digest_verified:true},
+     {kind:'app_inspection',run_id:300,generated_at:new Date(now-3*864e5).toISOString(),applied:true,artifact_digest_verified:true}]};
    ({page,center,errors,outside}=await open(browser,context,populated(),{pipeline:on}));
    card=center.locator('.pw-luna-pipeline');await card.waitFor();
    assert.equal(await card.getAttribute('data-mode'),'on');
@@ -250,6 +251,7 @@ async function finish(page,errors,outside,label){
    await card.locator('[data-delay="app_inspection_failed"]').waitFor();
    await card.locator('[data-delay="app_inspection_stale"]').waitFor();
    assert.equal(await card.locator('[data-delay="data_health_stale"]').count(),0);
+   await card.locator('[data-delay="data_health_not_usable"]').waitFor();
    const kill=card.locator('[data-luna-pipeline="kill"]');
    await kill.click();
    assert.equal(await page.evaluate(()=>window.__calls.pipeline.length),0,label+': kill needs a second press');

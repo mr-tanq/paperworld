@@ -316,8 +316,8 @@
    const owner=ownerId();if(!owner)throw Error('Sign in first');
    const [settings,days,scheduled]=await Promise.all([
     daveOwnerRows('paperworld_luna_pipeline_settings_v1','mode,killed,enabled_at','&limit=1'),
-    daveOwnerRows('paperworld_luna_pipeline_days_v1','day,state,attempts,last_attempt_at,data_health,app_inspection,last_error,finished_at','&order=day.desc&limit=7'),
-    daveOwnerRows('paperworld_luna_inspections_v1','kind,run_id,generated_at,ingested_at','&event=eq.schedule&order=generated_at.desc,id.asc&limit=10')]);
+    daveOwnerRows('paperworld_luna_pipeline_days_v1','day,state,attempts,last_attempt_at,data_health,app_inspection,data_health_usable,app_inspection_usable,last_error,finished_at','&order=day.desc&limit=7'),
+    daveOwnerRows('paperworld_luna_inspections_v1','kind,run_id,run_attempt,generated_at,ingested_at,applied,artifact_digest_verified','&event=eq.schedule&order=generated_at.desc,id.asc&limit=10')]);
    if(ownerId()!==owner)throw Error('Owner changed');
    return {settings:settings[0]||null,days,scheduled};
   }
