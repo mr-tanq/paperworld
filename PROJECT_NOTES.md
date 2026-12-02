@@ -1651,3 +1651,35 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   2. **Inspected version.** `inspectedSha` is set only when the deployment was proven before and after, did not change, had no newer deployment in progress (`deploymentPending: false`), and the live content did not contradict it (`contentMatchesMain` not `false`). The contract enforces the same rule; `sources` now carries `deploymentPending` and `contentMatchesMain`, cross-checked with the `deployment.*` check.
   3. **Reason codes are fixed lists per kind** (`REASONS` in `listening-health.cjs` and `inspector-checks.cjs`). The producers refuse any other code, and so does the contract. An L2 reason in an L3 report, or the reverse, is rejected. `firstReason` / `recheckReason` evidence must come from the L3 list too.
   - Tests: 14 unit tests, browser test (+ a failed load still reports network). `npm test` 1283/1283.
+
+## 2026-12-02 — Luna 2.0, L4: Storage & History (additive SQL + Edge Function; nothing activated)
+- **Scope:** history of the L2/L3 reports in Supabase, with findings and their transitions. No cron, no notification, no Developer assignment, no AI call, no new secret, no cost. Ingestion runs only when the owner calls the function.
+- **First real runs on main (`fa24dad`, before L4):** both workflows succeeded. Inspector: no app `fail`, no `inspector_error`, deployments proven; 12 `not_tested` are Friends behind its onboarding (expected); 2 `blocked` come from the Inspector's own policy, not from the app. Health: 2 `warning` (likely the known ones: enrich schedule less often than declared, `artistCountsComplete=false`) and 2 `stale`; their check ids are in the artifact (not downloadable from the sandbox).
+- **`sql/paperworld_luna_health_v1.sql`** (additive; `create … if not exists`, no drop/alter of other tables):
+  - Tables: `paperworld_luna_inspections_v1` (one row per verified report, with its run provenance), `paperworld_luna_checks_v1`, `paperworld_luna_findings_v1` (fingerprint = sha256(kind|check id), one per owner), `paperworld_luna_finding_transitions_v1`, `paperworld_luna_snapshots_v1` (Friends Edition coverage).
+  - **RLS owner only:** `authenticated` may SELECT only its own rows; no insert/update/delete. `anon` and `public` have nothing.
+  - **`paperworld_luna_ingest_v1(owner, meta, report)`**, `service_role` only. It validates the exact meta keys, repository `mr-tanq/paperworld`, branch `main`, event `workflow_dispatch`, the workflow ↔ kind ↔ schema pairing, run id/attempt, commit SHA, run times, `generatedAt` inside the run (±2 min), not in the future, not older than 8 days, ≤400 checks, sizes (artifact ≤1 MiB, report ≤512 KiB) and the status → state table.
+  - **Idempotent:** same run (workflow, id, attempt) and same digest → `duplicate`. Same run with another digest → `luna_run_conflict`. Same digest under another run → `duplicate`.
+  - **Order:** a report older than the newest applied one of its kind is stored (`stored_not_applied`) and changes nothing. Per finding, an older observation never overrides a newer one.
+  - **Findings:** `fail`/`warning`/`stale` opens a finding (or turns `resolved` into `regressed`). Only a verified `ok` resolves. `unknown` (L2 unknown, L3 `not_tested`/`blocked`/`inspector_error`) never opens or closes anything. `acknowledged`/`in_progress` are kept while the problem persists.
+  - **Owner triage:** `paperworld_luna_set_finding_status_v1(finding, status)`, only `acknowledged`/`in_progress`, only own rows, never on a resolved finding. Every change is logged as a transition.
+  - **Friends coverage:** each trusted Friends snapshot is linked to the previous trusted one (≤14 days). A derived check `friends.coverage_history` is stored with the report: `warning: coverage_dropped` when events fall below 80% of the previous snapshot, otherwise `ok: coverage_stable`.
+  - **Retention (free plan, 500 MB), at every ingestion:** reports and checks 120 days, at most 1000 reports and at most 48 MiB of report bytes per owner (newest kept); resolved findings 365 days; transitions and snapshots 400 days. Worst case ≈ 48 MiB of reports (+ JSONB/index overhead); a real report is a few KB.
+- **Edge Function `supabase/functions/paperworld-luna-health/`** (`index.mjs`, `zip.mjs`, `contract.mjs`):
+  - POST `{action:'ingest'}` only, by the owner (`/auth/v1/user` must equal `PAPERWORLD_OWNER_ID`).
+  - For each approved workflow (`luna-data-health.yml`, `luna-app-inspector.yml`) it reads the last 5 successful `workflow_dispatch` runs on main. Each run must match the workflow id and path, this repository (no fork), completed/success. Its commit must be on main (compare: `behind_by 0`).
+  - Exactly one unexpired artifact with the approved name, of that run and commit, ≤1 MiB. The download redirect must go to GitHub's storage host; no credentials are sent there.
+  - The ZIP must contain exactly one file with the approved name, unencrypted, ≤512 KiB after inflating. Then the SAME shared contract as the producers (`validateReport`), the workflow's own kind, and `generatedAt` inside the run.
+  - The sha256 is taken over the exact artifact bytes.
+  - GitHub: GET only. The only POST is the ingest RPC. Results carry codes only (no raw database or GitHub text).
+  - `contract.mjs` is GENERATED from `server/project-knowledge/` by `scripts/build-luna-contract-bundle.cjs` (byte-for-byte copies in a module registry). The test fails if it is out of date.
+- **Deploy prerequisites (for ChatGPT, after approval and merge):**
+  1. Apply `sql/paperworld_luna_health_v1.sql`.
+  2. Set the function secret `PAPERWORLD_OWNER_ID` (the owner's auth user id).
+  3. The function reuses the existing `GITHUB_COPILOT_USER_TOKEN` for GitHub reads only; it must be able to read Actions runs, artifacts and contents of `mr-tanq/paperworld`. No new secret.
+  4. Deploy the 3 files `index.mjs`, `zip.mjs`, `contract.mjs` as `paperworld-luna-health`.
+  - Nothing calls it automatically.
+- **Tests:**
+  - `tests/sql/paperworld-luna-health.sql` (new CI step, PostgreSQL 17, 11 sections): rejections, findings, idempotency, unknown never closes, stale report, regression history, Friends snapshots, owner RLS and triage, privileges, retention and the byte budget. A mutation check confirmed the asserts fire.
+  - `tests/luna-health-ingest.test.cjs` (8, synthetic GitHub/storage/database with real ZIP bytes): bundle current, happy path with exact provenance, owner-only, run identity, artifact, ZIP, contract, kind, time window, ordering, database codes, no AI/notification/write.
+  - `npm test` 1291/1291.
