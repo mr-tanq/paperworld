@@ -492,6 +492,7 @@ window.PaperworldCloudUI={
  listMikeHoldings:()=>client.listMikeHoldings(),
  listMikeDays:()=>client.listMikeDays(),
  mikeLive:()=>client.mikeLive(),
+ lunaHealth:()=>client.lunaHealth(),lunaSync:owner=>client.lunaSync(owner),lunaSetFindingStatus:(owner,id,status)=>client.lunaSetFindingStatus(owner,id,status),
  savePushSubscription:sub=>client.savePushSubscription(sub),
  deletePushSubscription:endpoint=>client.deletePushSubscription(endpoint),
  preparePokemonSolution,discardPokemonSolution,

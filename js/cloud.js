@@ -225,6 +225,78 @@
      price:Number(l?.price)||0,currency:['EUR','USD','GBP'].includes(l?.currency)?l.currency:'EUR',pct:Number(l?.pct)||0,value:Number(l?.value)||0,
      sinceBuy:l?.sinceBuy==null?null:Number(l.sinceBuy)}))};
   }
+  // Luna (L5): the owner's own verified health records (RLS: owner read only).
+  const LUNA_UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const LUNA_PAGE=500,LUNA_MAX_PAGES=30;
+  // Bounded pagination over a TOTAL order. The server may cap a page below what was asked
+  // (max rows), so the end is only proven by an empty page; hitting the bound is "incomplete".
+  async function lunaPaged(owner,table,fields,filter,order,max){
+   const rows=[];let offset=0;
+   for(let page=0;page<LUNA_MAX_PAGES;page++){
+    const want=Math.max(1,Math.min(LUNA_PAGE,max-rows.length));
+    const got=await daveOwnerRows(table,fields,filter+'&order='+order+'&limit='+want+'&offset='+offset);
+    if(ownerId()!==owner)throw Error('Owner changed');
+    if(!got.length)return {rows,complete:true};
+    if(rows.length>=max)return {rows,complete:false};   // the probe found more rows than the bound
+    rows.push(...got.slice(0,max-rows.length));offset+=got.length;
+   }
+   return {rows,complete:false};
+  }
+  async function lunaHealth(){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const failed=[],complete={};
+   // Each section fails on its own and is reported; an owner change aborts everything.
+   const part=async(name,table,fields,filter,order,max)=>{
+    try{const r=await lunaPaged(owner,table,fields,filter,order,max);complete[name]=r.complete;return r.rows}
+    catch(e){if(ownerId()!==owner)throw Error('Owner changed');failed.push(name);complete[name]=false;return null}};
+   const INS='id,kind,workflow,run_id,run_attempt,head_sha,generated_at,sources,summary,derived_summary,checks_count,applied,skip_reason,artifact_digest_verified,ingested_at';
+   const [inspections,watermarks,findings,transitions,causes,snapshots]=await Promise.all([
+    part('inspections','paperworld_luna_inspections_v1',INS,'','generated_at.desc,id.asc',60),
+    part('watermarks','paperworld_luna_watermarks_v1','kind,generated_at,run_id,run_attempt,inspection_id','','kind.asc',4),
+    part('findings','paperworld_luna_findings_v1','id,kind,check_id,area,repo,status,state,reason,is_current_cause,coverage,occurrences,first_seen_at,last_seen_at,last_evaluated_at,resolved_at,last_inspection_id','','last_seen_at.desc,id.asc',2000),
+    part('transitions','paperworld_luna_finding_transitions_v1','id,finding_id,from_status,to_status,cause,reason,inspection_id,observed_at','','observed_at.desc,id.desc',120),
+    part('causes','paperworld_luna_cause_changes_v1','id,kind,check_id,from_reason,to_reason,observed_at','','observed_at.desc,id.desc',40),
+    part('snapshots','paperworld_luna_snapshots_v1','id,generated_at,events,countries,countries_without_events,audit_published,baseline_events,history','','generated_at.desc,id.asc',60)]);
+   const uuid=x=>typeof x==='string'&&LUNA_UUID.test(x);
+   // The CURRENT reports are fetched by their exact watermark ids, never guessed from history.
+   const currentIds=[...new Set((watermarks||[]).map(w=>w.inspection_id).filter(uuid))];
+   const current=currentIds.length?await part('current','paperworld_luna_inspections_v1',INS,'&id=in.('+currentIds.join(',')+')','id.asc',4):[];
+   const ids=[...new Set([...currentIds,...(findings||[]).filter(f=>f.status!=='resolved').map(f=>f.last_inspection_id).filter(uuid)])].slice(0,12);
+   const in_='&inspection_id=in.('+ids.join(',')+')';
+   const [checks,derived]=ids.length?await Promise.all([
+    part('checks','paperworld_luna_checks_v1','inspection_id,check_id,area,repo,status,state,reason,evidence,finding_use,finding_use_reason',in_,'inspection_id.asc,check_id.asc',ids.length*400),
+    part('derived','paperworld_luna_derived_checks_v1','inspection_id,check_id,state,reason,evidence',in_,'inspection_id.asc,check_id.asc',ids.length*4)]):[[],[]];
+   if(!ids.length){complete.checks=true;complete.derived=true}
+   if(ownerId()!==owner)throw Error('Owner changed');
+   return {inspections,watermarks,current,findings,transitions,causes,snapshots,checks,derived,complete,failed};
+  }
+  // Manual sync only: the server verifies the owner, the artifacts and its own rate limit.
+  // Bound to the owner who pressed the button; never retried with another session.
+  const LUNA_SYNC_STATES=new Set(['applied','duplicate','stored_not_applied','already_stored','deferred','rejected']);
+  const lunaCode=v=>typeof v==='string'&&/^[a-z0-9_.:-]{1,60}$/i.test(v)?v:null;
+  async function lunaSync(owner){
+   try{await ensureAuth()}catch(_){return {state:'session'}}
+   if(!owner||ownerId()!==owner)return {state:'owner_changed'};
+   const token=session.access_token;
+   let r;
+   try{r=await fetcher(BASE+'/functions/v1/paperworld-luna-health',{method:'POST',redirect:'error',
+    headers:{apikey:KEY,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:'{"action":"ingest"}'})}
+   catch(_){return {state:'network'}}
+   const d=await r.json().catch(()=>null);
+   if(r.status===429)return {state:'rate_limited'};
+   if(r.status===401)return {state:'session'};
+   if(r.status===403)return {state:'forbidden'};
+   if(r.status===503)return {state:'unavailable',error:lunaCode(d?.error)};
+   if(!r.ok||!d||d.state!=='done'||!Array.isArray(d.results))return {state:'failed'};
+   return {state:'done',results:d.results.slice(0,40).map(x=>({workflow:lunaCode(x?.workflow)||'unknown',
+    runId:Number.isSafeInteger(x?.runId)?x.runId:null,state:LUNA_SYNC_STATES.has(x?.state)?x.state:'rejected',
+    error:lunaCode(x?.error)||(LUNA_SYNC_STATES.has(x?.state)?null:'unknown_state')}))};
+  }
+  // Owner triage only: acknowledged / in_progress, through the owner-bound write helper (no retry).
+  async function lunaSetFindingStatus(owner,id,status){
+   if(!owner||!LUNA_UUID.test(id||'')||!['acknowledged','in_progress'].includes(status))throw Error('Invalid request');
+   return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_set_finding_status_v1',{method:'POST',data:{p_finding:id,p_status:status}});
+  }
   // James's shop: turn an approved idea into a product (server checks it all).
   async function shopBuild(proposalId){
    if(!/^[0-9a-f-]{36}$/i.test(proposalId||''))throw Error('Invalid proposal');
@@ -1275,7 +1347,7 @@
    }
   }
   return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
-   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
+   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
    previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,

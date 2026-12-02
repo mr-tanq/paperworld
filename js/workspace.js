@@ -210,7 +210,7 @@ function open(id='work',opts={}){
 }
 function close({restoreFocus=true}={}){
  if(shell.hidden)return;
- clearDavePanel();
+ clearDavePanel();clearLunaPanel();
  shell.hidden=true;document.documentElement.classList.remove('pw-workspace-open');
  window.PaperworldWorld?.frameForWorkspace?.({open:false});
  if(restoreFocus&&opener?.isConnected&&opener!==document.body)opener.focus?.();
@@ -508,6 +508,18 @@ function renderDaveCenter(){
  if(window.PaperworldDaveLog?.mount)window.PaperworldDaveLog.mount(log,ui,{onRows:rows=>dash?.updateLogs(rows)});
  else log.append(empty('Το ημερολόγιο δεν φορτώθηκε. Ανανέωσε την εφαρμογή.'));
 }
+// Luna's owner-only health dashboard (L5): verified Supabase rows only, mounted in her project room.
+let lunaPanel=null,lunaPanelOwner=null;
+function clearLunaPanel(){lunaPanel?.remove();lunaPanel=null;lunaPanelOwner=null}
+function renderLunaCenter(){
+ const ui=cloud(),owner=ui?.ownerId?.();
+ if(!owner){clearLunaPanel();return}
+ if(lunaPanel&&lunaPanelOwner===owner){body.append(lunaPanel);return}
+ clearLunaPanel();lunaPanelOwner=owner;
+ const panel=el('div','pw-luna-center');lunaPanel=panel;body.append(panel);
+ const host=el('div','pw-luna-dashboard');panel.append(host);
+ if(!window.PaperworldLunaDashboard?.mount?.(host,ui)&&!host.childElementCount)host.append(empty('Ο πίνακας της Luna δεν φορτώθηκε. Ανανέωσε την εφαρμογή.'));
+}
 function renderProject(p){
  if(!p){state.project=null;renderWork();return}
  const list=items().filter(i=>i.project===p.id);
@@ -523,6 +535,7 @@ function renderProject(p){
   button('⌖','pw-icon-btn',()=>locate(p.owner),'Δες στο χωριό'));
  meta.append(actions);hero.append(meta);body.append(hero);
  if(p.id==='wellbeing')renderDaveCenter();
+ if(p.id==='workshop')renderLunaCenter();
  const decisions=decisionsFor(p.id);
  const attention=list.filter(i=>i.bucket==='attention');
  if(decisions||attention.length)body.append(section('Χρειάζονται εσένα',null,
@@ -985,6 +998,7 @@ function paintChrome(){
 function render(){
  if(shell.hidden)return;
  if(state.view!=='work'||state.project!=='wellbeing'||!signedIn()||davePanelOwner!==cloud()?.ownerId?.())clearDavePanel();
+ if(state.view!=='work'||state.project!=='workshop'||!signedIn()||lunaPanelOwner!==cloud()?.ownerId?.())clearLunaPanel();
  paintChrome();
  const keep=body.scrollTop;body.replaceChildren();
  if(state.view==='team'){

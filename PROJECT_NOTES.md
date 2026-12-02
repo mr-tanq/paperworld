@@ -1704,3 +1704,20 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   - `tests/sql/paperworld-luna-health.sql` (CI step, PostgreSQL 17, 14 sections): validation (nulls, types, attempt/artifact times, summary, duplicates), unknown never closes, untrusted viewports, coverage by check identity, deployment required for resolution, cause changes, held baseline and recovery, owner RLS and triage, watermark after retention, byte budget, rate limit and the list of stored runs, empty `search_path`.
   - `tests/luna-health-ingest.test.cjs` (14, synthetic GitHub/storage/database with real ZIP bytes): bundle current, exact provenance, required owner, the rate limit before GitHub, skipped stored runs (no starvation), one deadline with fair shares and RPCs inside it, run and attempt identity, artifact provenance (attempt window, digest, expiry, fork, streamed cap), report, ordering, no AI/notification/write.
   - Mutation checks: each fix was disabled in turn (12 in SQL, 12 in the function), and the tests failed every time.
+
+## 2026-12-02 — Luna 2.0, L5: Luna Dashboard (frontend only; nothing activated)
+- Where: the Listening Mirror project room (`workshop`), owner only — `js/luna-dashboard.js`, mounted by `renderLunaCenter()` in `js/workspace.js`, removed on close / owner change.
+- Data: only the L4 Supabase tables via owner RLS (`lunaHealth()` in `js/cloud.js`, every query `owner_id=eq.<owner>` with a limit). No mock data in the app; the synthetic fixture lives in `tests/fixtures/luna-dashboard/` only.
+- Shows: overall status per app (Listening Mirror / Friends Edition), every tab on mobile and desktop, Data Health per area, open findings by severity with reason, evidence and dates, each finding status separately (regressed, open, in_progress, acknowledged, resolved), inspection + transition + cause history, Friends coverage history, last verified version (inspected = latest main = inventory).
+- Rule: only a check that may open/resolve a finding can be success or failure. not_tested, blocked, unknown, Inspector errors and unconfirmed results are a separate "Inspector limits" section, drawn dashed; partial coverage is never "ok".
+- Empty state before the first real report: no status chips at all.
+- Manual sync button → `paperworld-luna-health` (`{action:'ingest'}`); the server's limit (1/min, 12/h) is authoritative, the button also cools down 60 s. 429/503/403 shown plainly.
+- Triage: acknowledged / in_progress through the existing owner RPC only.
+- Tests: `tests/luna-dashboard.test.cjs` (model + cloud client, fake fetch), `tests/browser/luna-dashboard.browser.cjs` (Pixel 7 + 1366×900; empty, populated, rate-limited sync, reload, failed load, signed out; no overflow; no cloud request).
+- Not done (by design): no cron, AI, notifications or automatic Developer tasks.
+- Review fixes (same PR #371):
+  1. Pagination: every read uses a total order + `limit/offset` pages until an EMPTY page (robust to the server's max-rows cap), bounded per table; hitting the bound = incomplete. Loaded checks must equal `checks_count` (and derived checks `derived_summary`), otherwise partial.
+  2. Current report = exactly the watermark's inspection, fetched by id. Watermark present but report missing/unreadable → "unavailable"; never an older report in its place.
+  3. A green verdict needs: both current reports, complete checks/findings, every tab passed, no Inspector limits, Friends coverage compared (derived check). A current confirmed failure or a coverage drop counts even without its finding loaded. Each gap is listed on the app card.
+  4. Triage uses `daveOwnerWrite` (owner-bound, no retry after 401); sync is bound to the pressing owner, no retry; a load-generation guard drops older loads.
+  5. Sync shows owner_not_configured / credentials_unavailable / ingest_unavailable separately, and one line per run (rejected and deferred first) with run id and reason code.
