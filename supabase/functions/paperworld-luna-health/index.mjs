@@ -1,5 +1,20 @@
-/* Luna 2.0, L4 — paperworld-luna-health: store Luna's VERIFIED reports (no AI, no cron).
- * The owner asks for an ingestion:  POST {"action":"ingest"}  with their own Supabase access token.
+/* Luna 2.0, L4 + L6.1 — paperworld-luna-health: store Luna's VERIFIED reports (no AI).
+ * Two entries, each with its own credential (neither works on the other):
+ *  1. The owner asks for an ingestion:  POST {"action":"ingest"}  with their own Supabase access token.
+ *  2. L6.1 scheduled entry:  POST {"action":"ingest","source":"schedule"}  with the existing trigger
+ *     secret (PAPERWORLD_DISPATCH_TRIGGER_SECRET), called only by paperworld_luna_pipeline_wakeup().
+ *     It acts only for the configured PAPERWORLD_OWNER_ID, is refused first when env
+ *     PAPERWORLD_LUNA_INGEST_CRON_OFF is set, and works only for an attempt the database claims
+ *     (paperworld_luna_pipeline_begin_v1: owner enabled it, not killed, time window, <=6 attempts a day,
+ *     >=25 min apart, one at a time). It asks GitHub whether TODAY's scheduled L2/L3 runs have really
+ *     completed; only successful ones go through the unchanged verified ingestion below, and the
+ *     outcome per kind is recorded with paperworld_luna_pipeline_finish_v1.
+ * DEPLOYMENT (L6.1): deploy with verify_jwt=false. The Supabase gateway cannot check the custom
+ * trigger secret, so authentication is done HERE for every request, fail closed:
+ *  - manual entry: the full owner check below (Bearer token verified online with /auth/v1/user AND
+ *    equal to PAPERWORLD_OWNER_ID); the trigger secret is refused on this entry without being sent on;
+ *  - scheduled entry: only the trigger secret (constant-time compare), no browser origin.
+ * No request reaches GitHub, storage or an ingestion RPC before one of these checks has passed.
  * Owner authorization (server side, fail closed): the existing PAPERWORLD_OWNER_ID MUST be
  * configured for this function, and the verified Supabase session (/auth/v1/user) must be that
  * user. A signed-in session alone never authorizes use of the shared GitHub token.
@@ -12,7 +27,7 @@
  * run's report only when ALL of this is proven:
  *  - the workflow is the approved file of mr-tanq/paperworld and is active;
  *  - the run AND its exact attempt: that workflow id and path, branch main, event
- *    workflow_dispatch, completed with success, repository AND head repository mr-tanq/paperworld
+ *    workflow_dispatch or schedule (the same on both), completed with success, repository AND head repository mr-tanq/paperworld
  *    (no fork), and its commit is on main (GitHub compare: main is identical to or ahead of it);
  *  - exactly one unexpired artifact with the approved name, of that run, commit, branch and
  *    repository, CREATED DURING THAT ATTEMPT, within the size limit, downloaded from a GitHub
@@ -33,8 +48,15 @@ const WORKFLOWS=Object.freeze({
  'luna-data-health.yml':Object.freeze({kind:'data_health',artifact:'luna-data-health',member:'luna-data-health.json'}),
  'luna-app-inspector.yml':Object.freeze({kind:'app_inspection',artifact:'luna-app-inspection',member:'luna-app-inspection.json'})
 });
+// Scheduled entry: 38 s of work + 7 s kept for the final finish RPC = 45 s, inside the 60 s HTTP
+// timeout of paperworld_luna_pipeline_wakeup() (pg_net), so the caller never cuts an attempt short.
 const LIMITS=Object.freeze({runs:5,artifactBytes:1048576,reportBytes:524288,clockSkewMs:120000,
- budgetMs:45000,runReserveMs:10000,githubRequests:50,requestMs:12000});
+ budgetMs:45000,runReserveMs:10000,githubRequests:50,requestMs:12000,
+ scheduledWorkMs:38000,finishMs:7000,wakeupTimeoutMs:60000});
+// Run events that may carry a report: manual dispatch, and (L6.1) the workflows' own daily schedule.
+const EVENTS=Object.freeze(['workflow_dispatch','schedule']);
+const KINDS=Object.freeze(['data_health','app_inspection']);
+const PIPELINE_RUNS=3;
 const ORIGINS=new Set(['https://mr-tanq.github.io']);
 const STORAGE_HOSTS=['.blob.core.windows.net','.actions.githubusercontent.com','.githubusercontent.com'];
 const SHA=/^[0-9a-f]{40}$/,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,DIGEST=/^sha256:[0-9a-f]{64}$/;
@@ -68,8 +90,8 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const l=env('SUPABASE_SERVICE_ROLE_KEY');return typeof l==='string'&&l.length>20?l:null;
  }
  // One ingestion = one budget: total time and number of GitHub requests.
- function budget(){
-  const until=clock()+LIMITS.budgetMs;let requests=0;
+ function budget(ms=LIMITS.budgetMs){
+  const until=clock()+ms;let requests=0;
   return {
    left:()=>until-clock(),
    timeout(ms){const left=until-clock();if(left<=0)throw Error('time_budget_exhausted');return AbortSignal.timeout(Math.min(ms,left))},
@@ -116,7 +138,7 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(!out||!['applied','duplicate','stored_not_applied'].includes(out.state))throw Error('database_response_invalid');
   return out.state;
  }
- const sameRun=(file,wf,x)=>x&&x.workflow_id===wf.id&&x.path==='.github/workflows/'+file&&x.head_branch==='main'&&x.event==='workflow_dispatch'&&
+ const sameRun=(file,wf,x)=>x&&x.workflow_id===wf.id&&x.path==='.github/workflows/'+file&&x.head_branch==='main'&&EVENTS.includes(x.event)&&
   x.status==='completed'&&x.conclusion==='success'&&x.repository?.full_name===REPO&&x.head_repository?.full_name===REPO&&
   ID(x.repository?.id)&&x.head_repository?.id===x.repository.id&&ID(x.id)&&ID(x.run_attempt)&&x.run_attempt<=100&&SHA.test(x.head_sha||'')&&
   ISO(x.run_started_at)&&ISO(x.updated_at)&&Date.parse(x.updated_at)>=Date.parse(x.run_started_at);
@@ -125,7 +147,7 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(!sameRun(file,wf,run))throw Error('run_identity_not_verified');
   // The exact attempt: GitHub's own record of it must agree, and its times bound everything below.
   const att=await github(b,'/actions/runs/'+run.id+'/attempts/'+run.run_attempt);
-  if(!sameRun(file,wf,att)||att.id!==run.id||att.run_attempt!==run.run_attempt||att.head_sha!==run.head_sha||att.repository.id!==run.repository.id)
+  if(!sameRun(file,wf,att)||att.id!==run.id||att.run_attempt!==run.run_attempt||att.head_sha!==run.head_sha||att.event!==run.event||att.repository.id!==run.repository.id)
    throw Error('run_attempt_not_verified');
   const from=Date.parse(att.run_started_at)-LIMITS.clockSkewMs,to=Date.parse(att.updated_at)+LIMITS.clockSkewMs;
   const cmp=await github(b,'/compare/'+run.head_sha+'...main');
@@ -152,7 +174,7 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(!(gen>=from&&gen<=to))throw Error('report_outside_run');
   if(gen>Date.parse(a.created_at)+LIMITS.clockSkewMs)throw Error('report_after_artifact');
   if(gen>clock()+LIMITS.clockSkewMs)throw Error('report_in_future');
-  const meta={workflow:file,repository:REPO,run_id:run.id,run_attempt:run.run_attempt,head_sha:run.head_sha,head_branch:'main',event:'workflow_dispatch',
+  const meta={workflow:file,repository:REPO,run_id:run.id,run_attempt:run.run_attempt,head_sha:run.head_sha,head_branch:'main',event:run.event,
    run_started_at:att.run_started_at,run_updated_at:att.updated_at,artifact_id:a.id,artifact_created_at:a.created_at,artifact_bytes:zip.byteLength,
    artifact_sha256:artifactSha,artifact_digest_verified:a.digest!=null,report_bytes:bytes.byteLength,report_sha256:await sha256Hex(bytes)};
   return {meta,report};
@@ -167,7 +189,7 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    try{
     wf=await github(b,'/actions/workflows/'+file);
     if(!ID(wf?.id)||wf.path!=='.github/workflows/'+file||wf.state!=='active')throw Error('workflow_not_approved');
-    const list=await github(b,'/actions/workflows/'+file+'/runs?branch=main&event=workflow_dispatch&status=success&per_page='+LIMITS.runs);
+    const list=await github(b,'/actions/workflows/'+file+'/runs?branch=main&status=success&per_page='+LIMITS.runs);
     runs=(Array.isArray(list?.workflow_runs)?list.workflow_runs:[]).slice(0,LIMITS.runs);
    }catch(e){results.push({workflow:file,state:'rejected',error:code(e)});continue}
    // Oldest first, so the history keeps its order; the database still refuses older-over-newer.
@@ -184,6 +206,128 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   }
   return {state:'done',results};
  }
+ // The existing gate (1 per 60 s, 12 per hour); returns the run attempts already stored.
+ async function gate(b,owner){
+  const g=await rpc(b,'paperworld_luna_begin_ingest_v1',{p_owner:owner});
+  if(g?.state!=='allowed'||!Array.isArray(g.known)||g.known.length>200||!g.known.every(k=>Object.hasOwn(WORKFLOWS,k?.workflow)&&ID(k.run_id)&&ID(k.run_attempt)))
+   throw Error('database_response_invalid');
+  return new Set(g.known.map(k=>k.workflow+'#'+k.run_id+'#'+k.run_attempt));
+ }
+ // L6.1: where is TODAY's scheduled run of one approved workflow? GET only; no download.
+ // not_started | running | succeeded (with the run) | skipped | failed
+ async function scheduledRun(b,file,day){
+  const wf=await github(b,'/actions/workflows/'+file);
+  if(!ID(wf?.id)||wf.path!=='.github/workflows/'+file||wf.state!=='active')throw Error('workflow_not_approved');
+  const list=await github(b,'/actions/workflows/'+file+'/runs?branch=main&event=schedule&per_page='+PIPELINE_RUNS);
+  const today=(Array.isArray(list?.workflow_runs)?list.workflow_runs:[]).slice(0,PIPELINE_RUNS).filter(x=>x&&x.event==='schedule'&&
+   x.workflow_id===wf.id&&x.path==='.github/workflows/'+file&&x.head_branch==='main'&&x.repository?.full_name===REPO&&
+   x.head_repository?.full_name===REPO&&ID(x.id)&&ISO(x.created_at)&&x.created_at.slice(0,10)===day)
+   .sort((x,y)=>Date.parse(y.created_at)-Date.parse(x.created_at));
+  const run=today[0];
+  if(!run)return {state:'not_started'};
+  if(run.status!=='completed')return {state:'running',runId:run.id};
+  if(run.conclusion==='success')return {state:'succeeded',runId:run.id,wf,run};
+  if(run.conclusion==='skipped')return {state:'skipped',runId:run.id};// LUNA_SCHEDULED_REPORTS is not 'on'
+  return {state:'failed',runId:run.id};
+ }
+ // L6.1: a successful scheduled run without its artifact — was the job really skipped?
+ // GitHub reports a run whose only job was skipped (job `if:` false) with conclusion 'success',
+ // so the real job conclusions of THAT attempt decide: skipped | failed | null (stays rejected).
+ async function jobsOutcome(b,run){
+  const list=await github(b,'/actions/runs/'+run.id+'/attempts/'+run.run_attempt+'/jobs?per_page=30');
+  const jobs=Array.isArray(list?.jobs)?list.jobs:[];
+  if(!jobs.length||!jobs.every(j=>j&&j.run_id===run.id&&j.run_attempt===run.run_attempt&&j.head_sha===run.head_sha&&j.status==='completed'))return null;
+  if(jobs.every(j=>j.conclusion==='skipped'))return 'skipped';
+  if(jobs.some(j=>['failure','cancelled','timed_out','action_required','startup_failure'].includes(j.conclusion)))return 'failed';
+  return null;
+ }
+ // L6.1: what did L4 REALLY store for this run attempt? An ingest answer alone is never enough.
+ // With `meta` (just verified here) the stored digests must be the same bytes; without it (stored
+ // earlier) the stored record must still be exactly this scheduled run attempt.
+ async function confirmStored(b,owner,file,run,meta){
+  const r=await rpc(b,'paperworld_luna_pipeline_stored_v1',{p_owner:owner,p_workflow:file,p_run_id:run.id,p_run_attempt:run.run_attempt});
+  if(r?.found!==true||r.workflow!==file||r.kind!==WORKFLOWS[file].kind||r.run_id!==run.id||r.run_attempt!==run.run_attempt||r.event!=='schedule'||
+   typeof r.applied!=='boolean'||typeof r.artifact_digest_verified!=='boolean'||typeof r.usable!=='boolean')throw Error('stored_record_mismatch');
+  if(meta&&(r.artifact_sha256!==meta.artifact_sha256||r.report_sha256!==meta.report_sha256||r.artifact_digest_verified!==meta.artifact_digest_verified))
+   throw Error('stored_record_mismatch');
+  // usable = applied as current + digest-verified + fresh (decided by the database)
+  return r.usable===true&&r.applied===true&&r.artifact_digest_verified===true;
+ }
+ const storedEntry=v=>v===null||v===undefined||(v&&typeof v==='object'&&ID(v.run_id)&&typeof v.usable==='boolean');
+ // L6.1 scheduled ingestion for the configured owner. Every step is bounded; the database decides
+ // whether an attempt is due and records exactly what this attempt found.
+ async function scheduled(owner){
+  const b=budget(LIMITS.scheduledWorkMs);
+  const claim=await rpc(b,'paperworld_luna_pipeline_begin_v1',{p_owner:owner});
+  if(claim?.state==='not_due')return {state:'not_due',reason:/^[a-z_]{2,40}$/.test(claim.reason||'')?claim.reason:'not_due'};
+  if(claim?.state!=='claimed'||!/^\d{4}-\d{2}-\d{2}$/.test(claim.day||'')||!Number.isSafeInteger(claim.attempt)||claim.attempt<1||claim.attempt>6||
+   !Number.isSafeInteger(claim.revision)||claim.revision<0||!claim.stored||typeof claim.stored!=='object'||!KINDS.every(k=>storedEntry(claim.stored[k])))
+   throw Error('database_response_invalid');
+  // Disabled, killed or re-activated since the claim? Checked before every write.
+  let cancelled=false;
+  const stillActive=async()=>{
+   if(cancelled)return false;
+   if(env('PAPERWORLD_LUNA_INGEST_CRON_OFF')){cancelled=true;return false}
+   let ok=false;try{ok=await rpc(b,'paperworld_luna_pipeline_active_v1',{p_owner:owner,p_revision:claim.revision})===true}catch(_){ok=false}
+   if(!ok)cancelled=true;return ok;
+  };
+  const out={},found={};let error=null;
+  for(const [file,spec] of Object.entries(WORKFLOWS)){
+   const done=claim.stored[spec.kind];
+   if(done){out[spec.kind]={state:'stored',run_id:done.run_id,usable:done.usable};continue}
+   try{found[file]=await scheduledRun(b,file,claim.day)}catch(e){found[file]={state:'error'};error=error||code(e)}
+   const f=found[file];
+   out[spec.kind]={state:f.state==='succeeded'?'error':f.state,...(ID(f.runId)?{run_id:f.runId}:{})};
+  }
+  const ready=Object.entries(found).filter(([,f])=>f.state==='succeeded');
+  if(ready.length&&await stillActive()){
+   let known=null;
+   try{known=await gate(b,owner)}catch(e){error=error||(e?.message==='luna_rate_limited'?'rate_limited':'ingest_unavailable')}
+   for(const [file,f] of ready){
+    const kind=WORKFLOWS[file].kind;
+    if(!known)continue;// stays 'error': retried at the next attempt
+    if(!await stillActive())break;
+    if(b.left()<LIMITS.runReserveMs){out[kind]={state:'error',run_id:f.run.id};error=error||'time_budget_exhausted';continue}
+    try{
+     if(known.has(file+'#'+f.run.id+'#'+f.run.run_attempt)){
+      out[kind]={state:'stored',run_id:f.run.id,usable:await confirmStored(b,owner,file,f.run,null)};continue}
+     let verified;
+     try{verified=await verifyRun(file,WORKFLOWS[file],f.wf,f.run,b)}
+     catch(e){
+      if(e?.message==='artifact_missing_or_ambiguous'){
+       const real=await jobsOutcome(b,f.run).catch(()=>null);
+       if(real){out[kind]={state:real,run_id:f.run.id};continue}
+      }
+      throw e;
+     }
+     if(!await stillActive())break;
+     await ingestRpc(b,owner,verified.meta,verified.report);
+     out[kind]={state:'stored',run_id:f.run.id,usable:await confirmStored(b,owner,file,f.run,verified.meta)};
+    }catch(e){out[kind]={state:e?.message==='time_budget_exhausted'?'error':'rejected',run_id:f.run.id};error=error||code(e)}
+   }
+  }
+  if(cancelled)error='cancelled';
+  // The finish RPC has its own reserved time, so it is sent even when the work used all of its budget;
+  // the database records it only if the pipeline is still on at this attempt's revision.
+  const rec=await rpc(budget(LIMITS.finishMs),'paperworld_luna_pipeline_finish_v1',
+   {p_owner:owner,p_day:claim.day,p_attempt:claim.attempt,p_revision:claim.revision,p_result:{...out,error}});
+  return {state:'attempted',attempt:claim.attempt,recorded:typeof rec?.state==='string'?rec.state:'unknown',
+   day_state:typeof rec?.day_state==='string'?rec.day_state:null,data_health:out.data_health.state,app_inspection:out.app_inspection.state,
+   usable:{data_health:out.data_health.usable??null,app_inspection:out.app_inspection.usable??null},error};
+ }
+ async function sameSecret(a,b){
+  const [x,y]=await Promise.all([a,b].map(v=>crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))));
+  const p=new Uint8Array(x),q=new Uint8Array(y);let d=0;for(let i=0;i<p.length;i++)d|=p[i]^q[i];return d===0;
+ }
+ async function handleScheduled(request,ownerId){
+  // Independent off switch, checked before anything else on this entry.
+  if(env('PAPERWORLD_LUNA_INGEST_CRON_OFF'))return respond(503,{error:'scheduled_ingest_off'});
+  const secret=env('PAPERWORLD_DISPATCH_TRIGGER_SECRET');
+  if(typeof secret!=='string'||secret.length<32)return respond(503,{error:'credentials_unavailable'});
+  if(!await sameSecret(request.headers.get('authorization')||'','Bearer '+secret))return respond(401,{error:'unauthorized'});
+  try{return respond(200,await scheduled(ownerId.toLowerCase()))}
+  catch(e){return respond(503,{error:/^luna_[a-z_]{2,40}$/.test(e?.message||'')?e.message:'pipeline_unavailable'})}
+ }
  async function handle(request){
   const origin=request.headers.get('origin')||'';
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers:cors(origin)});
@@ -193,22 +337,28 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(typeof ownerId!=='string'||!UUID.test(ownerId))return respond(503,{error:'owner_not_configured'},origin);
   if(!dbKey()||!token())return respond(503,{error:'credentials_unavailable'},origin);
   let body;try{body=await request.json()}catch(_){return respond(400,{error:'invalid_request'},origin)}
-  if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==1||body.action!=='ingest')return respond(400,{error:'invalid_action'},origin);
+  if(!body||typeof body!=='object'||Array.isArray(body)||body.action!=='ingest')return respond(400,{error:'invalid_action'},origin);
+  const keys=Object.keys(body);
+  // L6.1 scheduled entry: trigger secret only, never a browser origin.
+  if(keys.length===2&&body.source==='schedule'){
+   if(origin)return respond(403,{error:'origin_not_allowed'},origin);
+   return handleScheduled(request,ownerId);
+  }
+  if(keys.length!==1)return respond(400,{error:'invalid_action'},origin);
+  // The trigger secret is never an owner session: refused here, without being sent anywhere.
+  const trigger=env('PAPERWORLD_DISPATCH_TRIGGER_SECRET');
+  if(typeof trigger==='string'&&trigger.length>=32&&await sameSecret(request.headers.get('authorization')||'','Bearer '+trigger))
+   return respond(401,{error:'unauthorized'},origin);
   const b=budget();// ONE deadline from here on: session check, RPCs, GitHub, downloads
   let owner;try{owner=await ownerOf(b,request.headers.get('authorization')||'')}catch(_){owner=null}
   if(!owner)return respond(401,{error:'unauthorized'},origin);
   if(owner!==ownerId.toLowerCase())return respond(403,{error:'owner_only'},origin);
   // Rate limit BEFORE any GitHub request; the gate also lists the run attempts already stored.
   let known;
-  try{
-   const g=await rpc(b,'paperworld_luna_begin_ingest_v1',{p_owner:owner});
-   if(g?.state!=='allowed'||!Array.isArray(g.known)||g.known.length>200||!g.known.every(k=>Object.hasOwn(WORKFLOWS,k?.workflow)&&ID(k.run_id)&&ID(k.run_attempt)))
-    throw Error('database_response_invalid');
-   known=new Set(g.known.map(k=>k.workflow+'#'+k.run_id+'#'+k.run_attempt));
-  }catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}
+  try{known=await gate(b,owner)}catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}
   try{return respond(200,await ingest(owner,b,known),origin)}catch(_){return respond(503,{error:'ingest_unavailable'},origin)}
  }
- return Object.freeze({handle,ingest,verifyRun});
+ return Object.freeze({handle,ingest,verifyRun,scheduled});
 }
-export {createLunaHealth,WORKFLOWS,LIMITS,readCapped};
+export {createLunaHealth,WORKFLOWS,LIMITS,EVENTS,KINDS,readCapped};
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function')Deno.serve(createLunaHealth({environment:k=>Deno.env.get(k)}).handle);

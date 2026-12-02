@@ -1,10 +1,14 @@
-name: Luna data health (manual)
-# Luna 2.0, L2 — deterministic Listening Mirror data health. MANUAL ONLY:
-# no schedule, no secrets of its own, read-only token, no AI, no notification.
+name: Luna data health (manual + optional daily)
+# Luna 2.0, L2 — deterministic Listening Mirror data health. Manual dispatch, plus
+# (L6.1) one daily scheduled run that is SKIPPED unless the repository variable
+# LUNA_SCHEDULED_REPORTS is 'on' (a skipped job uses no runner minutes). Off by default.
+# No secrets of its own, read-only token, no AI, no notification.
 # It reads the two public repositories (fresh checkouts, proven before use) and
 # their recent workflow runs, and uploads a report of safe aggregates.
 on:
   workflow_dispatch: {}
+  schedule:
+    - cron: '17 5 * * *'
 permissions:
   contents: read
 concurrency:
@@ -12,6 +16,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   health:
+    if: github.event_name == 'workflow_dispatch' || vars.LUNA_SCHEDULED_REPORTS == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -1,11 +1,15 @@
-name: Luna app inspector (manual)
+name: Luna app inspector (manual + optional daily)
 # Luna 2.0, L3 — read-only Production Inspector of Listening Mirror and Friends
-# Edition. MANUAL ONLY: no schedule, no secrets of its own, read-only token, no AI.
+# Edition. Manual dispatch, plus (L6.1) one daily scheduled run that is SKIPPED unless
+# the repository variable LUNA_SCHEDULED_REPORTS is 'on' (no runner minutes). Off by
+# default. No secrets of its own, read-only token, no AI.
 # Every browser request is decided by a strict network policy before it is sent;
 # nothing is typed or saved. The artifact holds counts and codes only: no
 # screenshots, no page text, no console output, no traces.
 on:
   workflow_dispatch: {}
+  schedule:
+    - cron: '47 5 * * *'
 permissions:
   contents: read
 concurrency:
@@ -13,6 +17,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   inspect:
+    if: github.event_name == 'workflow_dispatch' || vars.LUNA_SCHEDULED_REPORTS == 'on'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

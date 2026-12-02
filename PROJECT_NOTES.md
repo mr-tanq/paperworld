@@ -1742,3 +1742,20 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   5. Evidence: per event `evidence_status` complete / missing / unavailable (bounded read: 100 reports, 200 check ids, 1000 checks, 100 derived; a full page proves nothing). Only `complete` stores and shows evidence + run id; others say "μη τεκμηριωμένο". SQL: complete requires report + run id.
   6. Retention (`paperworld_luna_monitor_log_v1`, every run): runs 60 days / max 1000, terminal events 120 days / max 5000 (pending never), notifications 120 days once unreferenced, evaluations 120 days; ≤500 deletes per table per call.
   7. Live = Matt CHAT message, NOT a phone push. Found while checking: `paperworld_push_wakeup()` pushes every `kind:"notification"` Matt message, so L6 now writes `kind:"chat_notice"` (ignored by `paperworld-push`, shown in chat by `js/matt-history.js`, kept out of Director context).
+
+## 2026-12-02 — Luna 2.0, L6.1: Automatic Report Pipeline (built, NOT activated)
+- Design + activation steps + limits: `docs/LUNA_L6_REPORT_AUTOMATION_DESIGN.md` (rewritten for the implementation).
+- Workflows: L2 `17 5 * * *`, L3 `47 5 * * *` UTC; job runs on a schedule only if repo variable `LUNA_SCHEDULED_REPORTS == 'on'` (unset = skipped, no runner minutes). Manual dispatch, permissions, no secrets: unchanged.
+- L4 (`sql/paperworld_luna_health_v1.sql`, must be re-applied, idempotent): accepts `event in (workflow_dispatch, schedule)` and stores it in `paperworld_luna_inspections_v1.event`.
+- Edge `paperworld-luna-health`: same proofs for both events (attempt event must match the run); new scheduled entry `{"action":"ingest","source":"schedule"}` + existing trigger secret, owner = `PAPERWORLD_OWNER_ID`, off switch env `PAPERWORLD_LUNA_INGEST_CRON_OFF`, no browser origin. Claims via `paperworld_luna_pipeline_begin_v1`, reads TODAY's scheduled runs (`not_started/running/succeeded/skipped/failed`), ingests only completed successes, records with `paperworld_luna_pipeline_finish_v1`.
+- New `sql/paperworld_luna_pipeline_v1.sql`: settings (off by default; owner enable/disable/kill/clear_kill), day rows (≤6 attempts, ≥25 min apart, 06:05–10:00 UTC, row-locked claims, stale finishes ignored, stored stays stored, done/failed/late), wake-up that calls HTTP only when due, 60-day retention, owner-read RLS.
+- `sql/paperworld_luna_pipeline_schedule_v1.ACTIVATION.sql`: the only cron (`7,37 6-10 * * *`). DO NOT APPLY without the separate approval.
+- Dashboard card "Αυτόματοι έλεγχοι": last automatic success per kind, next run (only when on), delays, two-press kill. The app can only `kill` (`cloud.js` `lunaPipeline` / `lunaPipelineControl`).
+- Mutation check: 27 mutations, 26 killed; the survivor (killed check in `due_v1`) is equivalent because the settings check constraint forbids `killed` with `mode='on'`.
+- Review fixes (before merge):
+  1. Deploy `paperworld-luna-health` with `verify_jwt=false`; the function authenticates itself (owner JWT via `/auth/v1/user` for manual; trigger secret for scheduled; the secret is refused on the manual entry without being forwarded).
+  2. Time limits: scheduled work 38 s + 7 s reserved for `finish_v1` (= 45 s) inside the wake-up's 60 s `net.http_post` timeout.
+  3. `stored` only after `paperworld_luna_pipeline_stored_v1` shows L4 holds exactly this scheduled run attempt (and the same digests when just ingested); `usable` (applied + digest-verified + ≤48 h) recorded separately; dashboard counts only applied + verified scheduled reports.
+  4. Settings `revision` (+1 on every control); claim carries it; `active_v1` checked before every ingestion; `finish_v1` records only if still on at that revision, else `cancelled`.
+  5. Successful scheduled run without artifact → the attempt's real job conclusions decide skipped / failed / rejected.
+  6. `paperworld_luna_pipeline_finalize_v1`: waiting days → `late` (attempts_exhausted / window_expired / day_ended, 5-minute grace), run by every wake-up (cron now `7,37 6-10`) and every claim.
