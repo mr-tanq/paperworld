@@ -128,6 +128,11 @@ on:
       - 'tests/listening-inventory.test.cjs'
       - 'tests/listening-health.test.cjs'
       - 'tests/luna-inspector.test.cjs'
+      - 'tests/luna-health-ingest.test.cjs'
+      - 'sql/paperworld_luna_health_v1.sql'
+      - 'tests/sql/paperworld-luna-health.sql'
+      - 'supabase/functions/paperworld-luna-health/**'
+      - 'scripts/build-luna-contract-bundle.cjs'
       - 'scripts/luna-inspector.cjs'
       - '.github/workflows/luna-app-inspector.yml'
       - 'scripts/listening-health.cjs'
@@ -330,6 +335,7 @@ jobs:
             tests/listening-inventory.test.cjs \
             tests/listening-health.test.cjs \
             tests/luna-inspector.test.cjs \
+            tests/luna-health-ingest.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -587,6 +593,14 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d dispatch_v1_synthetic \
             -f tests/sql/paperworld-v5-dispatch-integration.sql
+      - name: Luna L4 storage — idempotency, ordering, findings, owner RLS (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_health_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d luna_health_synthetic \
+            -f tests/sql/paperworld-luna-health.sql
 
 # This PostgreSQL test uses a throwaway CI service, not connected PAPERWORLD
 # Supabase, with synthetic identities only, no private data or AI credits.
