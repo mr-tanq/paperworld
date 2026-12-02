@@ -7,9 +7,9 @@ const OWNER='11111111-1111-4111-8111-111111111111',THREAD='22222222-2222-4222-82
  ORIG='33333333-3333-4333-8333-333333333333';
 const spec={projectId:'pokemon',directorId:'pokemon-director',repository:'mr-tanq/pokemon-echoes',title:'Δυσκολία μάχης',
  summary:'Fix the battle.',acceptance:['a'],requiredTests:['godot_smoke'],allowedPaths:['scripts/'],maxFiles:4,noAutoMerge:true,noAutoDeploy:true};
-function fake({status='needs_you',project='pokemon',prior=null,owner=OWNER}={}){
+function fake({status='needs_you',project='pokemon',prior=null,owner=OWNER,policy={engine:'v1',retryOf:'x',initiative:true}}={}){
  const calls=[];const missions=[{id:ORIG,owner_id:owner,thread_id:THREAD,project_id:project,goal:'Φτιάξε τη μάχη',status,
-  engine:'v1',spec,policy:{engine:'v1',retryOf:'x',initiative:true},last_error:'trusted_verification_failed'}];
+  engine:'v1',spec,policy,last_error:'trusted_verification_failed'}];
  const fetcher=async(url,o={})=>{const m=o.method||'GET';calls.push([m,url,o.body&&JSON.parse(o.body)]);
   const json=b=>({ok:true,status:200,json:async()=>b});
   if(url.includes('/rpc/'))return json(true);
@@ -55,4 +55,10 @@ test('the button is where "needs you" is: the chat note and the Work card',()=>{
  assert.match(fs.readFileSync('js/cloud.js','utf8'),/async function redoAutonomousMission\(missionId\)/);
  assert.match(fs.readFileSync('server/render-matt.cjs','utf8'),/'\/autonomous\/missions\/redo':'redo'/);
  assert.match(fs.readFileSync('js/resident-status.js','utf8'),/projectId:m\.projectId\|\|null/);
+});
+test('redo: a Luna L8 finding task is never redone or queued (planned-only until a separate owner path)',async()=>{
+ const f=fake({project:'listening',policy:{source:'luna_finding',findingId:'x',maxAiCalls:0}});
+ const r=await f.call({});
+ assert.equal(r.status,409);assert.equal(r.body.error,'luna_task_not_executable');
+ assert.ok(!f.calls.some(([m,u])=>m==='POST'||u.includes('/rpc/')),'nothing inserted, planned or queued');
 });

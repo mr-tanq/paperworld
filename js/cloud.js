@@ -297,6 +297,49 @@
    if(!owner||!LUNA_UUID.test(id||'')||!['acknowledged','in_progress'].includes(status))throw Error('Invalid request');
    return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_set_finding_status_v1',{method:'POST',data:{p_finding:id,p_status:status}});
   }
+  // Luna L8: a verified, active finding -> ONE Developer task in the V5 engine, stopped at `planned`.
+  // Preview first (read-only); create only with the digest of the exact preview the owner confirmed.
+  // Owner-bound, never retried; the database decides eligibility, dedupe and staleness.
+  const LUNA_DIGEST=/^[0-9a-f]{64}$/;
+  const lunaTaskError=e=>{const m=String(e?.message||'').match(/luna_[a-z_]+(?::[a-z_]+)?/);return {state:'error',code:m?m[0]:'unavailable'}};
+  async function lunaFindingTasks(){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const links=await daveOwnerRows('paperworld_luna_finding_tasks_v1','finding_id,mission_id,created_at','&order=created_at.desc,id.desc&limit=200');
+   const ids=[...new Set(links.map(l=>l.mission_id).filter(x=>LUNA_UUID.test(x||'')))].slice(0,200);
+   const missions=ids.length?await daveOwnerRows('paperworld_autonomous_missions_v5','id,status','&id=in.('+ids.join(',')+')&limit=200'):[];
+   if(ownerId()!==owner)throw Error('Owner changed');
+   const status=new Map(missions.map(m=>[m.id,m.status]));
+   return links.filter(l=>status.has(l.mission_id)).map(l=>({findingId:l.finding_id,missionId:l.mission_id,status:status.get(l.mission_id),createdAt:l.created_at}));
+  }
+  // Exact, uncapped answer for ONE finding (used to settle an uncertain create): is there an active
+  // Luna task for it right now? Filtered in the database by the finding id the mission carries —
+  // never inferred from the absence of a row in a bounded list.
+  async function lunaFindingTaskFor(findingId){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   if(!LUNA_UUID.test(findingId||''))throw Error('Invalid request');
+   const rows=await daveOwnerRows('paperworld_autonomous_missions_v5','id,status',
+    '&policy->>source=eq.luna_finding&policy->>findingId=eq.'+findingId.toLowerCase()+'&status=not.in.(completed,failed,cancelled)&order=created_at.desc&limit=1');
+   if(ownerId()!==owner)throw Error('Owner changed');
+   const row=rows[0];
+   if(row!==undefined&&(!LUNA_UUID.test(row?.id||'')||typeof row.status!=='string'))throw Error('Invalid response');
+   return row?{state:'found',task:{findingId:findingId.toLowerCase(),missionId:row.id,status:row.status}}:{state:'none'};
+  }
+  async function lunaTaskPreview(owner,id){
+   if(!owner||!LUNA_UUID.test(id||''))throw Error('Invalid request');
+   try{return await daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_finding_task_preview_v1',{method:'POST',data:{p_finding:id}})}
+   catch(e){if(e?.message==='Owner changed')throw e;return lunaTaskError(e)}
+  }
+  async function lunaCreateTask(owner,id,digest){
+   if(!owner||!LUNA_UUID.test(id||'')||!LUNA_DIGEST.test(digest||''))throw Error('Invalid request');
+   try{return await daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_create_finding_task_v1',{method:'POST',data:{p_finding:id,p_digest:digest}})}
+   catch(e){
+    if(e?.message==='Owner changed')throw e;
+    // Only an explicit refusal from the database proves nothing was created. A network error, a
+    // timeout, a 5xx or any other failure may have happened AFTER the commit: the caller must
+    // reconcile against the database (lunaFindingTaskFor, an exact lookup) before offering another attempt.
+    const r=lunaTaskError(e);return r.code==='unavailable'?{state:'uncertain'}:r;
+   }
+  }
   // Luna L6: the owner's monitoring status (read-only) and the SAFETY controls only.
   // Activation approvals (dry run / live) are deliberately not callable from the app.
   async function lunaMonitor(){
@@ -1379,7 +1422,7 @@
    }
   }
   return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
-   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
+   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaFindingTasks,lunaFindingTaskFor,lunaTaskPreview,lunaCreateTask,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
    previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,
