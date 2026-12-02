@@ -16,7 +16,9 @@
  function decode(value){
   if(typeof value!=='string'||!value.startsWith(PREFIX))return null;
   try{const item=JSON.parse(value.slice(PREFIX.length));
-   const notify=item?.kind==='notification';
+   // 'chat_notice' (Luna L6 monitoring): a notification shown in the chat only — the phone push
+   // sender handles kind 'notification' alone. Both stay out of the Director conversation context.
+   const notify=item?.kind==='notification'||(item?.kind==='chat_notice'&&item?.director==='listening-director');
    if(!item||!(DIRECTORS.has(item.director)||(notify&&NOTIFY_ONLY.has(item.director)))||typeof item.text!=='string'||
     !item.text.trim()||item.text.length>MAX_REPLY)return null;
    return {director:item.director,text:item.text,

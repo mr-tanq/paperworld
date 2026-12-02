@@ -229,6 +229,32 @@ function syncDetails(r){
   text:(SYNC[x.state]||x.state)+' · '+(KINDS[x.workflow==='luna-data-health.yml'?'data_health':x.workflow==='luna-app-inspector.yml'?'app_inspection':'']||x.workflow)+
    ' · run '+(x.runId??'—')+(x.error?' · '+x.error:'')}));
 }
+// L6 monitoring status (read-only view; approvals are never offered here).
+const MON_MODE=Object.freeze({off:'Ανενεργή',dry_run:'Δοκιμαστική λειτουργία (dry run)',live:'Ενεργή · μηνύματα στη συνομιλία του Matt (όχι push)'});
+const MON_OUTCOME=Object.freeze({baseline:'Αρχική καταγραφή',delivered:'Ειδοποίηση',nothing:'Καμία αλλαγή',paused:'Σε παύση',quiet:'Ώρες σιγής',
+ daily_cap:'Όριο ημέρας (3)',incomplete:'Ελλιπή δεδομένα · χωρίς κρίση',stale_reports:'Παλιά reports (>48 ώρες) · χωρίς κρίση',
+ stale_run:'Παλιότερη εκτέλεση · απορρίφθηκε',error:'Σφάλμα'});
+const DAILY_LIMIT=3,DRY_RUN_REPORTS=3;
+const MON_KINDS=Object.freeze([['data_health','Data health (L2)'],['app_inspection','App inspection (L3)']]);
+function monitorModel(m,now=new Date()){
+ if(!m||typeof m!=='object')return {state:'unavailable'};
+ const s=m.settings||null,today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam'}).format(now);
+ const notes=arr(m.notifications),epoch=Number(s?.epoch)||0;
+ const mode=s?.killed?'killed':s?.mode||'off';
+ const left=s?.mode==='dry_run'&&s.dry_run_until?Math.max(0,Math.ceil((Date.parse(s.dry_run_until)-now.getTime())/864e5)):null;
+ // Dry-run validity: NEW reports (generated after the approval) judged in this epoch, per kind, on distinct days.
+ const since=Date.parse(s?.dry_run_approved_at||'');
+ const fresh=arr(m.evaluations).filter(e=>Number(e.epoch)===epoch&&epoch>0&&Number.isFinite(since)&&Date.parse(e.generated_at)>=since);
+ const dayOf=v=>new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam'}).format(new Date(v));
+ const newReports=MON_KINDS.map(([kind,label])=>{const list=fresh.filter(e=>e.kind===kind);
+  const days=new Set(list.map(e=>dayOf(e.generated_at))).size;
+  return {kind,label,reports:new Set(list.map(e=>e.inspection_id)).size,days,needed:DRY_RUN_REPORTS,ok:list.length>=DRY_RUN_REPORTS&&days>=DRY_RUN_REPORTS}});
+ const pending=arr(m.pending).filter(p=>Number(p.epoch)===epoch);
+ return {state:'ok',mode,paused:s?.paused===true,killed:s?.killed===true,dryRunUntil:s?.dry_run_until||null,daysLeft:left,
+  dryRunComplete:s?.mode==='dry_run'&&left===0,today:notes.filter(n=>n.day===today).length,limit:DAILY_LIMIT,
+  pending:pending.length,unproven:pending.filter(p=>p.evidence_status!=='complete').length,newReports,
+  lastOutcome:arr(m.runs)[0]?.outcome||null,notifications:notes.slice(0,10),runs:arr(m.runs).slice(0,14)};
+}
 const pad=n=>String(n).padStart(2,'0');
 function when(v){
  const t=Date.parse(v||'');if(!Number.isFinite(t))return '—';
@@ -406,18 +432,68 @@ function mount(host,ui){
   if(m.causes.length){const cc=el('details','pw-dave-details');cc.append(el('summary','','Αλλαγές αιτίας · '+m.causes.length));
    for(const c of m.causes)cc.append(el('div','pw-luna-line',when(c.observed_at)+' · '+checkLabel(c.check_id)+' · '+reasonLabel(c.from_reason)+' → '+reasonLabel(c.to_reason)));b.append(cc)}
  }
- function paint(data){
+ let killArmed=false;
+ async function control(action,button){
+  if(!same()||busy||typeof ui.lunaMonitorControl!=='function')return;busy=true;button.disabled=true;status.textContent='Αποθήκευση…';
+  try{await ui.lunaMonitorControl(owner,action);if(same())status.textContent=action==='kill'?'Η παρακολούθηση σταμάτησε (kill switch).':action==='pause'?'Οι ειδοποιήσεις μπήκαν σε παύση.':'Οι ειδοποιήσεις συνεχίζουν.'}
+  catch(_){if(same())status.textContent='Η αλλαγή δεν επιβεβαιώθηκε. Ανανέωσε την προβολή.'}
+  finally{busy=false;killArmed=false;if(same())void load()}
+ }
+ function paintMonitor(raw){
+  const v=monitorModel(raw);
+  const b=card('Παρακολούθηση · μηνύματα προς τον Matt','Νέα, επιδεινωμένα, λυμένα και επανεμφανιζόμενα προβλήματα · έως 3 μηνύματα την ημέρα στη συνομιλία του Matt (όχι push στο κινητό) · σιγή 22:00–08:00 (Άμστερνταμ) · χωρίς ανάθεση εργασιών.');
+  b.classList.add('pw-luna-monitor');b.dataset.mode=v.state==='ok'?v.mode:'unavailable';
+  const scope=el('p','pw-section-hint','Δεν είναι αυτόνομη επιθεώρηση: διαβάζει μόνο τα υπάρχοντα reports της Luna. Τα L2/L3 workflows και ο συγχρονισμός τρέχουν χειροκίνητα. Αν ένα από τα τρέχοντα reports είναι παλιότερο από 48 ώρες ή ανεπιβεβαίωτο, δεν κρίνει τίποτα.');
+  scope.dataset.lunaMonitorScope='';b.append(scope);
+  if(v.state!=='ok'){b.append(el('p','pw-empty','Η παρακολούθηση δεν είναι εγκατεστημένη ή δεν φορτώθηκε. Δεν εμφανίζεται καμία κατάσταση.'));return}
+  const head=el('div','pw-luna-actions');
+  head.append(chip(v.mode==='live'?'ok':v.mode==='killed'?'fail':v.mode==='dry_run'?'limit':'none',v.mode==='killed'?'Kill switch ενεργό':MON_MODE[v.mode]));
+  if(v.paused)head.append(chip('warning','Σε παύση'));
+  b.append(head);
+  if(v.lastOutcome==='stale_reports'){const w=el('p','pw-section-hint','Τελευταία εκτέλεση: τα reports ήταν παλιά ή ανεπιβεβαίωτα — καμία κρίση. Χρειάζεται νέα εκτέλεση L2/L3 και συγχρονισμός.');w.dataset.lunaMonitorStale='';b.append(w)}
+  if(v.mode==='dry_run'){
+   const allNew=v.newReports.every(r=>r.ok);
+   b.append(el('p','pw-section-hint',v.dryRunComplete?(allNew?'Το dry run των 7 ημερών ολοκληρώθηκε. Η ενεργοποίηση χρειάζεται ξεχωριστή έγκριση.':
+    'Οι 7 ημέρες πέρασαν, αλλά το dry run δεν είναι ακόμη έγκυρο: λείπουν νέα επαληθευμένα reports.'):
+    'Dry run έως '+when(v.dryRunUntil)+' · απομένουν '+v.daysLeft+' ημέρες. Καταγράφεται τι θα στελνόταν· κανένα μήνυμα στον Matt.'));
+   const req=el('div','pw-luna-list');req.dataset.lunaMonitorReports='';
+   req.append(el('p','pw-section-hint','Έγκυρο dry run = νέα επαληθευμένα reports που ελέγχθηκαν (όχι τα ίδια παλιά):'));
+   for(const r of v.newReports){const x=el('div','pw-luna-line');x.dataset.kind=r.kind;x.append(chip(r.ok?'ok':'limit',r.ok?'OK':'Λείπουν'),
+    el('span','',' '+r.label+' · '+r.reports+' reports σε '+r.days+'/'+r.needed+' ημέρες'));req.append(x)}
+   b.append(req);
+  }
+  if(v.mode==='off')b.append(el('p','pw-section-hint','Ανενεργή. Η δοκιμαστική λειτουργία ξεκινά μόνο με ξεχωριστή έγκριση.'));
+  const stats=el('div','pw-dave-stats');
+  for(const [n,l] of [[v.today+'/'+v.limit,'Σήμερα'],[v.pending,'Σε αναμονή'],[v.notifications.length,'Πρόσφατες']]){const x=el('div','pw-dave-stat');x.append(el('strong','',String(n)),el('span','',l));stats.append(x)}
+  b.append(stats);
+  if(v.unproven){const u=el('p','pw-section-hint',v.unproven+' σε αναμονή χωρίς πλήρη τεκμήρια — θα σημειωθούν ως μη τεκμηριωμένα.');u.dataset.lunaMonitorUnproven='';b.append(u)}
+  const acts=el('div','pw-luna-actions');
+  if(v.mode!=='killed'){
+   const p=btn(v.paused?'Συνέχεια ειδοποιήσεων':'Παύση ειδοποιήσεων',()=>void control(v.paused?'resume':'pause',p));p.dataset.lunaMonitor=v.paused?'resume':'pause';acts.append(p);
+   const k=btn('Kill switch',()=>{if(!killArmed){killArmed=true;k.textContent='Πάτα ξανά για διακοπή';return}void control('kill',k)});k.dataset.lunaMonitor='kill';acts.append(k);
+  }
+  b.append(acts);
+  const notes=el('details','pw-dave-details');notes.append(el('summary','','Πρόσφατες ειδοποιήσεις · '+v.notifications.length));
+  if(!v.notifications.length)notes.append(el('p','pw-empty','Καμία ακόμη.'));
+  for(const n of v.notifications){const x=el('div','pw-luna-note');x.dataset.mode=n.mode;
+   x.append(chip(n.mode==='live'?'ok':'limit',n.mode==='live'?'Στη συνομιλία του Matt':'Θα στελνόταν (dry run)'),el('span','pw-section-hint',' '+when(n.created_at)),el('p','pw-luna-note-text',n.text));notes.append(x)}
+  const runs=el('details','pw-dave-details');runs.append(el('summary','','Εκτελέσεις · '+v.runs.length));
+  for(const r of v.runs)runs.append(el('div','pw-luna-line',when(r.started_at)+' · '+(MON_OUTCOME[r.outcome]||r.outcome)+(r.detected?' · αλλαγές '+r.detected:'')+(r.held?' · σε αναμονή '+r.held:'')));
+  b.append(notes,runs);
+ }
+ function paint(data,mon){
   out.replaceChildren();
-  if(data===null){out.append(el('p','pw-empty','Τα δεδομένα της Luna δεν φορτώθηκαν. Δεν εμφανίζεται καμία κατάσταση.'));return}
+  if(data===null){out.append(el('p','pw-empty','Τα δεδομένα της Luna δεν φορτώθηκαν. Δεν εμφανίζεται καμία κατάσταση.'));paintMonitor(mon);return}
   const m=model(data);last=m;
-  if(m.empty){paintEmpty();return}
-  paintApps(m);paintFindings(m);paintTabs(m);paintAreas(m);paintLimitations(m);paintCoverage(m);paintHistory(m);
+  if(m.empty){paintEmpty();paintMonitor(mon);return}
+  paintApps(m);paintFindings(m);paintMonitor(mon);paintTabs(m);paintAreas(m);paintLimitations(m);paintCoverage(m);paintHistory(m);
  }
  async function load(){
   if(!same())return;const mine=++generation;status.textContent='Φόρτωση…';reload.disabled=true;
-  let data=null;try{data=await ui.lunaHealth()}catch(_){data=null}
+  const safe=fn=>Promise.resolve().then(fn).catch(()=>null);
+  const [data,mon]=await Promise.all([safe(()=>ui.lunaHealth()),safe(()=>typeof ui.lunaMonitor==='function'?ui.lunaMonitor():null)]);
   // An older load never overwrites a newer one (or a newer owner's view).
-  if(!same()||mine!==generation)return false;reload.disabled=false;paint(data);
+  if(!same()||mine!==generation)return false;reload.disabled=false;paint(data,mon);
   status.textContent=data===null?'Η φόρτωση απέτυχε.':data.failed?.length?'Ενημερώθηκε με κενά: '+data.failed.join(', ')+'.':'Ενημερώθηκε '+when(new Date().toISOString())+'.';
   return true;
  }
@@ -436,5 +512,5 @@ function mount(host,ui){
  paintSync();void load();
  return Object.freeze({reload:()=>load(),model:()=>last});
 }
-return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,when,mount});
+return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,monitorModel,when,mount});
 });
