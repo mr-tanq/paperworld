@@ -480,3 +480,5 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-luna-bar[data-history="not_tested"]{background:var(--pw-line-2)}
 .pw-workspace .pw-luna-empty{border-style:dashed}
 .pw-workspace .pw-luna .pw-dave-stat{overflow-wrap:break-word}
+.pw-workspace .pw-luna-gaps{margin:0;padding-left:18px;font-size:12px;color:var(--pw-text-2);display:grid;gap:2px}
+.pw-workspace .pw-luna-sync{padding:4px 12px;border-radius:12px;background:var(--pw-s1);border:1px solid var(--pw-line)}

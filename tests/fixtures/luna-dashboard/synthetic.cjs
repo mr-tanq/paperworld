@@ -41,7 +41,11 @@ function populated(){
   f(2,{kind:'data_health',check_id:'tickets.links',area:'tickets',reason:'broken_links',status:'acknowledged',last_inspection_id:HEALTH_NOW}),
   f(3,{kind:'data_health',check_id:'freshness.discovery',area:'discovery',state:'stale',reason:'older_than_expected',status:'in_progress',last_inspection_id:HEALTH_NOW}),
   f(4,{check_id:'inspect.friends.mobile.view.tonight',repo:'friends',reason:'view_empty',status:'resolved',resolved_at:'2030-05-10T10:00:00Z',is_current_cause:false})];
- return {inspections,
+ // Stored counts match what is loaded, as after a complete read.
+ for(const i of inspections)i.checks_count=checks.filter(c=>c.inspection_id===i.id).length;
+ inspections.find(i=>i.id===HEALTH_NOW).derived_summary={ok:1};
+ return {inspections,current:inspections.filter(i=>i.id===APP_NOW||i.id===HEALTH_NOW),
+  complete:{inspections:true,watermarks:true,findings:true,transitions:true,causes:true,snapshots:true,current:true,checks:true,derived:true},failed:[],
   watermarks:[{kind:'app_inspection',inspection_id:APP_NOW},{kind:'data_health',inspection_id:HEALTH_NOW}],
   findings,checks,
   transitions:[{id:1,finding_id:findings[0].id,from_status:'resolved',to_status:'regressed',cause:'ingest',reason:'horizontal_overflow',observed_at:'2030-05-10T10:00:00Z'},
@@ -53,5 +57,6 @@ function populated(){
    {id:id(92),generated_at:'2030-05-10T09:00:00Z',events:118,countries:30,countries_without_events:2,audit_published:4,baseline_events:118,history:'recovered'}],
   derived:[{inspection_id:HEALTH_NOW,check_id:'friends.coverage_history',state:'ok',reason:'coverage_recovered',evidence:{}}]};
 }
-const empty=()=>({inspections:[],watermarks:[],findings:[],checks:[],transitions:[],causes:[],snapshots:[],derived:[]});
+const empty=()=>({inspections:[],watermarks:[],current:[],findings:[],checks:[],transitions:[],causes:[],snapshots:[],derived:[],
+ complete:{inspections:true,watermarks:true,findings:true,transitions:true,causes:true,snapshots:true,checks:true,derived:true},failed:[]});
 module.exports={populated,empty,SHAS:{A,B,C},IDS:{APP_NOW,HEALTH_NOW,APP_OLD,APP_STORED}};

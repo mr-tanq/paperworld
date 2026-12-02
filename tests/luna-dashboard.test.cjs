@@ -13,18 +13,22 @@ test('no reports yet: an explicit empty state, never a success',()=>{
  assert.ok(m.areas.every(a=>a.verdict==='none'));
  assert.equal(m.problems.length,0);
 });
-test('overall status per app comes from open findings; partial coverage is not "ok"',()=>{
+test('overall status: open findings or a current confirmed failure first; any gap blocks green',()=>{
  const m=L.model(populated());
  assert.equal(app(m,'concerts').verdict,'fail');
  assert.equal(app(m,'concerts').openCount,3);
- // Friends: everything judged passed, the only finding is resolved -> ok.
+ // Friends: both reports current and complete, every tab passed, coverage compared -> ok.
  assert.equal(app(m,'friends').verdict,'ok');
+ assert.deepEqual(app(m,'friends').gaps,[]);
+ // A current confirmed failure is a failure even if its finding is not loaded.
  const d=populated();d.findings=d.findings.filter(f=>f.repo!=='concerts');
- const quiet=L.model(d);
- // No open problems but blocked / not tested / unknown checks remain -> partial, not ok.
- assert.equal(app(quiet,'concerts').verdict,'partial');
- d.checks=d.checks.filter(c=>c.repo!=='concerts'||c.status==='not_tested');
- assert.equal(app(L.model(d),'concerts').verdict,'unknown');
+ assert.equal(app(L.model(d),'concerts').verdict,'fail');
+ // No problems at all, but untested tabs and Inspector limits -> partial, not ok.
+ d.checks=d.checks.filter(c=>!(c.repo==='concerts'&&c.finding_use==='open_or_resolve'&&c.state!=='ok'));
+ for(const i of d.inspections)i.checks_count=d.checks.filter(c=>c.inspection_id===i.id).length;
+ const q=app(L.model(d),'concerts');
+ assert.equal(q.verdict,'partial');
+ assert.ok(q.gaps.includes('views_untested')&&q.gaps.includes('inspector_limits'));
 });
 test('unknown, blocked, not tested and Inspector errors are neither success nor failure',()=>{
  const m=L.model(populated());
@@ -91,19 +95,87 @@ test('history: inspections newest first, transitions labelled, coverage oldest f
  assert.deepEqual(m.snapshots.map(s=>s.history),['not_tested','dropped','recovered']);
  assert.equal(m.coverageNow.reason,'coverage_recovered');
 });
-test('the current report is the watermark one, not merely the newest stored row',()=>{
- const d=populated();d.watermarks=[{kind:'app_inspection',inspection_id:IDS.APP_OLD}];
- const m=L.model(d);
- assert.equal(m.current.app_inspection.id,IDS.APP_OLD);
- // Without a watermark the newest APPLIED report is used, never a stored-only one.
- d.watermarks=[];d.inspections=d.inspections.filter(i=>i.id!==IDS.APP_NOW&&i.id!==IDS.APP_OLD);
- assert.equal(L.model(d).current.app_inspection,null);
+test('the current report is exactly the watermark one; never a fallback to an older report',()=>{
+ const d=populated();d.watermarks=[{kind:'app_inspection',inspection_id:IDS.APP_OLD},{kind:'data_health',inspection_id:IDS.HEALTH_NOW}];
+ assert.equal(L.model(d).current.app_inspection.id,IDS.APP_OLD);
+ // Watermark present but its report not loaded / deleted -> unavailable, NOT the newest stored row.
+ const gone=populated();gone.current=gone.current.filter(i=>i.id!==IDS.APP_NOW);gone.inspections=gone.inspections.filter(i=>i.id!==IDS.APP_NOW);
+ const m=L.model(gone);
+ assert.equal(m.current.app_inspection,null);
+ assert.equal(m.currentState.app_inspection,'unavailable');
+ assert.ok(app(m,'friends').gaps.includes('app_report_unavailable'));
+ assert.notEqual(app(m,'friends').verdict,'ok');
+ assert.equal(app(m,'friends').version.now.state,'limit');
+ assert.ok(app(m,'concerts').views.every(v=>v.cells.every(c=>c.tone==='none')));
+ // Watermarks unreadable -> both unavailable.
+ const nw=populated();nw.watermarks=null;nw.failed=['watermarks'];
+ assert.deepEqual(L.model(nw).currentState,{data_health:'unavailable',app_inspection:'unavailable'});
+ // No watermark -> no current report, even if applied rows exist.
+ const none=populated();none.watermarks=[];
+ assert.deepEqual(L.model(none).currentState,{data_health:'none',app_inspection:'none'});
+ assert.equal(L.model(none).empty,false);
 });
-test('sync messages: rate limit, unavailable and per-run results',()=>{
+test('truncated checks (fewer loaded than checks_count) are partial, never a full OK',()=>{
+ const d=populated();d.inspections.find(i=>i.id===IDS.APP_NOW).checks_count+=5;
+ const m=L.model(d);
+ assert.equal(m.incomplete.app_inspection,true);
+ assert.ok(app(m,'friends').gaps.includes('app_checks_incomplete'));
+ assert.equal(app(m,'friends').verdict,'partial');
+ const h=populated();h.inspections.find(i=>i.id===IDS.HEALTH_NOW).checks_count+=1;
+ const mh=L.model(h);
+ assert.equal(mh.areas.find(a=>a.area==='setlists').verdict,'partial');
+ assert.equal(app(mh,'friends').verdict,'partial');
+ const f=populated();f.failed=['checks'];
+ assert.equal(app(L.model(f),'friends').verdict,'partial');
+});
+test('missing reports and failed / incomplete findings never give green',()=>{
+ const noHealth=populated();noHealth.watermarks=noHealth.watermarks.filter(w=>w.kind!=='data_health');
+ assert.ok(app(L.model(noHealth),'friends').gaps.includes('health_report_none'));
+ assert.notEqual(app(L.model(noHealth),'friends').verdict,'ok');
+ const ff=populated();ff.findings=null;ff.failed=['findings'];
+ const m=L.model(ff);
+ assert.equal(app(m,'friends').verdict,'unknown');
+ assert.equal(m.incomplete.findings,true);
+ const fi=populated();fi.complete.findings=false;
+ assert.ok(app(L.model(fi),'friends').gaps.includes('findings_incomplete'));
+ assert.equal(app(L.model(fi),'friends').verdict,'partial');
+ // A tab with no check in the current report blocks green.
+ const tab=populated();tab.checks=tab.checks.filter(c=>c.check_id!=='inspect.friends.desktop.view.archive');
+ for(const i of tab.inspections)i.checks_count=tab.checks.filter(c=>c.inspection_id===i.id).length;
+ assert.equal(app(L.model(tab),'friends').verdict,'partial');
+ assert.ok(app(L.model(tab),'friends').gaps.includes('views_untested'));
+});
+test('derived Friends coverage checks count in the overall status',()=>{
+ const drop=populated();drop.derived=[{...drop.derived[0],state:'warning',reason:'coverage_dropped'}];drop.inspections.find(i=>i.id===IDS.HEALTH_NOW).derived_summary={warning:1};
+ assert.equal(app(L.model(drop),'friends').verdict,'warning');
+ const none=populated();none.derived=[];none.inspections.find(i=>i.id===IDS.HEALTH_NOW).derived_summary={};
+ assert.ok(app(L.model(none),'friends').gaps.includes('coverage_not_compared'));
+ assert.equal(app(L.model(none),'friends').verdict,'partial');
+ const lost=populated();lost.derived=[];   // summary still says one derived check exists
+ assert.ok(app(L.model(lost),'friends').gaps.includes('coverage_unavailable'));
+ const failed=populated();failed.failed=['derived'];
+ assert.ok(app(L.model(failed),'friends').gaps.includes('coverage_unavailable'));
+});
+test('sync diagnostics: each server reason separately, every run with its id and code',()=>{
  assert.match(L.syncSummary({state:'rate_limited'}),/1 ανά λεπτό/);
- assert.match(L.syncSummary({state:'unavailable'}),/δεν είναι διαθέσιμος/);
+ assert.match(L.syncSummary({state:'unavailable',error:'owner_not_configured'}),/PAPERWORLD_OWNER_ID/);
+ assert.match(L.syncSummary({state:'unavailable',error:'credentials_unavailable'}),/διαπιστευτήρια/);
+ assert.match(L.syncSummary({state:'unavailable',error:'ingest_unavailable'}),/διακόπηκε/);
+ assert.match(L.syncSummary({state:'unavailable',error:'other_code'}),/other_code/);
+ assert.match(L.syncSummary({state:'session'}),/έληξε/);
+ assert.match(L.syncSummary({state:'owner_changed'}),/δεν στάλθηκε/);
  assert.match(L.syncSummary({state:'done',results:[]}),/Δεν βρέθηκαν νέα/);
- assert.equal(L.syncSummary({state:'done',results:[{state:'applied'},{state:'applied'},{state:'rejected'}]}),'Συγχρονισμός: Εφαρμόστηκαν 2 · Απορρίφθηκαν 1.');
+ const r={state:'done',results:[{workflow:'luna-data-health.yml',runId:11,state:'applied',error:null},
+  {workflow:'luna-app-inspector.yml',runId:12,state:'deferred',error:'time_budget_exhausted'},
+  {workflow:'luna-app-inspector.yml',runId:13,state:'rejected',error:'artifact_digest_mismatch'},
+  {workflow:'luna-data-health.yml',runId:null,state:'rejected',error:'runs_unreadable'}]};
+ assert.equal(L.syncSummary(r),'Συγχρονισμός: Εφαρμόστηκαν 1 · Αναβλήθηκαν (όριο χρόνου) 1 · Απορρίφθηκαν 2.');
+ assert.deepEqual(L.syncDetails(r).map(x=>[x.state,x.text]),[
+  ['rejected','Απορρίφθηκαν · App Inspector · run 13 · artifact_digest_mismatch'],
+  ['rejected','Απορρίφθηκαν · Data Health · run — · runs_unreadable'],
+  ['deferred','Αναβλήθηκαν (όριο χρόνου) · App Inspector · run 12 · time_budget_exhausted'],
+  ['applied','Εφαρμόστηκαν · Data Health · run 11']]);
+ assert.deepEqual(L.syncDetails({state:'rate_limited'}),[]);
  assert.match(L.syncSummary(null),/απέτυχε/);
 });
 test('evidence rendering keeps only flat values and shortens SHAs',()=>{
@@ -122,46 +194,94 @@ function client(handler){
   return {ok:status>=200&&status<300,status,json:async()=>body,text:async()=>JSON.stringify(body)}};
  return {c:createClient({fetcher,storage}),calls};
 }
-test('lunaHealth reads only the owner\'s rows, bounded, and checks only known reports',async()=>{
- const {c,calls}=client(url=>{
-  if(url.includes('paperworld_luna_watermarks_v1'))return [200,[{kind:'app_inspection',inspection_id:IDS.APP_NOW},{kind:'data_health',inspection_id:'not-a-uuid'}]];
-  if(url.includes('paperworld_luna_findings_v1'))return [200,[{status:'open',last_inspection_id:IDS.HEALTH_NOW},{status:'resolved',last_inspection_id:IDS.APP_OLD}]];
-  return [200,[]];
- });
+// A fake PostgREST that honours limit/offset but caps every page at `cap` rows (server max rows).
+function rest(tables,{cap=1000,fail=[]}={}){
+ return url=>{
+  const u=new URL(url),t=u.pathname.split('/').pop();
+  if(fail.includes(t))return [500,{message:'synthetic'}];
+  let rows=(tables[t]||[]).slice();
+  const ins=u.searchParams.get('inspection_id')||u.searchParams.get('id');
+  if(ins&&ins.startsWith('in.(')){const set=new Set(ins.slice(4,-1).split(','));const k=u.searchParams.get('inspection_id')?'inspection_id':'id';rows=rows.filter(r=>set.has(r[k]))}
+  const off=Number(u.searchParams.get('offset')||0),lim=Number(u.searchParams.get('limit')||1e9);
+  return [200,rows.slice(off,off+Math.min(lim,cap))];
+ };
+}
+test('lunaHealth reads only the owner\'s rows, pages past the server cap, and fetches the current reports by exact id',async()=>{
+ const checks=Array.from({length:23},(_,i)=>({inspection_id:IDS.APP_NOW,check_id:'c'+String(i).padStart(2,'0')}));
+ const {c,calls}=client(rest({paperworld_luna_watermarks_v1:[{kind:'app_inspection',inspection_id:IDS.APP_NOW},{kind:'data_health',inspection_id:'not-a-uuid'}],
+  paperworld_luna_inspections_v1:[{id:IDS.APP_NOW,kind:'app_inspection',checks_count:23}],
+  paperworld_luna_findings_v1:[{status:'open',last_inspection_id:IDS.HEALTH_NOW},{status:'resolved',last_inspection_id:IDS.APP_OLD}],
+  paperworld_luna_checks_v1:checks},{cap:7}));
  const d=await c.lunaHealth();
- assert.deepEqual(Object.keys(d).sort(),['causes','checks','derived','findings','inspections','snapshots','transitions','watermarks']);
- const rest=calls.filter(x=>x.url.includes('/rest/v1/'));
- assert.equal(rest.length,8);
- for(const x of rest){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/limit=\d+/);assert.equal(x.opts.method,'GET');assert.equal(x.opts.headers.Authorization,'Bearer synthetic')}
- const checks=rest.find(x=>x.url.includes('paperworld_luna_checks_v1')).url;
- assert.ok(checks.includes('inspection_id=in.('+IDS.APP_NOW+','+IDS.HEALTH_NOW+')'),checks);
- assert.ok(!checks.includes('not-a-uuid')&&!checks.includes(IDS.APP_OLD));
+ assert.equal(d.checks.length,23,'all pages read despite the 7-row cap');
+ assert.equal(d.complete.checks,true);
+ assert.deepEqual(d.failed,[]);
+ assert.deepEqual(d.current.map(i=>i.id),[IDS.APP_NOW]);
+ const restCalls=calls.filter(x=>x.url.includes('/rest/v1/'));
+ for(const x of restCalls){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/[?&]limit=\d+&offset=\d+/);assert.match(x.url,/order=/);assert.equal(x.opts.method,'GET')}
+ const cur=restCalls.find(x=>x.url.includes('paperworld_luna_inspections_v1')&&x.url.includes('id=in.'));
+ assert.ok(cur.url.includes('id=in.('+IDS.APP_NOW+')'),'current report fetched by its watermark id');
+ const ck=restCalls.find(x=>x.url.includes('paperworld_luna_checks_v1')).url;
+ assert.ok(ck.includes('inspection_id=in.('+IDS.APP_NOW+','+IDS.HEALTH_NOW+')'),ck);
+ assert.ok(!ck.includes('not-a-uuid')&&!ck.includes(IDS.APP_OLD));
+ assert.match(ck,/order=inspection_id\.asc,check_id\.asc/,'a total order for stable pages');
+});
+test('pagination is bounded: more rows than the bound -> incomplete; a failed section is reported, not hidden',async()=>{
+ const findings=Array.from({length:2005},(_,i)=>({id:String(i),status:'resolved',last_inspection_id:null}));
+ const {c}=client(rest({paperworld_luna_findings_v1:findings},{fail:['paperworld_luna_snapshots_v1']}));
+ const d=await c.lunaHealth();
+ assert.equal(d.findings.length,2000);
+ assert.equal(d.complete.findings,false);
+ assert.deepEqual(d.failed,['snapshots']);
+ assert.equal(d.snapshots,null);
+ const m=L.model(d);
+ assert.equal(m.incomplete.findings,true);
+ assert.ok(m.apps.every(a=>a.verdict!=='ok'));
 });
 test('lunaHealth with no reports skips the checks queries',async()=>{
  const {c,calls}=client(()=>[200,[]]);
- await c.lunaHealth();
+ const d=await c.lunaHealth();
  assert.ok(!calls.some(x=>x.url.includes('paperworld_luna_checks_v1')));
+ assert.equal(L.model(d).empty,true);
 });
-test('lunaSync posts one ingest request and maps the server answers',async()=>{
- const answers=[[429,{error:'rate_limited'}],[503,{error:'owner_not_configured'}],[403,{error:'owner_only'}],[500,{}],
-  [200,{state:'done',results:[{workflow:'luna-data-health.yml',runId:9,state:'applied'},{workflow:'luna-app-inspector.yml',runId:8,state:'weird',error:'x'}]}]];
+test('lunaSync is bound to the owner who pressed it and maps every server answer',async()=>{
+ const answers=[[429,{error:'rate_limited'}],[503,{error:'owner_not_configured'}],[503,{error:'credentials_unavailable'}],[503,{error:'<script>'}],[403,{error:'owner_only'}],[500,{}],
+  [200,{state:'done',results:[{workflow:'luna-data-health.yml',runId:9,state:'applied'},{workflow:'luna-app-inspector.yml',runId:8,state:'deferred',error:'time_budget_exhausted'},
+   {workflow:'luna-app-inspector.yml',runId:7,state:'rejected',error:'artifact_digest_mismatch'},{workflow:'luna-app-inspector.yml',runId:6,state:'weird'}]}]];
  const {c,calls}=client(()=>answers.shift());
- assert.deepEqual(await c.lunaSync(),{state:'rate_limited'});
- assert.deepEqual(await c.lunaSync(),{state:'unavailable',error:'owner_not_configured'});
- assert.deepEqual(await c.lunaSync(),{state:'forbidden'});
- assert.deepEqual(await c.lunaSync(),{state:'failed'});
- const done=await c.lunaSync();
- assert.equal(done.state,'done');assert.deepEqual(done.results.map(r=>r.state),['applied','rejected']);
- for(const x of calls){assert.equal(x.url,'https://jrevhzvrgenucuozjowm.supabase.co/functions/v1/paperworld-luna-health');assert.equal(x.opts.method,'POST');assert.equal(x.opts.body,'{"action":"ingest"}');assert.equal(x.opts.redirect,'error')}
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'rate_limited'});
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'unavailable',error:'owner_not_configured'});
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'unavailable',error:'credentials_unavailable'});
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'unavailable',error:null},'unsafe codes are dropped');
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'forbidden'});
+ assert.deepEqual(await c.lunaSync(OWNER),{state:'failed'});
+ const done=await c.lunaSync(OWNER);
+ assert.deepEqual(done.results,[{workflow:'luna-data-health.yml',runId:9,state:'applied',error:null},
+  {workflow:'luna-app-inspector.yml',runId:8,state:'deferred',error:'time_budget_exhausted'},
+  {workflow:'luna-app-inspector.yml',runId:7,state:'rejected',error:'artifact_digest_mismatch'},
+  {workflow:'luna-app-inspector.yml',runId:6,state:'rejected',error:'unknown_state'}]);
+ for(const x of calls){assert.equal(x.url,'https://jrevhzvrgenucuozjowm.supabase.co/functions/v1/paperworld-luna-health');assert.equal(x.opts.method,'POST');assert.equal(x.opts.body,'{"action":"ingest"}');assert.equal(x.opts.redirect,'error');assert.equal(x.opts.headers.Authorization,'Bearer synthetic')}
+ // Another owner: nothing is sent.
+ const n=calls.length;
+ assert.deepEqual(await c.lunaSync('22222222-2222-4222-8222-222222222222'),{state:'owner_changed'});
+ assert.equal(calls.length,n);
+ // 401: reported, never retried with a refreshed / different session.
+ const {c:c401,calls:k401}=client(()=>[401,{error:'unauthorized'}]);
+ assert.deepEqual(await c401.lunaSync(OWNER),{state:'session'});
+ assert.equal(k401.length,1);
  const {c:offline}=client(()=>{throw Error('offline')});
- assert.deepEqual(await offline.lunaSync(),{state:'network'});
+ assert.deepEqual(await offline.lunaSync(OWNER),{state:'network'});
 });
-test('triage only sends acknowledged / in_progress for a real finding id',async()=>{
+test('triage goes through the owner-bound write: no call for another owner, no retry after 401',async()=>{
  const {c,calls}=client(()=>[200,'acknowledged']);
- await c.lunaSetFindingStatus(IDS.APP_NOW,'acknowledged');
+ await c.lunaSetFindingStatus(OWNER,IDS.APP_NOW,'acknowledged');
  assert.match(calls[0].url,/rpc\/paperworld_luna_set_finding_status_v1$/);
  assert.deepEqual(JSON.parse(calls[0].opts.body),{p_finding:IDS.APP_NOW,p_status:'acknowledged'});
- await assert.rejects(c.lunaSetFindingStatus(IDS.APP_NOW,'resolved'));
- await assert.rejects(c.lunaSetFindingStatus('x','in_progress'));
+ await assert.rejects(c.lunaSetFindingStatus(OWNER,IDS.APP_NOW,'resolved'));
+ await assert.rejects(c.lunaSetFindingStatus(OWNER,'x','in_progress'));
+ await assert.rejects(c.lunaSetFindingStatus('22222222-2222-4222-8222-222222222222',IDS.APP_NOW,'in_progress'),/Owner changed/);
  assert.equal(calls.length,1);
+ const {c:c401,calls:k}=client(()=>[401,{message:'JWT expired'}]);
+ await assert.rejects(c401.lunaSetFindingStatus(OWNER,IDS.APP_NOW,'in_progress'),/401/);
+ assert.equal(k.length,1,'no automatic retry');
 });

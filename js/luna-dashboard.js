@@ -74,11 +74,6 @@ function tone(c){
  if(c.state==='ok')return 'ok';
  return ['fail','warning','stale'].includes(c.state)?c.state:'unknown';
 }
-function currentInspection(data,kind){
- const ins=arr(data.inspections);
- const w=arr(data.watermarks).find(x=>x&&x.kind===kind);
- return (w&&ins.find(i=>i.id===w.inspection_id))||ins.filter(i=>i.kind===kind&&i.applied).sort(byTimeDesc('generated_at'))[0]||null;
-}
 function verifiedVersion(inspections,app){
  for(const i of arr(inspections).filter(x=>x.kind==='app_inspection').sort(byTimeDesc('generated_at'))){
   const s=obj(obj(i.sources)[app]);
@@ -86,7 +81,8 @@ function verifiedVersion(inspections,app){
  }
  return null;
 }
-function versionNow(inspection,app){
+function versionNow(inspection,app,currentState='ok'){
+ if(currentState==='unavailable')return {state:'limit',label:'Η τρέχουσα επιθεώρηση εφαρμογής δεν είναι διαθέσιμη.'};
  if(!inspection)return {state:'none',label:'Δεν υπάρχει ακόμη επιθεώρηση εφαρμογής.'};
  const s=obj(inspection.sources)[app];
  if(!s)return {state:'none',label:'Η τελευταία επιθεώρηση δεν κάλυψε αυτή την εφαρμογή.'};
@@ -96,46 +92,91 @@ function versionNow(inspection,app){
  if(s.inspectedSha!==s.latestMainSha||s.inspectedSha!==s.inventorySha)return {state:'limit',label:'Ελέγχθηκε έκδοση διαφορετική από το τελευταίο main.'};
  return {state:'ok',label:'Ελέγχθηκε η τελευταία έκδοση του main.'};
 }
+// The current report per kind is ONLY the one its watermark names, fetched by exact id.
+// state: ok | none (nothing applied yet) | unavailable (watermark unreadable, or its report missing)
+function currentInspection(data,kind){
+ const d=obj(data),failed=arr(d.failed);
+ if(failed.includes('watermarks')||!Array.isArray(d.watermarks))return {state:'unavailable',inspection:null};
+ const w=d.watermarks.find(x=>x&&x.kind===kind);
+ if(!w)return {state:'none',inspection:null};
+ const pool=[...arr(d.current),...arr(d.inspections)];
+ const i=pool.find(x=>x&&x.id===w.inspection_id&&x.kind===kind);
+ return i?{state:'ok',inspection:i}:{state:'unavailable',inspection:null};
+}
+// Gaps: why a result may not be shown as complete. Any gap blocks a green verdict.
+const GAPS=Object.freeze({app_report_none:'Δεν υπάρχει ακόμη επιθεώρηση εφαρμογής',app_report_unavailable:'Η τρέχουσα επιθεώρηση εφαρμογής δεν είναι διαθέσιμη',
+ app_not_inspected:'Η τελευταία επιθεώρηση δεν κάλυψε αυτή την εφαρμογή',health_report_none:'Δεν υπάρχει ακόμη report Data Health',
+ health_report_unavailable:'Το τρέχον report Data Health δεν είναι διαθέσιμο',app_checks_incomplete:'Οι έλεγχοι της επιθεώρησης φορτώθηκαν ελλιπώς',
+ health_checks_incomplete:'Οι έλεγχοι του Data Health φορτώθηκαν ελλιπώς',findings_unavailable:'Τα προβλήματα δεν φορτώθηκαν',
+ findings_incomplete:'Τα προβλήματα φορτώθηκαν ελλιπώς',views_untested:'Καρτέλες χωρίς επαληθευμένο έλεγχο',inspector_limits:'Περιορισμοί του Inspector',
+ coverage_not_compared:'Η κάλυψη Friends δεν συγκρίθηκε ακόμη',coverage_unavailable:'Οι παράγωγοι έλεγχοι κάλυψης δεν φορτώθηκαν πλήρως'});
 function model(data,now=new Date()){
- const d=obj(data);
- const inspections=arr(d.inspections).slice().sort(byTimeDesc('generated_at'));
- const findings=arr(d.findings),checks=arr(d.checks);
- const empty=inspections.length===0&&findings.length===0;
- const cur={data_health:currentInspection(d,'data_health'),app_inspection:currentInspection(d,'app_inspection')};
+ const d=obj(data),failed=arr(d.failed),complete=obj(d.complete);
+ const cur0={data_health:currentInspection(d,'data_health'),app_inspection:currentInspection(d,'app_inspection')};
+ const cur={data_health:cur0.data_health.inspection,app_inspection:cur0.app_inspection.inspection};
+ const seenIds=new Set();
+ const inspections=[...arr(d.inspections),...arr(d.current)].filter(i=>i&&!seenIds.has(i.id)&&seenIds.add(i.id)).sort(byTimeDesc('generated_at'));
+ const findings=arr(d.findings),checks=arr(d.checks),derived=arr(d.derived);
+ const findingsOk=!failed.includes('findings')&&Array.isArray(d.findings);
+ const empty=inspections.length===0&&findings.length===0&&findingsOk&&cur0.data_health.state==='none'&&cur0.app_inspection.state==='none'&&!failed.length;
  const currentChecks=k=>cur[k]?checks.filter(c=>c.inspection_id===cur[k].id):[];
  const appChecks=currentChecks('app_inspection'),healthChecks=currentChecks('data_health');
+ // Completeness: the stored count of checks (and of derived checks) must all be loaded.
+ const checksLoaded=!failed.includes('checks')&&Array.isArray(d.checks);
+ const derivedLoaded=!failed.includes('derived')&&Array.isArray(d.derived);
+ const expectedDerived=i=>Object.values(obj(i.derived_summary)).reduce((n,v)=>n+(Number.isSafeInteger(v)?v:0),0);
+ const incomplete={
+  app_inspection:!!cur.app_inspection&&(!checksLoaded||appChecks.length!==cur.app_inspection.checks_count),
+  data_health:!!cur.data_health&&(!checksLoaded||healthChecks.length!==cur.data_health.checks_count)};
+ const healthDerived=cur.data_health?derived.filter(x=>x.inspection_id===cur.data_health.id):[];
+ const derivedIncomplete=!!cur.data_health&&(!derivedLoaded||healthDerived.length!==expectedDerived(cur.data_health));
  const evidenceOf=new Map(checks.map(c=>[c.inspection_id+'|'+c.check_id,obj(c.evidence)]));
  const live=findings.filter(f=>f.status!=='resolved');
  const problems=live.map(f=>({...f,label:checkLabel(f.check_id,f.area),evidence:evidenceOf.get(f.last_inspection_id+'|'+f.check_id)||null}))
   .sort((a,b)=>(SEVERITY_RANK[a.state]??9)-(SEVERITY_RANK[b.state]??9)||String(b.last_seen_at).localeCompare(String(a.last_seen_at)));
  const byStatus=Object.fromEntries(STATUS_ORDER.map(s=>[s,problems.filter(f=>f.status===s)]));
  const resolved=findings.filter(f=>f.status==='resolved').sort(byTimeDesc('resolved_at')).slice(0,15).map(f=>({...f,label:checkLabel(f.check_id,f.area)}));
+ const coverageNow=healthDerived.find(x=>x.check_id==='friends.coverage_history')||null;
  const apps=Object.keys(APPS).map(app=>{
   const mine=[...appChecks,...healthChecks].filter(c=>c.repo===app),tones=mine.map(tone);
   const open=problems.filter(f=>f.repo===app);
   const count=t=>tones.filter(x=>x===t).length;
   const limited=tones.filter(t=>LIMIT_TONES.includes(t)).length;
-  let verdict;
-  if(open.some(f=>f.state==='fail'))verdict='fail';
-  else if(open.length)verdict='warning';
-  else if(!mine.length)verdict='none';
-  else if(limited)verdict=count('ok')?'partial':'unknown';
-  else verdict='ok';
   const grid=v=>Object.keys(VIEWPORTS).map(vp=>{const c=appChecks.find(x=>x.check_id==='inspect.'+app+'.'+vp+'.'+v);return {viewport:vp,tone:tone(c),check:c||null}});
   const seen=new Set(appChecks.map(c=>parseCheckId(c.check_id)).filter(p=>p&&p.app===app&&p.view).map(p=>p.view));
   const views=[...new Set([...Object.keys(VIEWS[app]),...seen])].map(v=>({id:v,label:VIEWS[app][v]||v,cells:grid('view.'+v)}));
   const steps=Object.keys(STEPS).map(s=>({id:s,label:STEPS[s],cells:grid(s)}));
-  return {app,name:APPS[app],verdict,openCount:open.length,ok:count('ok'),limited,
-   tested:appChecks.some(c=>c.repo===app),views,steps,
-   deployment:appChecks.find(c=>c.check_id==='deployment.'+app)||null,
-   version:{verified:verifiedVersion(inspections,app),now:versionNow(cur.app_inspection,app)}};
+  const tested=appChecks.some(c=>c.repo===app);
+  const gaps=[];
+  const st=cur0.app_inspection.state;
+  if(st!=='ok')gaps.push(st==='none'?'app_report_none':'app_report_unavailable');
+  else if(!tested)gaps.push('app_not_inspected');
+  if(cur0.data_health.state!=='ok')gaps.push(cur0.data_health.state==='none'?'health_report_none':'health_report_unavailable');
+  if(incomplete.app_inspection)gaps.push('app_checks_incomplete');
+  if(incomplete.data_health)gaps.push('health_checks_incomplete');
+  if(!findingsOk)gaps.push('findings_unavailable');else if(complete.findings===false)gaps.push('findings_incomplete');
+  if(views.some(v=>v.cells.some(c=>c.tone!=='ok'&&c.tone!=='fail')))gaps.push('views_untested');
+  if(limited)gaps.push('inspector_limits');
+  if(app==='friends'&&cur.data_health){if(derivedIncomplete)gaps.push('coverage_unavailable');else if(!coverageNow)gaps.push('coverage_not_compared')}
+  const failCheck=mine.some(c=>tone(c)==='fail');
+  const warnCheck=mine.some(c=>['warning','stale'].includes(tone(c)))||(app==='friends'&&coverageNow?.state==='warning');
+  let verdict;
+  if(open.some(f=>f.state==='fail')||failCheck)verdict='fail';
+  else if(open.length||warnCheck)verdict='warning';
+  else if(!findingsOk||(!mine.length&&gaps.length))verdict=mine.length?'unknown':'none';
+  else if(gaps.length)verdict=count('ok')?'partial':'unknown';
+  else verdict='ok';
+  return {app,name:APPS[app],verdict,gaps,openCount:open.length,ok:count('ok'),limited,
+   tested,views,steps,deployment:appChecks.find(c=>c.check_id==='deployment.'+app)||null,
+   version:{verified:verifiedVersion(inspections,app),now:versionNow(cur.app_inspection,app,cur0.app_inspection.state)}};
  });
  const areas=[...new Set([...Object.keys(AREAS),...healthChecks.map(c=>c.area)])].map(a=>{
   const list=healthChecks.filter(c=>c.area===a).map(c=>({...c,tone:tone(c),label:checkLabel(c.check_id,c.area)}));
   const has=t=>list.some(c=>c.tone===t);
   const counts=Object.fromEntries(['ok','fail','warning','stale'].map(t=>[t,list.filter(c=>c.tone===t).length]));
   counts.limited=list.filter(c=>LIMIT_TONES.includes(c.tone)).length;
-  const verdict=!list.length?'none':has('fail')?'fail':has('warning')||has('stale')?'warning':counts.limited?(counts.ok?'partial':'unknown'):'ok';
+  let verdict=!list.length?'none':has('fail')?'fail':has('warning')||has('stale')?'warning':counts.limited?(counts.ok?'partial':'unknown'):'ok';
+  if(incomplete.data_health&&verdict==='ok')verdict='partial';   // never a full OK on truncated data
   return {area:a,label:AREAS[a]||human(a),verdict,counts,checks:list};
  });
  const limitations=[...appChecks,...healthChecks].map(c=>({...c,tone:tone(c)})).filter(c=>LIMIT_TONES.includes(c.tone))
@@ -143,8 +184,9 @@ function model(data,now=new Date()){
  const findingLabel=new Map(findings.map(f=>[f.id,checkLabel(f.check_id,f.area)]));
  const transitions=arr(d.transitions).slice().sort(byTimeDesc('observed_at')).slice(0,60).map(t=>({...t,label:findingLabel.get(t.finding_id)||'Πρόβλημα εκτός προβολής'}));
  const snapshots=arr(d.snapshots).slice().sort((a,b)=>String(a.generated_at).localeCompare(String(b.generated_at)));
- const coverageNow=arr(d.derived).find(x=>x.check_id==='friends.coverage_history'&&cur.data_health&&x.inspection_id===cur.data_health.id)||null;
- return {empty,generatedAt:now.toISOString(),current:cur,apps,areas,problems,byStatus,resolved,limitations,
+ return {empty,generatedAt:now.toISOString(),current:cur,currentState:{data_health:cur0.data_health.state,app_inspection:cur0.app_inspection.state},
+  incomplete:{...incomplete,derived:derivedIncomplete,findings:!findingsOk||complete.findings===false},failed:failed.slice(),
+  apps,areas,problems,byStatus,resolved,limitations,
   inspections:inspections.slice(0,30),transitions,causes:arr(d.causes).slice(0,20),snapshots,coverageNow};
 }
 function evidenceLines(e){
@@ -160,16 +202,32 @@ function evidenceLines(e){
  }
  return out;
 }
+const SERVER=Object.freeze({owner_not_configured:'Ο server δεν έχει ρυθμισμένο ιδιοκτήτη (PAPERWORLD_OWNER_ID). Δεν άλλαξε τίποτα.',
+ credentials_unavailable:'Ο server δεν έχει τα διαπιστευτήρια που χρειάζεται (GitHub / Supabase). Δεν άλλαξε τίποτα.',
+ ingest_unavailable:'Η εισαγωγή διακόπηκε στον server. Ανανέωσε για να δεις τι αποθηκεύτηκε.'});
 function syncSummary(r){
  if(!r)return 'Ο συγχρονισμός απέτυχε.';
  if(r.state==='rate_limited')return 'Πολλές προσπάθειες. Δοκίμασε ξανά σε λίγο (όριο: 1 ανά λεπτό, 12 ανά ώρα).';
  if(r.state==='forbidden')return 'Ο συγχρονισμός επιτρέπεται μόνο στον ιδιοκτήτη.';
- if(r.state==='unavailable')return 'Ο συγχρονισμός δεν είναι διαθέσιμος τώρα. Δεν άλλαξε τίποτα.';
+ if(r.state==='session')return 'Η σύνδεσή σου έληξε. Συνδέσου ξανά· δεν έγινε δεύτερη προσπάθεια.';
+ if(r.state==='owner_changed')return 'Ο λογαριασμός άλλαξε. Ο συγχρονισμός δεν στάλθηκε.';
+ if(r.state==='unavailable')return SERVER[r.error]||'Ο συγχρονισμός δεν είναι διαθέσιμος τώρα ('+(r.error||'χωρίς κωδικό')+'). Δεν άλλαξε τίποτα.';
  if(r.state==='network')return 'Δεν υπάρχει σύνδεση. Δεν άλλαξε τίποτα.';
  if(r.state!=='done')return 'Ο συγχρονισμός απέτυχε. Δεν άλλαξε τίποτα.';
  if(!r.results.length)return 'Δεν βρέθηκαν νέα ολοκληρωμένα runs.';
  const counts=new Map();for(const x of r.results)counts.set(x.state,(counts.get(x.state)||0)+1);
  return 'Συγχρονισμός: '+[...counts].map(([s,n])=>(SYNC[s]||s)+' '+n).join(' · ')+'.';
+}
+// One line per run: what happened, which workflow and run, and the server's exact reason code.
+// Rejected and deferred runs first, so a problem is never hidden behind a count.
+const SYNC_SHORT=Object.freeze({applied:'Εφαρμόστηκε',duplicate:'Διπλό',stored_not_applied:'Ιστορικό',already_stored:'Υπάρχει ήδη',deferred:'Αναβλήθηκε',rejected:'Απορρίφθηκε'});
+const SYNC_ORDER=Object.freeze({rejected:0,deferred:1,stored_not_applied:2,applied:3,duplicate:4,already_stored:5});
+function syncDetails(r){
+ if(!r||r.state!=='done')return [];
+ return r.results.slice().sort((a,b)=>(SYNC_ORDER[a.state]??9)-(SYNC_ORDER[b.state]??9)).map(x=>({state:x.state,
+  tone:x.state==='rejected'?'fail':x.state==='deferred'?'warning':x.state==='applied'?'ok':'none',
+  text:(SYNC[x.state]||x.state)+' · '+(KINDS[x.workflow==='luna-data-health.yml'?'data_health':x.workflow==='luna-app-inspector.yml'?'app_inspection':'']||x.workflow)+
+   ' · run '+(x.runId??'—')+(x.error?' · '+x.error:'')}));
 }
 const pad=n=>String(n).padStart(2,'0');
 function when(v){
@@ -192,14 +250,15 @@ function mount(host,ui){
  const syncBtn=btn('Συγχρονισμός αποτελεσμάτων',()=>void sync(),'pw-btn-primary');syncBtn.dataset.lunaSync='';
  const reload=btn('Ανανέωση προβολής',()=>void load());
  const actions=el('div','pw-luna-actions');actions.append(syncBtn,reload);
+ const syncLog=el('div','pw-luna-list pw-luna-sync');syncLog.hidden=true;
  const out=el('div','pw-luna-body');
- host.append(header,actions,status,out);
- let busy=false,last=null,cooldownTimer=null;
+ host.append(header,actions,status,syncLog,out);
+ let busy=false,last=null,cooldownTimer=null,generation=0;
  let lastSync=0;try{lastSync=Number(host.ownerDocument.defaultView.localStorage.getItem(SYNC_KEY))||0}catch(_){}
  const card=(title,hint)=>{const b=el('section','pw-dave-card pw-luna-card');b.append(el('h3','pw-dave-heading',title));if(hint)b.append(el('p','pw-section-hint',hint));out.append(b);return b};
  const chip=(t,text)=>{const c=el('span','pw-luna-chip',text||TONES[t]||t);c.dataset.tone=t;return c};
  const VERDICT={fail:['fail','Ανοιχτά προβλήματα'],warning:['warning','Θέλει προσοχή'],ok:['ok','Χωρίς ανοιχτά προβλήματα'],
-  partial:['limit','Χωρίς ανοιχτά προβλήματα · μερική κάλυψη'],unknown:['unknown','Δεν κρίθηκε'],none:['none','Χωρίς δεδομένα']};
+  partial:['limit','Ελλιπής κάλυψη · όχι πλήρες OK'],unknown:['unknown','Δεν κρίθηκε'],none:['none','Χωρίς δεδομένα']};
  function cooldownLeft(){return Math.max(0,lastSync+SYNC_COOLDOWN_MS-Date.now())}
  function paintSync(){
   clearTimeout(cooldownTimer);const left=cooldownLeft();
@@ -230,13 +289,15 @@ function mount(host,ui){
    for(const [n,l] of [[a.openCount,'Προβλήματα'],[a.ok,'OK'],[a.limited,'Περιορισμοί']]){
     const s=el('div','pw-dave-stat');s.append(el('strong','',String(n)),el('span','',l));stats.append(s)}
    x.append(stats);
+   if(a.gaps.length){const g=el('ul','pw-luna-gaps');g.setAttribute('aria-label','Γιατί δεν είναι πλήρες');for(const k of a.gaps){const li=el('li','',GAPS[k]||k);li.dataset.gap=k;g.append(li)}x.append(g)}
    const v=a.version;
    x.append(el('p','pw-section-hint',v.verified?'Τελευταία επαληθευμένη έκδοση: '+v.verified.sha.slice(0,7)+' · '+when(v.verified.at):'Καμία επαληθευμένη έκδοση ακόμη.'));
    const now=el('p','pw-luna-version');now.append(chip(v.now.state==='ok'?'ok':v.now.state==='none'?'none':'limit',v.now.state==='ok'?'Έκδοση OK':v.now.state==='none'?'Χωρίς έλεγχο':'Έκδοση μη επαληθευμένη'),doc.createTextNode(' '+v.now.label));
    x.append(now);grid.append(x);
   }
   const meta=el('p','pw-section-hint');
-  meta.textContent='Data Health: '+(m.current.data_health?when(m.current.data_health.generated_at):'—')+' · App Inspector: '+(m.current.app_inspection?when(m.current.app_inspection.generated_at):'—');
+  const at=k=>m.current[k]?when(m.current[k].generated_at):m.currentState[k]==='unavailable'?'μη διαθέσιμο':'—';
+  meta.textContent='Data Health: '+at('data_health')+' · App Inspector: '+at('app_inspection');
   b.append(meta);
  }
  function paintTabs(m){
@@ -244,7 +305,9 @@ function mount(host,ui){
   const legend=el('div','pw-luna-legend');for(const t of ['ok','fail','limit','not_tested','blocked','inspector','none'])legend.append(chip(t));b.append(legend);
   for(const a of m.apps){
    const sec=el('div','pw-luna-tabs');sec.dataset.app=a.app;sec.append(el('h4','',a.name));
-   if(!a.tested)sec.append(el('p','pw-empty','Δεν υπάρχει ακόμη επιθεώρηση για αυτή την εφαρμογή.'));
+   if(m.currentState.app_inspection==='unavailable')sec.append(el('p','pw-empty','Η τρέχουσα επιθεώρηση δεν είναι διαθέσιμη. Δεν εμφανίζεται παλαιότερη στη θέση της.'));
+   else if(!a.tested)sec.append(el('p','pw-empty','Δεν υπάρχει ακόμη επιθεώρηση για αυτή την εφαρμογή.'));
+   else if(m.incomplete.app_inspection)sec.append(el('p','pw-section-hint','Οι έλεγχοι φορτώθηκαν ελλιπώς.'));
    const head=el('div','pw-luna-row pw-luna-row-head');head.append(el('span','pw-luna-row-label','Καρτέλα'),el('span','',VIEWPORTS.mobile),el('span','',VIEWPORTS.desktop));
    sec.append(head);for(const v of a.views)sec.append(cellRow(v.label,v.cells));
    const more=el('details','pw-dave-details');more.append(el('summary','','Γενικοί έλεγχοι'));
@@ -254,7 +317,8 @@ function mount(host,ui){
  }
  function paintAreas(m){
   const b=card('Data Health ανά κατηγορία','Από το τελευταίο εφαρμοσμένο report Data Health.');
-  if(!m.current.data_health)b.append(el('p','pw-empty','Δεν υπάρχει ακόμη report Data Health.'));
+  if(!m.current.data_health)b.append(el('p','pw-empty',m.currentState.data_health==='unavailable'?'Το τρέχον report Data Health δεν είναι διαθέσιμο. Δεν εμφανίζεται παλαιότερο στη θέση του.':'Δεν υπάρχει ακόμη report Data Health.'));
+  else if(m.incomplete.data_health)b.append(el('p','pw-section-hint','Οι έλεγχοι φορτώθηκαν ελλιπώς· καμία κατηγορία δεν εμφανίζεται ως πλήρες OK.'));
   const list=el('div','pw-luna-areas');b.append(list);
   for(const a of m.areas){
    const d=el('details','pw-luna-area');d.dataset.area=a.area;const s=el('summary');const [t,text]=VERDICT[a.verdict];
@@ -266,7 +330,7 @@ function mount(host,ui){
  }
  async function triage(f,next,button){
   if(!same()||busy)return;busy=true;button.disabled=true;status.textContent='Αποθήκευση…';
-  try{await ui.lunaSetFindingStatus(f.id,next);if(same())status.textContent='Η κατάσταση άλλαξε σε «'+STATUS[next]+'».'}
+  try{await ui.lunaSetFindingStatus(owner,f.id,next);if(same())status.textContent='Η κατάσταση άλλαξε σε «'+STATUS[next]+'».'}
   catch(_){if(same())status.textContent='Η αλλαγή δεν επιβεβαιώθηκε. Ανανέωσε την προβολή.'}
   finally{busy=false;if(same())void load()}
  }
@@ -290,7 +354,8 @@ function mount(host,ui){
  }
  function paintFindings(m){
   const b=card('Ανοιχτά προβλήματα εφαρμογής και δεδομένων','Μόνο ό,τι επιβεβαίωσε επαληθευμένο report. «Λύθηκε» και «Επανεμφανίστηκε» τα ορίζουν μόνο τα reports.');
-  if(!m.problems.length)b.append(el('p','pw-empty','Δεν υπάρχουν ανοιχτά προβλήματα στα επαληθευμένα reports.'));
+  if(m.incomplete.findings)b.append(el('p','pw-empty',m.failed.includes('findings')?'Τα προβλήματα δεν φορτώθηκαν. Δεν σημαίνει ότι δεν υπάρχουν.':'Φορτώθηκε μόνο μέρος των προβλημάτων.'));
+  else if(!m.problems.length)b.append(el('p','pw-empty','Δεν υπάρχουν ανοιχτά προβλήματα στα επαληθευμένα reports.'));
   for(const s of STATUS_ORDER){
    const list=m.byStatus[s];if(!list.length)continue;
    const g=el('div','pw-luna-group');g.dataset.status=s;g.append(el('h4','pw-luna-group-title',STATUS[s]+' · '+list.length));
@@ -349,23 +414,27 @@ function mount(host,ui){
   paintApps(m);paintFindings(m);paintTabs(m);paintAreas(m);paintLimitations(m);paintCoverage(m);paintHistory(m);
  }
  async function load(){
-  if(!same())return;status.textContent='Φόρτωση…';reload.disabled=true;
+  if(!same())return;const mine=++generation;status.textContent='Φόρτωση…';reload.disabled=true;
   let data=null;try{data=await ui.lunaHealth()}catch(_){data=null}
-  if(!same())return;reload.disabled=false;paint(data);
-  status.textContent=data===null?'Η φόρτωση απέτυχε.':'Ενημερώθηκε '+when(new Date().toISOString())+'.';
+  // An older load never overwrites a newer one (or a newer owner's view).
+  if(!same()||mine!==generation)return false;reload.disabled=false;paint(data);
+  status.textContent=data===null?'Η φόρτωση απέτυχε.':data.failed?.length?'Ενημερώθηκε με κενά: '+data.failed.join(', ')+'.':'Ενημερώθηκε '+when(new Date().toISOString())+'.';
+  return true;
  }
  async function sync(){
   if(!same()||busy||cooldownLeft()>0)return;
   busy=true;lastSync=Date.now();try{host.ownerDocument.defaultView.localStorage.setItem(SYNC_KEY,String(lastSync))}catch(_){}
   paintSync();status.textContent='Συγχρονισμός…';
-  let r=null;try{r=await ui.lunaSync()}catch(_){r=null}
+  let r=null;try{r=await ui.lunaSync(owner)}catch(_){r=null}
   busy=false;if(!same())return;paintSync();
-  const msg=syncSummary(r);
+  const msg=syncSummary(r),lines=syncDetails(r);
+  syncLog.replaceChildren();syncLog.hidden=!lines.length;
+  for(const l of lines){const row=el('div','pw-luna-line');row.dataset.syncState=l.state;row.append(chip(l.tone,SYNC_SHORT[l.state]||l.state),el('span','',l.text));syncLog.append(row)}
   if(r?.state==='done')await load();
   if(same())status.textContent=msg;
  }
  paintSync();void load();
  return Object.freeze({reload:()=>load(),model:()=>last});
 }
-return Object.freeze({APPS,VIEWS,TONES,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,when,mount});
+return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,when,mount});
 });

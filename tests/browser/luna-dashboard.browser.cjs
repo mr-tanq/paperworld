@@ -22,8 +22,8 @@ async function open(browser,context,data,{sync}={}){
   window.PaperworldCloudUI={...old,signedIn:()=>true,ownerId:()=>'synthetic-owner',
    loadHumanWork:async()=>({tasks:[],jobs:[],proposals:[]}),listAutonomousMissions:async()=>[],listDismissed:async()=>[],listProposals:async()=>[],
    lunaHealth:async()=>{window.__calls.health++;return JSON.parse(JSON.stringify(data))},
-   lunaSync:async()=>{window.__calls.sync++;return answers.shift()||{state:'done',results:[]}},
-   lunaSetFindingStatus:async(id,status)=>{window.__calls.triage.push([id,status]);return status}};
+   lunaSync:async owner=>{window.__calls.sync++;window.__calls.syncOwner=owner;return answers.shift()||{state:'done',results:[]}},
+   lunaSetFindingStatus:async(owner,id,status)=>{window.__calls.triage.push([owner,id,status]);return status}};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
  },{data,sync:sync||[]});
  const center=page.locator('.pw-luna-center');await center.waitFor();
@@ -86,7 +86,7 @@ async function finish(page,errors,outside,label){
     // Triage via the owner RPC only.
     await regressed.getByRole('button',{name:'Το είδα'}).click();
     await page.waitForFunction(()=>window.__calls.triage.length===1&&window.__calls.health>=2);
-    assert.deepEqual(await page.evaluate(()=>window.__calls.triage[0][1]),'acknowledged');
+    assert.deepEqual(await page.evaluate(()=>[window.__calls.triage[0][0],window.__calls.triage[0][2]]),['synthetic-owner','acknowledged'],label+': triage bound to the owner');
     // Manual sync: server says rate limited -> message, button cools down, no second call.
     const sync=center.getByRole('button',{name:'Συγχρονισμός αποτελεσμάτων'});
     await sync.click();
@@ -96,6 +96,7 @@ async function finish(page,errors,outside,label){
     assert.match(await cooling.textContent(),/Συγχρονισμός σε \d+″/);
     await cooling.click({force:true}).catch(()=>{});
     assert.equal(await page.evaluate(()=>window.__calls.sync),1,label+': one sync call only');
+    assert.equal(await page.evaluate(()=>window.__calls.syncOwner),'synthetic-owner');
     await noOverflow(page,center,label+' populated');
     if(SHOTS){await page.evaluate(()=>document.querySelector('.pw-luna-center').scrollIntoView());await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-populated.png'),fullPage:false})}
     await page.evaluate(()=>window.PaperworldWorkspace.close());
@@ -111,11 +112,61 @@ async function finish(page,errors,outside,label){
     await page.evaluate(()=>{window.PaperworldCloudUI.lunaHealth=async()=>{throw Error('synthetic failure')}});
     await center.getByRole('button',{name:'Ανανέωση προβολής'}).click();
     await center.getByText(/Τα δεδομένα της Luna δεν φορτώθηκαν/).waitFor();
-    assert.equal(await center.locator('.pw-luna-chip').count(),0,label+': failed load shows no status');
+    assert.equal(await center.locator('.pw-luna-body .pw-luna-chip').count(),0,label+': failed load shows no status');
     await finish(page,errors,outside,label+' sync');
    }
   }
-  // 4. Signed out: no private panel.
+  // 4. Sync diagnostics: each rejected / deferred run with its id and reason code.
+  {
+   const results=[{workflow:'luna-data-health.yml',runId:21,state:'applied',error:null},{workflow:'luna-app-inspector.yml',runId:22,state:'deferred',error:'time_budget_exhausted'},
+    {workflow:'luna-app-inspector.yml',runId:23,state:'rejected',error:'artifact_digest_mismatch'}];
+   const {page,center,errors,outside}=await open(browser,{...devices['Pixel 7']},empty(),{sync:[{state:'done',results}]});
+   await center.getByRole('button',{name:'Συγχρονισμός αποτελεσμάτων'}).click();
+   const log=center.locator('.pw-luna-sync');
+   await log.locator('[data-sync-state="rejected"]').waitFor();
+   assert.match(await log.locator('[data-sync-state="rejected"]').textContent(),/run 23 · artifact_digest_mismatch/);
+   assert.match(await log.locator('[data-sync-state="deferred"]').textContent(),/run 22 · time_budget_exhausted/);
+   assert.equal(await log.locator('.pw-luna-line').first().getAttribute('data-sync-state'),'rejected','problems listed first');
+   await noOverflow(page,center,'sync diagnostics');
+   await finish(page,errors,outside,'sync diagnostics');
+  }
+  {
+   const {page,center,errors,outside}=await open(browser,{...devices['Pixel 7']},empty(),{sync:[{state:'unavailable',error:'owner_not_configured'}]});
+   await center.getByRole('button',{name:'Συγχρονισμός αποτελεσμάτων'}).click();
+   await center.getByText(/PAPERWORLD_OWNER_ID/).waitFor();
+   await finish(page,errors,outside,'owner not configured');
+  }
+  // 5. A slower, older load never overwrites a newer one.
+  {
+   const {page,center,errors,outside}=await open(browser,{...devices['Pixel 7']},populated());
+   await center.locator('.pw-luna-app').first().waitFor();
+   await page.evaluate(()=>{
+    let n=0;const ui=window.PaperworldCloudUI;
+    ui.lunaHealth=()=>{n++;const first=n===1;return new Promise(r=>setTimeout(()=>r(first?{inspections:[],watermarks:[],current:[],findings:[],checks:[],transitions:[],causes:[],snapshots:[],derived:[],complete:{},failed:[]}:window.__newer),first?600:20))};
+   });
+   await page.evaluate(d=>{window.__newer=d},populated());
+   const reload=center.getByRole('button',{name:'Ανανέωση προβολής'});
+   await reload.click();            // older request, resolves last with "no reports"
+   // While it is pending, start a newer one (the button is disabled during a load, so press it directly).
+   await page.evaluate(()=>{const b=[...document.querySelectorAll('.pw-luna-center button')].find(x=>x.textContent==='Ανανέωση προβολής');b.disabled=false;b.click()});
+   await page.waitForTimeout(900);
+   assert.equal(await center.locator('.pw-luna-empty').count(),0,'stale empty result did not replace the newer data');
+   assert.equal(await center.locator('.pw-luna-app[data-app="concerts"]').count(),1);
+   await finish(page,errors,outside,'generation guard');
+  }
+  // 6. Watermark present but its report missing: shown as unavailable, no older report in its place.
+  {
+   const d=populated();d.current=d.current.filter(i=>i.kind!=='app_inspection');d.inspections=d.inspections.filter(i=>i.id!=='00000000-0000-4000-8000-000000000001');
+   const {page,center,errors,outside}=await open(browser,{...devices['Pixel 7']},d);
+   await center.locator('.pw-luna-app').first().waitFor();
+   assert.notEqual(await center.locator('.pw-luna-app[data-app="friends"]').getAttribute('data-verdict'),'ok');
+   await center.locator('.pw-luna-app[data-app="friends"] [data-gap="app_report_unavailable"]').waitFor();
+   assert.equal(await center.getByText(/Η τρέχουσα επιθεώρηση δεν είναι διαθέσιμη/).count(),2);
+   assert.equal(await center.locator('.pw-luna-tabs .pw-luna-row:not(.pw-luna-row-head) .pw-luna-chip:not([data-tone="none"])').count(),0,'no tab result from an older report');
+   await noOverflow(page,center,'unavailable');
+   await finish(page,errors,outside,'unavailable watermark');
+  }
+  // 7. Signed out: no private panel.
   {
    const page=await browser.newPage({...devices['Pixel 7']});
    await page.route('**/*',r=>r.request().url().startsWith('file:')?r.continue():r.abort());

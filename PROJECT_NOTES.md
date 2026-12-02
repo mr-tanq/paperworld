@@ -1715,3 +1715,9 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
 - Triage: acknowledged / in_progress through the existing owner RPC only.
 - Tests: `tests/luna-dashboard.test.cjs` (model + cloud client, fake fetch), `tests/browser/luna-dashboard.browser.cjs` (Pixel 7 + 1366×900; empty, populated, rate-limited sync, reload, failed load, signed out; no overflow; no cloud request).
 - Not done (by design): no cron, AI, notifications or automatic Developer tasks.
+- Review fixes (same PR #371):
+  1. Pagination: every read uses a total order + `limit/offset` pages until an EMPTY page (robust to the server's max-rows cap), bounded per table; hitting the bound = incomplete. Loaded checks must equal `checks_count` (and derived checks `derived_summary`), otherwise partial.
+  2. Current report = exactly the watermark's inspection, fetched by id. Watermark present but report missing/unreadable → "unavailable"; never an older report in its place.
+  3. A green verdict needs: both current reports, complete checks/findings, every tab passed, no Inspector limits, Friends coverage compared (derived check). A current confirmed failure or a coverage drop counts even without its finding loaded. Each gap is listed on the app card.
+  4. Triage uses `daveOwnerWrite` (owner-bound, no retry after 401); sync is bound to the pressing owner, no retry; a load-generation guard drops older loads.
+  5. Sync shows owner_not_configured / credentials_unavailable / ingest_unavailable separately, and one line per run (rejected and deferred first) with run id and reason code.
