@@ -1,0 +1,58 @@
+name: Luna app inspector (manual)
+# Luna 2.0, L3 — read-only Production Inspector of Listening Mirror and Friends
+# Edition. MANUAL ONLY: no schedule, no secrets of its own, read-only token, no AI.
+# Every browser request is decided by a strict network policy before it is sent;
+# nothing is typed or saved. The artifact holds counts and codes only: no
+# screenshots, no page text, no console output, no traces.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: luna-app-inspector
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout Listening Mirror (latest main, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/concerts
+          ref: main
+          path: checkouts/concerts
+          persist-credentials: false
+      - name: Checkout Friends Edition (latest main, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/listening-mirror-friends
+          ref: main
+          path: checkouts/friends
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright + Chromium only (no app deps)
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Inspect the live apps (read-only, no AI)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: >-
+          node scripts/luna-inspector.cjs
+          --concerts checkouts/concerts
+          --friends checkouts/friends
+          --out luna-app-inspection.json
+          --summary "$GITHUB_STEP_SUMMARY"
+      - name: Keep the report (counts and codes only, 7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-app-inspection
+          path: luna-app-inspection.json
+          retention-days: 7
+          if-no-files-found: error
