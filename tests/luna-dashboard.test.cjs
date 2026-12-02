@@ -290,17 +290,36 @@ test('triage goes through the owner-bound write: no call for another owner, no r
 test('monitor model: modes, dry-run countdown, today count; unavailable when not loaded',()=>{
  assert.deepEqual(L.monitorModel(null),{state:'unavailable'});
  const now=new Date('2030-05-10T10:00:00Z');
- const v=L.monitorModel({settings:{mode:'dry_run',paused:false,killed:false,dry_run_until:'2030-05-13T09:00:00Z'},
-  notifications:[{mode:'dry_run',day:'2030-05-10',text:'a'},{mode:'dry_run',day:'2030-05-09',text:'b'}],pending:[{id:'x'}],runs:[]},now);
+ const v=L.monitorModel({settings:{mode:'dry_run',paused:false,killed:false,epoch:1,dry_run_until:'2030-05-13T09:00:00Z'},
+  notifications:[{mode:'dry_run',day:'2030-05-10',text:'a'},{mode:'dry_run',day:'2030-05-09',text:'b'}],pending:[{id:'x',epoch:1,evidence_status:'complete'}],runs:[]},now);
  assert.equal(v.mode,'dry_run');assert.equal(v.daysLeft,3);assert.equal(v.dryRunComplete,false);assert.equal(v.today,1);assert.equal(v.pending,1);assert.equal(v.limit,3);
  assert.equal(L.monitorModel({settings:{mode:'dry_run',dry_run_until:'2030-05-01T00:00:00Z'}},now).dryRunComplete,true);
  assert.equal(L.monitorModel({settings:{mode:'off',killed:true}},now).mode,'killed');
  assert.equal(L.monitorModel({settings:null},now).mode,'off');
 });
+test('monitor model (L6 fixes): new verified reports per kind on distinct days, current-epoch pending only, unproven count',()=>{
+ const now=new Date('2030-05-10T10:00:00Z'),appr='2030-05-03T10:00:00Z';
+ const ev=(kind,day,ep=2,id=kind+day)=>({epoch:ep,kind,inspection_id:id,generated_at:'2030-05-0'+day+'T12:00:00Z',evaluated_at:'2030-05-0'+day+'T13:00:00Z'});
+ const base={settings:{mode:'dry_run',epoch:2,dry_run_approved_at:appr,dry_run_until:'2030-05-10T10:00:00Z'},runs:[{outcome:'stale_reports'}]};
+ const v=L.monitorModel({...base,evaluations:[ev('data_health',4),ev('data_health',5),ev('data_health',6),
+  ev('app_inspection',4),ev('app_inspection',4,2,'second-same-day'),ev('app_inspection',5),
+  ev('app_inspection',7,1),                                   // another epoch: never counts
+  {...ev('app_inspection',2),generated_at:'2030-05-02T12:00:00Z'}], // generated before the approval: old report
+  pending:[{id:'a',epoch:2,evidence_status:'complete'},{id:'b',epoch:2,evidence_status:'unavailable'},{id:'c',epoch:2},{id:'old',epoch:1,evidence_status:'missing'}]},now);
+ assert.deepEqual(v.newReports.map(r=>[r.kind,r.reports,r.days,r.ok]),[['data_health',3,3,true],['app_inspection',3,2,false]]);
+ assert.equal(v.pending,3,'pending of an earlier epoch is not shown as waiting');
+ assert.equal(v.unproven,2,'missing status counts as unproven');
+ assert.equal(v.lastOutcome,'stale_reports');
+ assert.equal(v.dryRunComplete,true);
+ const none=L.monitorModel({settings:{mode:'dry_run',epoch:1,dry_run_approved_at:appr},evaluations:[]},now);
+ assert.ok(none.newReports.every(r=>r.reports===0&&!r.ok));
+});
 test('lunaMonitor reads only the owner\'s rows; controls are pause / resume / kill only, owner-bound, no retry',async()=>{
  const {c,calls}=client(url=>[200,url.includes('settings')?[{mode:'off',paused:false,killed:false}]:[]]);
  const m=await c.lunaMonitor();
- assert.equal(m.settings.mode,'off');
+ assert.equal(m.settings.mode,'off');assert.deepEqual(m.evaluations,[]);
+ assert.ok(calls.some(x=>/paperworld_luna_monitor_evaluations_v1\?/.test(x.url)),'reads the judged reports');
+ assert.ok(calls.some(x=>/paperworld_luna_monitor_events_v1\?select=id,epoch,evidence_status&/.test(x.url)));
  for(const x of calls){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/limit=\d+/);assert.equal(x.opts.method,'GET')}
  const {c:w,calls:k}=client(()=>[200,{mode:'off'}]);
  await w.lunaMonitorControl(OWNER,'pause');

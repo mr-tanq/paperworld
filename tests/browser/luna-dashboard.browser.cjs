@@ -170,15 +170,28 @@ async function finish(page,errors,outside,label){
   // 7. L6 monitoring card: dry-run status, what WOULD be sent, safety controls only (no approvals).
   for(const [label,context] of viewports){
    const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Amsterdam'}).format(new Date());
-   const monitor={settings:{mode:'dry_run',paused:false,killed:false,dry_run_until:new Date(Date.now()+3*864e5).toISOString()},
+   const approved=new Date(Date.now()-4*864e5),gen=d=>new Date(approved.getTime()+d*864e5+36e5).toISOString();
+   const monitor={settings:{mode:'dry_run',paused:false,killed:false,epoch:2,dry_run_approved_at:approved.toISOString(),dry_run_until:new Date(Date.now()+3*864e5).toISOString()},
+    evaluations:[1,2,3].map(d=>({epoch:2,kind:'data_health',inspection_id:'dh'+d,generated_at:gen(d),evaluated_at:gen(d)}))
+     .concat([{epoch:2,kind:'app_inspection',inspection_id:'ai1',generated_at:gen(1),evaluated_at:gen(1)},
+      {epoch:1,kind:'app_inspection',inspection_id:'old',generated_at:gen(2),evaluated_at:gen(2)}]),
     notifications:[{id:'n1',mode:'dry_run',day:today,created_at:new Date().toISOString(),event_count:1,
      text:'Luna · Listening Health — αλλαγές από επαληθευμένα reports:\n• Νέο πρόβλημα · Listening Mirror · Καρτέλα Live · Υπολογιστής · βλάβη · αιτία: horizontal_overflow · τεκμήρια: overflowPx=42 · run 777\nΚαμία εργασία δεν ανατέθηκε. Λεπτομέρειες στον πίνακα της Luna.'}],
-    pending:[{id:'p1'},{id:'p2'}],runs:[{outcome:'delivered',mode:'dry_run',detected:1,delivered:1,held:0,started_at:new Date().toISOString()}]};
+    pending:[{id:'p1',epoch:2,evidence_status:'complete'},{id:'p2',epoch:2,evidence_status:'unavailable'},{id:'p0',epoch:1,evidence_status:'complete'}],runs:[{outcome:'delivered',mode:'dry_run',detected:1,delivered:1,held:0,started_at:new Date().toISOString()}]};
    const {page,center,errors,outside}=await open(browser,context,populated(),{monitor});
    const card=center.locator('.pw-luna-monitor');await card.waitFor();
    assert.equal(await card.getAttribute('data-mode'),'dry_run');
    await card.getByText(/Καταγράφεται τι θα στελνόταν· κανένα μήνυμα στον Matt/).waitFor();
    assert.equal(await card.locator('.pw-dave-stat strong').first().textContent(),'1/3');
+   // Honest scope: not an autonomous inspection; L2/L3 are manual; chat message, not push.
+   assert.match(await card.locator('[data-luna-monitor-scope]').textContent(),/Δεν είναι αυτόνομη επιθεώρηση.*χειροκίνητα.*48 ώρες/);
+   assert.match(await card.locator('.pw-section-hint').first().textContent(),/συνομιλία του Matt \(όχι push στο κινητό\)/);
+   // Dry-run validity: new verified reports per kind (old epoch never counts).
+   assert.match(await card.locator('[data-luna-monitor-reports] [data-kind="data_health"]').textContent(),/OK.*3 reports σε 3\/3 ημέρες/);
+   assert.match(await card.locator('[data-luna-monitor-reports] [data-kind="app_inspection"]').textContent(),/Λείπουν.*1 reports σε 1\/3 ημέρες/);
+   assert.equal(await card.locator('.pw-dave-stat strong').nth(1).textContent(),'2','pending of the current epoch only');
+   assert.match(await card.locator('[data-luna-monitor-unproven]').textContent(),/^1 σε αναμονή χωρίς πλήρη τεκμήρια/);
+   assert.equal(await card.locator('[data-luna-monitor-stale]').count(),0);
    await card.getByText(/Πρόσφατες ειδοποιήσεις/).click();
    await card.getByText('Θα στελνόταν (dry run)',{exact:true}).waitFor();
    assert.match(await card.locator('.pw-luna-note-text').textContent(),/overflowPx=42 · run 777/);
@@ -195,6 +208,20 @@ async function finish(page,errors,outside,label){
    await noOverflow(page,center,label+' monitor');
    if(SHOTS){await card.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-monitor.png')})}
    await finish(page,errors,outside,label+' monitor');
+  }
+  // 7b. The last run found old/unverified reports: the card says nothing was judged.
+  {
+   const [label,context]=viewports[0];
+   const monitor={settings:{mode:'dry_run',paused:false,killed:false,epoch:1,dry_run_approved_at:new Date(Date.now()-864e5).toISOString(),
+    dry_run_until:new Date(Date.now()+6*864e5).toISOString()},notifications:[],pending:[],evaluations:[],
+    runs:[{outcome:'stale_reports',mode:'dry_run',detected:0,delivered:0,held:0,started_at:new Date().toISOString()}]};
+   const {page,center,errors,outside}=await open(browser,context,populated(),{monitor});
+   const card=center.locator('.pw-luna-monitor');await card.waitFor();
+   assert.match(await card.locator('[data-luna-monitor-stale]').textContent(),/παλιά ή ανεπιβεβαίωτα — καμία κρίση/);
+   await card.getByText(/Εκτελέσεις/).click();
+   await card.getByText(/Παλιά reports \(>48 ώρες\) · χωρίς κρίση/).waitFor();
+   await noOverflow(page,center,label+' monitor stale');
+   await finish(page,errors,outside,label+' monitor stale');
   }
   // 8. Signed out: no private panel.
   {

@@ -5,8 +5,15 @@
 --   2. sql/paperworld_luna_monitor_v1.sql is applied and paperworld-luna-monitor is deployed with
 --      env PAPERWORLD_LUNA_LEGACY_MISSIONS_OFF=1 (PAPERWORLD_OWNER_ID and the existing trigger secret
 --      are reused; no new secret);
---   3. the owner calls rpc paperworld_luna_monitor_control_v1('approve_dry_run') signed in as themselves.
--- Live mode needs ANOTHER approval later (approve_live), refused by SQL before a 7-day dry run.
+--   3. the owner calls rpc paperworld_luna_monitor_control_v1('approve_dry_run') signed in as themselves
+--      (this starts a NEW activation epoch with a NEW baseline; nothing from an earlier activation is reused).
+-- Live mode needs ANOTHER approval later (approve_live). SQL refuses it unless the 7 days passed AND,
+-- for each report kind, >=3 NEW applied + digest-verified reports (generated after the dry-run approval,
+-- on >=3 distinct days) were judged by dry-run runs. Re-reading the same old reports never qualifies.
+-- IMPORTANT: this schedule only re-reads existing findings. The L2/L3 workflows and the ingestion stay
+-- MANUAL; without new reports every run ends 'stale_reports' (>48 h) and judges nothing. Automatic
+-- report generation + ingestion is a separate approval (docs/LUNA_L6_REPORT_AUTOMATION_DESIGN.md).
+-- Live writes Matt CHAT messages (kind 'chat_notice'), not phone push notifications.
 -- Cost: database reads only, every 2 hours (12 Edge invocations a day); no AI, no paid service.
 -- Undo: select cron.unschedule('paperworld-luna-monitor'); and/or rpc control('kill').
 begin;

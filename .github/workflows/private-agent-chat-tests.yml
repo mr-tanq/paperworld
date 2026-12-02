@@ -134,6 +134,7 @@ on:
       - 'sql/paperworld_luna_monitor_v1.sql'
       - 'tests/sql/paperworld-luna-monitor.sql'
       - 'supabase/functions/paperworld-luna-monitor/**'
+      - 'js/matt-history.js'
       - 'tests/fixtures/luna-dashboard/**'
       - 'js/luna-dashboard.js'
       - 'sql/paperworld_luna_health_v1.sql'

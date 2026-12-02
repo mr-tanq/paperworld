@@ -301,13 +301,14 @@
   // Activation approvals (dry run / live) are deliberately not callable from the app.
   async function lunaMonitor(){
    const owner=ownerId();if(!owner)throw Error('Sign in first');
-   const [settings,notifications,pending,runs]=await Promise.all([
-    daveOwnerRows('paperworld_luna_monitor_settings_v1','mode,paused,killed,baseline_at,dry_run_approved_at,dry_run_until,live_approved_at','&limit=1'),
+   const [settings,notifications,pending,runs,evaluations]=await Promise.all([
+    daveOwnerRows('paperworld_luna_monitor_settings_v1','mode,paused,killed,epoch,baseline_at,dry_run_approved_at,dry_run_until,live_approved_at','&limit=1'),
     daveOwnerRows('paperworld_luna_monitor_notifications_v1','id,mode,day,text,event_count,created_at','&order=created_at.desc,id.desc&limit=10'),
-    daveOwnerRows('paperworld_luna_monitor_events_v1','id','&delivery=eq.pending&limit=50'),
-    daveOwnerRows('paperworld_luna_monitor_runs_v1','outcome,mode,detected,delivered,held,started_at','&order=started_at.desc,id.desc&limit=14')]);
+    daveOwnerRows('paperworld_luna_monitor_events_v1','id,epoch,evidence_status','&delivery=eq.pending&limit=50'),
+    daveOwnerRows('paperworld_luna_monitor_runs_v1','outcome,mode,detected,delivered,held,started_at','&order=started_at.desc,id.desc&limit=14'),
+    daveOwnerRows('paperworld_luna_monitor_evaluations_v1','epoch,inspection_id,kind,generated_at,evaluated_at','&order=evaluated_at.desc,inspection_id.asc&limit=50')]);
    if(ownerId()!==owner)throw Error('Owner changed');
-   return {settings:settings[0]||null,notifications,pending,runs};
+   return {settings:settings[0]||null,notifications,pending,runs,evaluations};
   }
   async function lunaMonitorControl(owner,action){
    if(!owner||!['pause','resume','kill'].includes(action))throw Error('Invalid request');

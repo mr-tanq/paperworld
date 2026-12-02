@@ -5,8 +5,12 @@
  * Two independent kill switches: env PAPERWORLD_LUNA_MONITOR_KILL=1 (nothing is read) and the
  * owner's own `killed` flag. Pause keeps watching but delivers nothing.
  * Refuses to run until the legacy automatic Luna Developer missions are confirmed off
- * (env PAPERWORLD_LUNA_LEGACY_MISSIONS_OFF=1, set after the safety PR is deployed). */
-import {detect,snapshot,eventRow,plan,isQuiet} from './monitor.mjs';
+ * (env PAPERWORLD_LUNA_LEGACY_MISSIONS_OFF=1, set after the safety PR is deployed).
+ * SCOPE: it only reads EXISTING L4 findings. It inspects nothing itself; new findings exist only
+ * after the (today manual) L2/L3 workflows ran and were ingested. If either current report is
+ * older than 48 h or unverified, the run is 'stale_reports' and judges nothing.
+ * Live mode writes a Matt CHAT message (kind 'chat_notice'); it never sends a phone push. */
+import {detect,snapshot,eventRow,plan,isQuiet,freshness,attachEvidence,EVIDENCE_LIMITS} from './monitor.mjs';
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PAGE=500,MAX_ROWS=5000,MAX_EVENTS=500;
@@ -45,14 +49,24 @@ function createMonitor({environment,fetcher=fetch,clock=Date.now}={}){
   if(env('PAPERWORLD_LUNA_LEGACY_MISSIONS_OFF')!=='1')return {state:'safety_precondition_missing'};
   if(!dbKey())return {state:'credentials_unavailable'};
   const o='&owner_id=eq.'+owner,startedAt=new Date(clock()).toISOString();
-  const settings=(await db('paperworld_luna_monitor_settings_v1?select=mode,paused,killed,baseline_at,dry_run_until,live_approved_at'+o+'&limit=1'))?.[0];
+  const settings=(await db('paperworld_luna_monitor_settings_v1?select=mode,paused,killed,epoch,snapshot_revision,baseline_at,dry_run_until,live_approved_at'+o+'&limit=1'))?.[0];
   if(settings?.killed===true)return {state:'killed'};
   if(!settings||settings.mode==='off')return {state:'off'};
-  const mode=settings.mode;
-  const log=async(outcome,c={})=>{await db('paperworld_luna_monitor_runs_v1','POST',{owner_id:owner,mode,outcome,detected:c.detected||0,
-   delivered:c.delivered||0,held:c.held||0,started_at:startedAt},'return=minimal').catch(()=>null);
-   return {state:outcome,mode,...c,...(mode==='dry_run'&&Date.parse(settings.dry_run_until)<=clock()?{dryRunComplete:true}:{})}};
+  const mode=settings.mode,epoch=Number(settings.epoch),revision=Number(settings.snapshot_revision);
+  // The run log goes through one RPC that also applies the bounded retention.
+  const log=async(outcome,c={})=>{await db('rpc/paperworld_luna_monitor_log_v1','POST',{p_owner:owner,p_mode:mode,p_outcome:outcome,
+   p_detected:c.detected||0,p_delivered:c.delivered||0,p_held:c.held||0,p_started:startedAt}).catch(()=>null);
+   const {kinds,...counts}=c;
+   return {state:outcome,mode,...counts,...(kinds?{reports:kinds}:{}),...(mode==='dry_run'&&Date.parse(settings.dry_run_until)<=clock()?{dryRunComplete:true}:{})}};
   try{
+   if(!Number.isInteger(epoch)||epoch<1||!Number.isInteger(revision)||revision<0)return log('error');
+   // Freshness first: the monitor only reads existing reports (L2/L3 + ingestion are manual today).
+   // Old or unverified current reports -> no judgement at all (SQL re-checks the same rule).
+   const marks=await db('paperworld_luna_watermarks_v1?select=kind,inspection_id'+o+'&limit=10');
+   const markIds=(Array.isArray(marks)?marks:[]).map(m=>m.inspection_id).filter(x=>UUID.test(x||''));
+   const current=markIds.length?await db('paperworld_luna_inspections_v1?select=id,kind,applied,artifact_digest_verified,generated_at'+o+'&id=in.('+markIds.join(',')+')&limit=10'):[];
+   const fresh=freshness(marks,current,startedAt);
+   if(!fresh.fresh)return log('stale_reports',{kinds:fresh.kinds});
    const F='id,kind,check_id,area,repo,status,state,reason,last_inspection_id';
    const findings=await paged('paperworld_luna_findings_v1',F,o,'id.asc');
    const seen=await paged('paperworld_luna_monitor_seen_v1','finding_id,status,state,last_inspection_id',o,'finding_id.asc');
@@ -64,25 +78,28 @@ function createMonitor({environment,fetcher=fetch,clock=Date.now}={}){
    const skipped=new Set(all.slice(MAX_EVENTS).map(e=>e.finding.id)),prev=new Map(seen.rows.map(s=>[s.finding_id,s]));
    const snap=snapshot(findings.rows).map(s=>skipped.has(s.finding_id)?prev.get(s.finding_id)&&{...prev.get(s.finding_id),last_inspection_id:prev.get(s.finding_id).last_inspection_id||''}:s).filter(Boolean);
    // Evidence: the exact check (or derived check) that last saw each changed finding, and its report.
-   const insIds=[...new Set(events.map(e=>e.finding.last_inspection_id).filter(x=>UUID.test(x||'')))].slice(0,100);
-   const checkIds=[...new Set(events.map(e=>e.finding.check_id))].slice(0,200);
+   // Bounded read; whatever it cannot prove is marked 'missing' / 'unavailable', never 'complete'.
+   const insIds=[...new Set(events.map(e=>e.finding.last_inspection_id).filter(x=>UUID.test(x||'')))].slice(0,EVIDENCE_LIMITS.inspections);
+   const checkIds=[...new Set(events.map(e=>e.finding.check_id))].slice(0,EVIDENCE_LIMITS.checkIds);
    let checks=[],derived=[],inspections=[];
    if(insIds.length){
     const ins='&inspection_id=in.('+insIds.join(',')+')',ids='&check_id=in.('+checkIds.map(c=>encodeURIComponent(c)).join(',')+')';
     [checks,derived,inspections]=await Promise.all([
-     db('paperworld_luna_checks_v1?select=inspection_id,check_id,evidence'+o+ins+ids+'&limit=1000'),
-     db('paperworld_luna_derived_checks_v1?select=inspection_id,check_id,evidence'+o+ins+'&limit=100'),
-     db('paperworld_luna_inspections_v1?select=id,run_id,generated_at'+o+'&id=in.('+insIds.join(',')+')&limit=100')]);
+     db('paperworld_luna_checks_v1?select=inspection_id,check_id,evidence'+o+ins+ids+'&limit='+EVIDENCE_LIMITS.checks),
+     db('paperworld_luna_derived_checks_v1?select=inspection_id,check_id,evidence'+o+ins+'&limit='+EVIDENCE_LIMITS.derived),
+     db('paperworld_luna_inspections_v1?select=id,run_id,generated_at'+o+'&id=in.('+insIds.join(',')+')&limit='+EVIDENCE_LIMITS.inspections)]);
    }
-   const evidenceOf=new Map([...(derived||[]),...(checks||[])].map(c=>[c.inspection_id+'|'+c.check_id,c.evidence]));
-   const inspectionOf=new Map((inspections||[]).map(i=>[i.id,i]));
-   const rows=await Promise.all(events.map(e=>eventRow(e,{evidence:evidenceOf.get(e.finding.last_inspection_id+'|'+e.finding.check_id)||{},
-    inspection:inspectionOf.get(e.finding.last_inspection_id)||null})));
-   const rec=await db('rpc/paperworld_luna_monitor_record_v1','POST',{p_owner:owner,p_events:rows,p_seen:snap,p_at:startedAt});
+   const proven=attachEvidence(events,{insIds,checkIds,checks,derived,inspections});
+   const rows=await Promise.all(proven.map(p=>eventRow(p.event,{evidence:p.evidence,inspection:p.inspection,evidence_status:p.evidence_status,epoch})));
+   const rec=await db('rpc/paperworld_luna_monitor_record_v1','POST',{p_owner:owner,p_epoch:epoch,p_revision:revision,p_events:rows,p_seen:snap,p_at:startedAt});
+   // Another run recorded first, or the owner changed the mode meanwhile: this older run stops here.
+   if(rec?.state==='stale_run')return log('stale_run');
+   if(rec?.state==='stale_reports')return log('stale_reports',{kinds:rec.kinds});
+   if(rec?.state==='baseline')return log('baseline',{detected:0,held:0});
+   if(rec?.state!=='recorded')return log('error');
    const detected=Number(rec?.inserted)||0;
-   if(rec?.baseline)return log('baseline',{detected:0,held:0});
-   const pending=await db('paperworld_luna_monitor_events_v1?select=id,event,check_id,repo,from_state,to_state,reason,evidence,run_id,report_generated_at,detected_at'+
-    o+'&delivery=eq.pending&order=detected_at.asc,id.asc&limit=50');
+   const pending=await db('paperworld_luna_monitor_events_v1?select=id,event,check_id,repo,from_state,to_state,reason,evidence,evidence_status,run_id,report_generated_at,detected_at'+
+    o+'&epoch=eq.'+epoch+'&delivery=eq.pending&order=detected_at.asc,id.asc&limit=50');
    const held=Array.isArray(pending)?pending.length:0;
    if(settings.paused)return log('paused',{detected,held});
    if(isQuiet(startedAt))return log('quiet',{detected,held});
