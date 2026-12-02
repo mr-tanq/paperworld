@@ -14,11 +14,16 @@
 --   * the task specification, evidence, scope, reproduction steps and acceptance criteria are
 --     built DETERMINISTICALLY here from the finding's codes (no AI, no free text, no evidence
 --     values, no personal data);
---   * explicit confirmation: create needs the sha256 digest of the exact specification the owner
---     saw in the preview; anything that changed since (a new ingestion, a triage) is refused;
+--   * the confirmation digest binds finding id, full fingerprint, inspection id, updated_at and the spec;
+--   * explicit confirmation: create needs that digest; anything that changed since the preview (a new
+--     ingestion, any triage, even one that returns to the same status) is refused;
 --   * one active task per finding (deduplication under the finding's row lock);
---   * the mission stops at `planned`. It is NEVER queued here: no issue, no agent, no assignment,
---     no AI call, no merge and no deploy. Starting it is a separate, later owner decision.
+--   * the mission stops at `planned`. It is NEVER queued here, and a guard on the V5 tables makes it
+--     NON-EXECUTABLE on every path (queue, retry, redo, pilot, direct writes): no steps, no issue, no
+--     agent, no assignment, no AI call, no merge and no deploy, until a future, separately approved
+--     owner execution path;
+--   * the spec is `fix` only for a confirmed app defect (App Inspector); Data Health findings get an
+--     INVESTIGATION-ONLY spec (their cause is operational or unknown, often in files a task may not change);
 --   * nothing here touches the Luna monitor / dry-run tables, the pipeline, cron or the controller.
 --   * SECURITY DEFINER functions run with an EMPTY search_path; every reference is fully qualified.
 begin;
@@ -42,35 +47,87 @@ grant all on public.paperworld_luna_finding_tasks_v1 to service_role;
 drop policy if exists luna_owner_read on public.paperworld_luna_finding_tasks_v1;
 create policy luna_owner_read on public.paperworld_luna_finding_tasks_v1 for select to authenticated using ((select auth.uid())=owner_id);
 
+-- ---------- what kind of task a finding can honestly be (internal; never granted) ----------
+-- `fix`: a confirmed app defect seen in the real UI (App Inspector) — the cause is app code inside
+--   the allowed paths (js/, css/ …), so the task asks for the smallest fix plus a test.
+-- `investigate`: every Data Health finding. Its cause is operational (a workflow schedule or run,
+--   an external quota, a data refresh) or not yet known, and often lives in files a task may NOT
+--   change (.github/, data/). Asking for a fix while forbidding those files would be contradictory,
+--   so the task asks only for the cause and the exact owner change, with at most one read-only check.
+create or replace function public.paperworld_luna_finding_task_mode_v1(f public.paperworld_luna_findings_v1)
+returns text language sql immutable set search_path='' as $$
+ select case when f.kind='app_inspection' then 'fix' else 'investigate' end
+$$;
+revoke all on function public.paperworld_luna_finding_task_mode_v1(public.paperworld_luna_findings_v1) from public,anon,authenticated;
+-- operational: the likely cause is outside code (schedules, runs, quotas, data refresh)
+create or replace function public.paperworld_luna_finding_is_operational_v1(f public.paperworld_luna_findings_v1)
+returns boolean language sql immutable set search_path='' as $$
+ select f.kind='data_health' and (f.area='actions' or pg_catalog.starts_with(f.check_id,'actions.') or
+  pg_catalog.starts_with(f.check_id,'freshness.') or
+  f.reason in ('providers_backing_off','budget_paused','credits_exhausted','run_status_failed','most_days_missing'))
+$$;
+revoke all on function public.paperworld_luna_finding_is_operational_v1(public.paperworld_luna_findings_v1) from public,anon,authenticated;
+
 -- ---------- the deterministic specification (internal; never granted) ----------
 -- Only codes from the finding row: check id, area, state, reason, counts and times. Evidence values
 -- are NOT copied (they stay in Luna), so a task can never carry private data to GitHub.
 create or replace function public.paperworld_luna_finding_task_spec_v1(f public.paperworld_luna_findings_v1)
 returns jsonb language sql stable set search_path='' as $$
- select pg_catalog.jsonb_build_object(
+ with v as (select public.paperworld_luna_finding_task_mode_v1(f) mode,public.paperworld_luna_finding_is_operational_v1(f) ops,
+  'Verified Luna finding ('||f.status||'). '||
+  'Evidence: '||f.kind||' check '||f.check_id||', area '||f.area||', state '||f.state||', reason '||f.reason||
+  '; seen '||f.occurrences||'x, first '||pg_catalog.to_char(f.first_seen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"')||
+  ', last '||pg_catalog.to_char(f.last_seen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"')||
+  '; inspection '||coalesce(f.last_inspection_id::text,'-')||'; fingerprint '||pg_catalog.left(f.fingerprint,12)||'.' evidence,
+  'Reproduce: 1) run the Luna workflow '||case f.kind when 'data_health' then 'luna-data-health.yml' else 'luna-app-inspector.yml' end||
+  ' by hand; 2) open its report and find check '||f.check_id||'; 3) it shows state '||f.state||' with reason '||f.reason||'.' repro)
+ select case v.mode when 'fix' then pg_catalog.jsonb_build_object(
   'projectId','listening','directorId','listening-director','repository','mr-tanq/concerts',
-  'title',pg_catalog.left('Luna: '||f.check_id||' — '||f.reason,120),
-  'summary',pg_catalog.left(
-   'Verified Luna finding ('||f.status||'). '||
-   'Evidence: '||f.kind||' check '||f.check_id||', area '||f.area||', state '||f.state||', reason '||f.reason||
-   '; seen '||f.occurrences||'x, first '||pg_catalog.to_char(f.first_seen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"')||
-   ', last '||pg_catalog.to_char(f.last_seen_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI"Z"')||
-   '; inspection '||coalesce(f.last_inspection_id::text,'-')||'; fingerprint '||pg_catalog.left(f.fingerprint,12)||'.'||E'\n'||
-   'Scope: mr-tanq/concerts only, paths js/ css/ scripts/ tests/ workers/ server/, at most 6 files. '||
-   'Do not change .github/, data/ or assets/. No merge, no deploy.'||E'\n'||
-   'Reproduce: 1) run the Luna workflow '||case f.kind when 'data_health' then 'luna-data-health.yml' else 'luna-app-inspector.yml' end||
-   ' by hand; 2) open its report and find check '||f.check_id||'; 3) it shows state '||f.state||' with reason '||f.reason||'.',800),
+  'title',pg_catalog.left('Luna fix: '||f.check_id||' — '||f.reason,120),
+  'summary',pg_catalog.left(v.evidence||E'\n'||
+   'Scope: an app defect seen in the real UI. Fix it in mr-tanq/concerts, paths js/ css/ scripts/ tests/ workers/ server/, '||
+   'at most 6 files. Do not change .github/, data/ or assets/. No merge, no deploy.'||E'\n'||v.repro,800),
   'acceptance',pg_catalog.jsonb_build_array(
    pg_catalog.left('The cause of Luna check '||f.check_id||' ('||f.reason||') is found and fixed with the smallest safe change inside the allowed paths.',240),
    'An automated test in tests/ or scripts/ covers the fix, and every required test passes.',
    'The next manual Luna run reports this check as ok, so the finding resolves only through verified ingestion.',
-   'If the cause is outside the allowed paths (workflows, data or settings), nothing is changed there and it is explained in the pull request.',
+   'Nothing under .github/, data/ or assets/ is changed.',
    'No merge, no deploy and no secret change: the owner reviews the pull request.'),
   'requiredTests',pg_catalog.jsonb_build_array('festival_revisit','festival_discovery','identity_profile','setlist_resolver'),
   'allowedPaths',pg_catalog.jsonb_build_array('js/','css/','scripts/','tests/','workers/','server/'),
   'maxFiles',6,'noAutoMerge',true,'noAutoDeploy',true)
+ else pg_catalog.jsonb_build_object(
+  'projectId','listening','directorId','listening-director','repository','mr-tanq/concerts',
+  'title',pg_catalog.left('Luna investigate: '||f.check_id||' — '||f.reason,120),
+  'summary',pg_catalog.left(v.evidence||E'\n'||
+   case when v.ops then 'Scope: INVESTIGATION ONLY. The likely cause is operational (a workflow schedule or run, a quota or a data refresh), outside the files a task may change.'
+   else 'Scope: INVESTIGATION ONLY. The cause is not known yet (the producer script or an external source).' end||
+   ' Find the cause and the exact owner change. Do not change .github/, data/, assets/ or settings. No merge, no deploy.'||E'\n'||v.repro,800),
+  'acceptance',pg_catalog.jsonb_build_array(
+   pg_catalog.left('Investigation only: the cause of Luna check '||f.check_id||' ('||f.reason||') is identified, with the evidence used, in the pull request description.',240),
+   'The exact file and setting the owner would change (for example a workflow schedule) and the proposed value are named; nothing there is changed.',
+   'No workflow, data, asset or settings file is changed, and no fix is attempted.',
+   'At most one small read-only check under tests/ or scripts/ that detects this problem may be added; the required tests still pass.',
+   'No merge, no deploy and no secret change: the owner reviews the findings and decides.'),
+  'requiredTests',pg_catalog.jsonb_build_array('festival_revisit','festival_discovery','identity_profile','setlist_resolver'),
+  'allowedPaths',pg_catalog.jsonb_build_array('tests/','scripts/'),
+  'maxFiles',1,'noAutoMerge',true,'noAutoDeploy',true) end
+ from v
 $$;
 revoke all on function public.paperworld_luna_finding_task_spec_v1(public.paperworld_luna_findings_v1) from public,anon,authenticated;
+
+-- ---------- the confirmation digest (internal; never granted) ----------
+-- Bound to the finding's identity AND its exact current row version, not only to the rendered spec:
+-- finding id, full fingerprint, the inspection that last saw it, updated_at (microseconds, UTC) and
+-- the spec. Any ingestion or triage after the preview — even acknowledged -> in_progress ->
+-- acknowledged, which renders the same spec — moves updated_at and makes the preview stale.
+create or replace function public.paperworld_luna_finding_task_digest_v1(f public.paperworld_luna_findings_v1,p_spec jsonb)
+returns text language sql stable set search_path='' as $$
+ select pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+  'paperworld-luna-finding-task-v1|'||f.id::text||'|'||f.fingerprint||'|'||coalesce(f.last_inspection_id::text,'-')||'|'||
+  pg_catalog.to_char(f.updated_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US')||'|'||p_spec::text,'UTF8')),'hex')
+$$;
+revoke all on function public.paperworld_luna_finding_task_digest_v1(public.paperworld_luna_findings_v1,jsonb) from public,anon,authenticated;
 
 -- ---------- eligibility (internal; never granted) ----------
 -- Returns null when the finding may become a task, else the refusal code.
@@ -116,8 +173,8 @@ begin
   return pg_catalog.jsonb_build_object('eligible',false,'refusal',v_refusal,'findingId',f.id);
  end if;
  v_spec:=public.paperworld_luna_finding_task_spec_v1(f);
- return pg_catalog.jsonb_build_object('eligible',true,'findingId',f.id,'spec',v_spec,
-  'digest',pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_spec::text,'UTF8')),'hex'));
+ return pg_catalog.jsonb_build_object('eligible',true,'findingId',f.id,'mode',public.paperworld_luna_finding_task_mode_v1(f),
+  'spec',v_spec,'digest',public.paperworld_luna_finding_task_digest_v1(f,v_spec));
 end $$;
 revoke all on function public.paperworld_luna_finding_task_preview_v1(uuid) from public,anon;
 grant execute on function public.paperworld_luna_finding_task_preview_v1(uuid) to authenticated;
@@ -146,12 +203,13 @@ begin
   where th.owner_id=v_owner and th.agent_id='listening-director' order by th.created_at,th.id limit 1;
  if v_thread is null then raise exception 'luna_task_refused:no_director_thread' using errcode='22023'; end if;
  v_spec:=public.paperworld_luna_finding_task_spec_v1(f);
- v_digest:=pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(v_spec::text,'UTF8')),'hex');
+ v_digest:=public.paperworld_luna_finding_task_digest_v1(f,v_spec);
  if v_digest<>p_digest then raise exception 'luna_task_preview_stale' using errcode='40001'; end if;
  insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
  values(v_mission,v_owner,v_thread,'listening',v_spec->>'title','draft',
   pg_catalog.jsonb_build_object('executionMode','draft_review_only','maxAiCalls',0,'additionalSpendUsd',0,
    'noAutoMerge',true,'noAutoDeploy',true,'noAutoAssign',true,'source','luna_finding',
+   'taskMode',public.paperworld_luna_finding_task_mode_v1(f),
    'findingId',f.id,'fingerprint',f.fingerprint,'specDigest',v_digest,'inspectionId',f.last_inspection_id));
  -- the V5 engine's own validator; planned is the end of the road here
  if not public.paperworld_v5_plan_task(v_mission,v_spec) then raise exception 'luna_task_plan_refused' using errcode='22023'; end if;
@@ -161,4 +219,42 @@ begin
 end $$;
 revoke all on function public.paperworld_luna_create_finding_task_v1(uuid,text) from public,anon;
 grant execute on function public.paperworld_luna_create_finding_task_v1(uuid,text) to authenticated;
+-- ---------- the V5 execution boundary: Luna finding tasks are NOT executable ----------
+-- Enforced on the V5 tables themselves, so it holds for EVERY path — paperworld_v5_queue_task (which
+-- would otherwise accept a planned mission and set maxAiCalls 1), the simulation queue, the automatic
+-- retry, the owner's redo, the Copilot pilot, or a direct service-role write:
+--   * a mission whose policy says source = luna_finding may only be draft, planned or cancelled;
+--   * that source can never be removed or changed afterwards;
+--   * no mission may be inserted as a retry/redo of such a mission (retryOf / redoOf);
+--   * no step may be inserted for such a mission (steps are what dispatch and assignment run on).
+-- Non-Luna missions are untouched: the checks look only at this one policy marker. Executing a Luna
+-- task needs a FUTURE, separately approved owner path that replaces this guard.
+create or replace function public.paperworld_luna_task_guard_v1()
+returns trigger language plpgsql security definer set search_path='' as $$
+begin
+ if tg_table_name='paperworld_autonomous_missions_v5' then
+  if tg_op='UPDATE' and old.policy->>'source'='luna_finding' and new.policy->>'source' is distinct from 'luna_finding' then
+   raise exception 'luna_task_not_executable' using errcode='42501',detail='source_locked';
+  end if;
+  if new.policy->>'source'='luna_finding' and new.status not in ('draft','planned','cancelled') then
+   raise exception 'luna_task_not_executable' using errcode='42501',detail='status_'||new.status;
+  end if;
+  if tg_op='INSERT' and (new.policy ? 'retryOf' or new.policy ? 'redoOf') and exists(select 1 from public.paperworld_autonomous_missions_v5 m
+    where m.policy->>'source'='luna_finding' and m.id::text in (new.policy->>'retryOf',new.policy->>'redoOf')) then
+   raise exception 'luna_task_not_executable' using errcode='42501',detail='retry_or_redo';
+  end if;
+  return new;
+ end if;
+ if exists(select 1 from public.paperworld_autonomous_missions_v5 m where m.id=new.mission_id and m.policy->>'source'='luna_finding') then
+  raise exception 'luna_task_not_executable' using errcode='42501',detail='step';
+ end if;
+ return new;
+end $$;
+revoke all on function public.paperworld_luna_task_guard_v1() from public,anon,authenticated;
+drop trigger if exists paperworld_luna_task_guard_missions_v1 on public.paperworld_autonomous_missions_v5;
+create trigger paperworld_luna_task_guard_missions_v1 before insert or update on public.paperworld_autonomous_missions_v5
+ for each row execute function public.paperworld_luna_task_guard_v1();
+drop trigger if exists paperworld_luna_task_guard_steps_v1 on public.paperworld_autonomous_steps_v5;
+create trigger paperworld_luna_task_guard_steps_v1 before insert on public.paperworld_autonomous_steps_v5
+ for each row execute function public.paperworld_luna_task_guard_v1();
 commit;

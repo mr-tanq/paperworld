@@ -33,12 +33,32 @@ validator:
    mission becomes `planned` with `engine='v1'`, and the engine writes its usual `task_planned`
    event.
 3. It **never** calls `paperworld_v5_queue_task`. Queueing is what creates the steps
-   (create_issue, start_agent, …) that would assign the work. No code path in L8 can reach it:
-   - the functions don't call it;
-   - the owner has no grant on it;
-   - no sweeper picks up `planned` missions — the retry sweeper only looks at `needs_you` and
-     `failed`, and the other callers queue only missions they created themselves.
+   (create_issue, start_agent, …) that would assign the work.
 4. A row in `paperworld_luna_finding_tasks_v1` links the finding to the mission.
+
+## Not executable: enforced at the V5 execution boundary (PR #376 review, item 1)
+
+Not calling `queue_task` is not enough. `paperworld_v5_queue_task` accepts **any** planned v1
+mission and would set `maxAiCalls` to 1. So the migration adds a guard **on the V5 tables
+themselves** (`paperworld_luna_task_guard_v1`, `BEFORE` triggers). It holds for every path: the
+engine's queue, the simulation queue, the automatic retry, the owner's redo, the Copilot pilot, and
+any direct service-role write. For a mission whose policy says `source: luna_finding`:
+
+- the status may only be `draft`, `planned` or `cancelled`. `queued`, `running`, `working`,
+  `verifying`, `needs_you`, `completed` and `failed` are refused with `luna_task_not_executable`;
+- the `source` can never be removed or changed;
+- no mission may be inserted as its retry or redo (`retryOf` / `redoOf`). A copy that keeps the
+  source can be planned at most, never queued;
+- no step may be inserted for it. Steps are what dispatch, claims and assignment run on.
+
+The redo API (`server/v5-autonomous-mission-api.cjs`) and the automatic retry
+(`paperworld-task-dispatch`) also refuse such missions in code, as defence in depth. That code takes
+effect only after their normal deploy; the database guard holds on its own.
+
+Other missions are **unchanged**: the guard reads only this one policy marker. The SQL test queues a
+normal listening mission end to end (5 steps, `maxAiCalls 1`) with the guard installed.
+
+Executing a Luna task needs a **future, separately approved owner path** that replaces this guard.
 
 ## Who may create a task, and for what
 
@@ -71,26 +91,48 @@ Every rule is enforced in SQL. The dashboard only mirrors them.
 
 `paperworld_luna_finding_task_spec_v1` builds the spec from the finding row alone, so the same
 finding gives the same spec, byte for byte. It has exactly the keys the engine and
-`server/v5-task-spec.cjs` accept:
+`server/v5-task-spec.cjs` accept.
 
-- **title:** `Luna: <check id> — <reason>`, at most 120 characters;
+### Fix or investigation (PR #376 review, item 3)
+
+A task must never demand a fix while forbidding the files the fix would need.
+
+- **`fix`** is only for an **App Inspector** finding: a defect confirmed twice in the real UI.
+  Its cause is app code inside the allowed paths. It asks for the smallest fix plus a test, using
+  `js/ css/ scripts/ tests/ workers/ server/` and at most 6 files.
+- **`investigate`** is for every **Data Health** finding. Its cause is operational or not yet
+  known, and often lives where a task may not write: a workflow schedule or run (`actions.*`),
+  a data refresh (`freshness.*`), a quota (`providers_backing_off`, `budget_paused`,
+  `credits_exhausted`), a failed producer run, or an external source.
+  - The spec is **investigation only**. The summary says whether the likely cause is operational
+    or still unknown.
+  - The acceptance criteria ask for three things:
+    - the cause, with its evidence, written up in the pull request;
+    - the **exact owner change**, naming the file, the setting and the proposed value;
+    - **no fix**.
+  - At most one read-only check may be added, under `tests/` or `scripts/`, with
+    `maxFiles 1`.
+  - Nothing under `.github/`, `data/`, `assets/` or settings is changed.
+
+The mode is stored in the mission's policy (`taskMode`) and shown in the preview. The client also
+refuses an `investigate` preview that is wider than `tests/` + `scripts/` or allows more than 1 file.
+
+The spec has these keys:
+
+- **title:** `Luna fix: …` or `Luna investigate: <check id> — <reason>`, at most 120 characters;
 - **summary:** at most 800 characters, in three parts:
   - *Evidence:* kind, check id, area, state, reason, the number of times seen, first and last
     seen (UTC), the inspection id and a short fingerprint;
-  - *Scope:* `mr-tanq/concerts` only, the allowed paths, at most 6 files, never `.github/`,
+  - *Scope:* a fix with its paths, or INVESTIGATION ONLY with its likely cause; never `.github/`,
     `data/` or `assets/`, no merge and no deploy;
   - *Reproduce:* run the Luna workflow (`luna-data-health.yml` or `luna-app-inspector.yml`) by
     hand, open its report, find the check, and see the state and reason;
-- **acceptance:** 5 criteria:
-  - the cause is fixed with the smallest safe change inside the allowed paths;
-  - a test covers the fix;
-  - the next manual Luna run reports the check as ok, so the finding resolves only through
-    verified ingestion;
-  - a cause outside the allowed paths is explained in the pull request, not changed;
-  - the owner reviews the pull request;
+- **acceptance:** 5 criteria. For a fix: the smallest fix, a test, the next manual Luna run shows
+  ok, nothing in `.github/`, `data/` or `assets/` changed, and an owner review. For an
+  investigation: see above;
 - **requiredTests:** the 4 Listening Mirror tests;
-- **allowedPaths:** `js/ css/ scripts/ tests/ workers/ server/`;
-- **maxFiles:** 6, with `noAutoMerge` and `noAutoDeploy` set.
+- **allowedPaths / maxFiles:** a fix gets the 6 paths and 6 files; an investigation gets
+  `tests/ scripts/` and 1 file. `noAutoMerge` and `noAutoDeploy` are always set.
 
 **Privacy.** Evidence *values* (the check's `evidence` JSON) are **never** copied into the task.
 They stay in Luna. A task can be published as a GitHub issue later, so it carries only codes,
@@ -104,7 +146,7 @@ still forbids that folder, and the Developer must explain the cause in the pull 
 
 1. The owner presses **«Δημιουργία εργασίας»**.
    `paperworld_luna_finding_task_preview_v1(finding)` is read-only. It returns either:
-   - `eligible`, the spec, and `digest = sha256(spec)`; or
+   - `eligible`, the mode, the spec, and the confirmation digest; or
    - a refusal code. `task_exists` also returns the active task.
 2. The dashboard shows:
    - the title, evidence, scope and reproduction steps;
@@ -118,12 +160,43 @@ still forbids that folder, and the Developer must explain the cause in the pull 
    no confirmation.
 3. **«Επιβεβαίωση δημιουργίας»** stays disabled until the owner ticks *"Το είδα και επιβεβαιώνω…"*.
    «Άκυρο» creates nothing.
-4. `paperworld_luna_create_finding_task_v1(finding, digest)`:
+4. **The digest is bound to the finding, not only to the text** (PR #376 review, item 2). It is
+   the sha256 of all of these:
+   - finding id;
+   - full fingerprint;
+   - the inspection that last saw it;
+   - `updated_at` in microseconds (UTC);
+   - the spec.
+
+   Every ingestion and every triage moves `updated_at`. So a preview is stale after **any**
+   change, including acknowledged → in_progress → acknowledged, which renders exactly the same
+   spec.
+5. `paperworld_luna_create_finding_task_v1(finding, digest)`:
    - locks the finding row;
    - re-checks ownership, the dedupe, eligibility and the thread;
    - rebuilds the spec and **refuses a different digest** (`luna_task_preview_stale`). A new
      ingestion or a triage after the preview changes the spec, so the owner must look again;
    - creates the draft and plans it.
+
+## A lost answer is never "not created" (PR #376 review, item 4)
+
+A failed create request does not prove that nothing was created: the database may have committed
+before the connection broke.
+
+- Only an **explicit refusal from the database** counts as a definite "not created":
+  `luna_task_preview_stale`, `luna_task_refused:*` and the other `luna_*` codes.
+- A network error, a timeout, a 5xx or an unreadable answer is **uncertain**
+  (`lunaCreateTask` returns `{state:'uncertain'}`).
+- The dashboard then **reconciles against the database** (`lunaFindingTasks`) before it offers
+  anything else:
+  - **task found:** "Η σύνδεση διακόπηκε, αλλά η εργασία δημιουργήθηκε…", and the task is shown;
+  - **no task:** "…η βάση δείχνει ότι δεν δημιουργήθηκε εργασία…", and the button comes back for
+    a new preview;
+  - **list unreadable:** "Δεν είναι γνωστό αν δημιουργήθηκε…". **No new attempt is offered**
+    until a later successful read settles it ("Ανανέωση προβολής").
+- Nothing is retried automatically.
+- Even if a request still in flight commits after the read, a second confirmation cannot
+  duplicate. The database dedupes under the finding's row lock and returns `task_exists`.
 
 ## One active task per finding
 

@@ -184,6 +184,8 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   const depth=retryDepth(mission);
   if(depth>=2||!AUTO_RETRY.includes(reason))
    return {state:'not_retried'};
+  // Luna L8 finding tasks are not executable (the database also refuses it): never retried.
+  if(mission?.policy?.source==='luna_finding')return {state:'not_retried'};
   if(!UUID.test(mission.thread_id||'')||typeof mission.goal!=='string')return {state:'not_retried'};
   const id=await retryId(mission.id);
   const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+'; at most '+

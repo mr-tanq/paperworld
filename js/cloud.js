@@ -319,7 +319,13 @@
   async function lunaCreateTask(owner,id,digest){
    if(!owner||!LUNA_UUID.test(id||'')||!LUNA_DIGEST.test(digest||''))throw Error('Invalid request');
    try{return await daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_create_finding_task_v1',{method:'POST',data:{p_finding:id,p_digest:digest}})}
-   catch(e){if(e?.message==='Owner changed')throw e;return lunaTaskError(e)}
+   catch(e){
+    if(e?.message==='Owner changed')throw e;
+    // Only an explicit refusal from the database proves nothing was created. A network error, a
+    // timeout, a 5xx or any other failure may have happened AFTER the commit: the caller must
+    // reconcile against the database (lunaFindingTasks) before offering another attempt.
+    const r=lunaTaskError(e);return r.code==='unavailable'?{state:'uncertain'}:r;
+   }
   }
   // Luna L6: the owner's monitoring status (read-only) and the SAFETY controls only.
   // Activation approvals (dry run / live) are deliberately not callable from the app.

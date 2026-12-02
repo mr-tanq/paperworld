@@ -28,7 +28,9 @@ async function open(browser,context,data,{sync,monitor,pipeline,l8}={}){
    ...(monitor?{lunaMonitor:async()=>JSON.parse(JSON.stringify(monitor)),lunaMonitorControl:async(owner,action)=>{window.__calls.control.push([owner,action]);return {}}}:{}),
    lunaPipeline:pipeline?async()=>JSON.parse(JSON.stringify(pipeline)):undefined,
    lunaPipelineControl:async(owner,action)=>{window.__calls.pipeline.push([owner,action]);return {}},
-   ...(l8?{lunaFindingTasks:async()=>{window.__calls.tasks++;return JSON.parse(JSON.stringify(window.__calls.create.length&&l8.after?l8.after:l8.links))},
+   ...(l8?{lunaFindingTasks:async()=>{window.__calls.tasks++;
+     if(l8.tasksSeq){const v=l8.tasksSeq.length>1?l8.tasksSeq.shift():l8.tasksSeq[0];if(v===null)throw Error('read failed');return JSON.parse(JSON.stringify(v))}
+     return JSON.parse(JSON.stringify(window.__calls.create.length&&l8.after?l8.after:l8.links))},
     lunaTaskPreview:async(owner,id)=>{window.__calls.preview.push([owner,id]);return previews.shift()||{state:'error',code:'unavailable'}},
     lunaCreateTask:async(owner,id,digest)=>{window.__calls.create.push([owner,id,digest]);return creates.shift()||{state:'error',code:'unavailable'}}}:{})};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
@@ -277,8 +279,8 @@ async function finish(page,errors,outside,label){
    const D1='1'.repeat(64),D2='2'.repeat(64);
    const l8={links:[{findingId:ack.id,missionId:'m-ack',status:'planned'}],
     after:[{findingId:ack.id,missionId:'m-ack',status:'planned'},{findingId:reg.id,missionId:'m-reg',status:'planned'}],
-    previews:[{eligible:true,findingId:reg.id,spec,digest:D1},{eligible:true,findingId:reg.id,spec,digest:D2},{eligible:true,findingId:reg.id,spec,digest:D2},
-     {eligible:true,spec:{...spec,noAutoMerge:false},digest:D2}],
+    previews:[{eligible:true,findingId:reg.id,mode:'fix',spec,digest:D1},{eligible:true,findingId:reg.id,mode:'fix',spec,digest:D2},{eligible:true,findingId:reg.id,mode:'fix',spec,digest:D2},
+     {eligible:true,mode:'fix',spec:{...spec,noAutoMerge:false},digest:D2}],
     creates:[{state:'error',code:'luna_task_preview_stale'},{state:'planned',missionId:'m-reg',digest:D2}]};
    const {page,center,errors,outside}=await open(browser,context,data,{l8});
    const card=s=>center.locator('.pw-luna-group[data-status="'+s+'"] .pw-luna-finding').first();
@@ -296,6 +298,7 @@ async function finish(page,errors,outside,label){
    await panel.locator('.pw-luna-task-title',{hasText:'Luna: synthetic.check'}).waitFor();
    assert.equal(await panel.locator('.pw-luna-task-acceptance li').count(),5);
    await panel.getByText('καμία ανάθεση και καμία κλήση AI',{exact:false}).waitFor();
+   await panel.getByText('Διόρθωση κώδικα',{exact:false}).waitFor();
    await panel.getByText('mr-tanq/concerts',{exact:false}).first().waitFor();
    const confirm=panel.locator('[data-luna-task-confirm]');
    assert.equal(await confirm.isDisabled(),true,label+': confirm disabled before the explicit tick');
@@ -328,6 +331,46 @@ async function finish(page,errors,outside,label){
    await noOverflow(page,center,label+' L8');
    if(SHOTS){await card('regressed').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-l8.png')})}
    await finish(page,errors,outside,label+' L8');
+  }
+  // 10. L8 ambiguous failure: a lost answer is never shown as "not created"; the database decides first.
+  for(const [label,context] of [['mobile',{...devices['Pixel 7']}],['desktop',{viewport:{width:1366,height:900}}]]){
+   const data=populated();
+   const reg=data.findings.find(f=>f.status==='regressed'),prog=data.findings.find(f=>f.status==='in_progress');
+   const spec={projectId:'listening',directorId:'listening-director',repository:'mr-tanq/concerts',title:'Luna investigate: freshness.discovery — older_than_expected',
+    summary:'Verified.\nScope: INVESTIGATION ONLY.\nReproduce: run.',acceptance:['a1','a2','a3','a4','a5'],requiredTests:['festival_revisit'],
+    allowedPaths:['tests/','scripts/'],maxFiles:1,noAutoMerge:true,noAutoDeploy:true};
+   const fix={...spec,title:'Luna fix: x',allowedPaths:['js/','tests/'],maxFiles:6};
+   const D='3'.repeat(64);
+   // Case A: the create answer is lost AND the task list cannot be read -> unknown, no new attempt; a later
+   // successful read shows the task that was in fact created.
+   // Case B: the answer is lost, the database shows no task -> the owner may try again.
+   const l8={links:[],tasksSeq:[[],null,null,[{findingId:prog.id,missionId:'m-prog',status:'planned'}],[]],
+    previews:[{eligible:true,findingId:prog.id,mode:'investigate',spec,digest:D},{eligible:true,findingId:reg.id,mode:'fix',spec:fix,digest:D}],
+    creates:[{state:'uncertain'},{state:'uncertain'}]};
+   const {page,center,errors,outside}=await open(browser,context,data,{l8});
+   const card=s=>center.locator('.pw-luna-group[data-status="'+s+'"] .pw-luna-finding').first();
+   await card('in_progress').locator('[data-luna-task]').waitFor();
+   await card('in_progress').locator('[data-luna-task]').click();
+   const panel=card('in_progress').locator('.pw-luna-task-preview[data-mode="investigate"]');
+   await panel.getByText('Μόνο διερεύνηση',{exact:false}).waitFor();
+   await panel.locator('[data-luna-task-check]').check();
+   await panel.locator('[data-luna-task-confirm]').click();
+   await card('in_progress').locator('.pw-luna-task[data-task="uncertain"]').waitFor();
+   assert.equal(await card('in_progress').locator('[data-luna-task]').count(),0,label+': no new attempt while the outcome is unknown');
+   await center.getByText('Δεν είναι γνωστό αν δημιουργήθηκε',{exact:false}).first().waitFor();
+   // the owner reloads; the database now answers: the task WAS created
+   await center.getByRole('button',{name:'Ανανέωση προβολής'}).click();
+   await card('in_progress').locator('.pw-luna-task[data-task="planned"]').waitFor();
+   assert.equal(await card('in_progress').locator('[data-luna-task]').count(),0,label+': the created task is shown, not a second button');
+   // Case B
+   await card('regressed').locator('[data-luna-task]').click();
+   await card('regressed').locator('[data-luna-task-check]').check();
+   await card('regressed').locator('[data-luna-task-confirm]').click();
+   await center.getByText('Η βάση δείχνει ότι δεν δημιουργήθηκε εργασία',{exact:false}).first().waitFor();
+   await card('regressed').locator('[data-luna-task]').waitFor();
+   assert.equal(await page.evaluate(()=>window.__calls.create.length),2,label+': exactly one create per confirmation, never retried by itself');
+   await noOverflow(page,center,label+' L8 uncertain');
+   await finish(page,errors,outside,label+' L8 uncertain');
   }
   // 8. Signed out: no private panel.
   {

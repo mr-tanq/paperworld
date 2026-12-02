@@ -126,6 +126,8 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     if(!orig||orig.engine!=='v1'||!['listening','pokemon'].includes(orig.project_id)||
      !['needs_you','failed'].includes(orig.status)||!orig.spec||typeof orig.spec!=='object')
      return deny(409,'mission_not_redoable');
+    // Luna L8 finding tasks are not executable until a separate owner path (the database also refuses it).
+    if(orig.policy?.source==='luna_finding')return deny(409,'luna_task_not_executable');
     const b=crypto.createHash('sha256').update('paperworld-owner-redo:'+orig.id).digest().subarray(0,16);
     b[6]=(b[6]&0x0f)|0x40;b[8]=(b[8]&0x3f)|0x80;const h=b.toString('hex');
     const id=h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);

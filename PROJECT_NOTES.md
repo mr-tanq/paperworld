@@ -1780,3 +1780,8 @@ A verified, active **Listening Mirror** finding can become ONE Developer task in
 - L7 sandbox artifacts are NOT ingested; the smallest safe extension (a provenance-checked `sandbox_inspection` kind in the L4 Edge Function, confirmed `app_failure` only) is proposed in `docs/LUNA_L8_FINDING_TO_TASK.md`, not implemented.
 - Pipeline (L6.1), dry run (L6), controller, cron, secrets: untouched (the SQL test checks the controller row is unchanged).
 - Activation: merge → apply the migration → publish the app. Until applied, the dashboard shows "not available" and creates nothing.
+- Review fixes (#376, before merge):
+  1. Not executable at the V5 boundary: `paperworld_luna_task_guard_v1` triggers on missions and steps. A `luna_finding` mission may only be draft, planned or cancelled. Its source is locked, retry and redo copies are refused, and no steps are allowed. This covers queue_task, the simulation queue, retry, redo, the pilot and direct writes. The redo API and the auto-retry also refuse in code. Non-Luna queueing is unchanged, and the test proves it.
+  2. The digest binds finding id, full fingerprint, inspection id, `updated_at` (µs, UTC) and the spec. A preview is stale after any triage, including a round trip.
+  3. App Inspector findings get a `fix` task. Data Health findings get an `investigate` task (operational or unknown cause): cause, evidence and the exact owner change; no fix; at most 1 read-only check in `tests/` or `scripts/`.
+  4. A lost create answer is `uncertain`. The dashboard checks `lunaFindingTasks` before offering anything. If the list is unreadable, no new attempt is offered.
