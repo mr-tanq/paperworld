@@ -8,7 +8,7 @@ const {evaluateHealth}=require('../server/project-knowledge/listening-health.cjs
 const {runInspection}=require('../scripts/luna-inspector.cjs');
 const load=()=>import('../supabase/functions/paperworld-luna-health/index.mjs');
 const OWNER='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222';
-const SHA='a'.repeat(40),T0=Date.parse('2026-12-02T10:00:00.000Z'),REPO_ID=77;
+const SECRET='s'.repeat(48),SHA='a'.repeat(40),T0=Date.parse('2026-12-02T10:00:00.000Z'),REPO_ID=77;
 const iso=ms=>new Date(ms).toISOString();
 const sha256=b=>crypto.createHash('sha256').update(b).digest('hex');
 // ---------- synthetic artifacts ----------
@@ -40,7 +40,7 @@ const WF={'luna-data-health.yml':{id:501,artifact:'luna-data-health',member:'lun
 function run(file,id,o={}){
  return {id,workflow_id:WF[file].id,path:'.github/workflows/'+file,head_branch:'main',event:'workflow_dispatch',status:'completed',conclusion:'success',
   repository:{full_name:'mr-tanq/paperworld',id:REPO_ID},head_repository:{full_name:'mr-tanq/paperworld',id:REPO_ID},run_attempt:1,head_sha:SHA,
-  run_started_at:iso(T0-60000),updated_at:iso(T0+60000),...o};
+  created_at:iso(T0-60000),run_started_at:iso(T0-60000),updated_at:iso(T0+60000),...o};
 }
 async function world(o={}){
  const reports={'luna-data-health.yml':o.l2??JSON.stringify(l2Report()),'luna-app-inspector.yml':o.l3??JSON.stringify(await l3Report())};
@@ -66,6 +66,15 @@ async function world(o={}){
    if(o.dbError)return j(400,{message:o.dbError});
    return j(200,{state:o.dbState||'applied',inspection_id:crypto.randomUUID()});
   }
+  if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_begin_v1'){
+   rpc.push({begin:JSON.parse(init.body)});
+   if(o.beginError)return j(400,{message:o.beginError});
+   return j(200,o.claim||{state:'claimed',day:'2026-12-02',attempt:1,stored:{data_health:null,app_inspection:null}});
+  }
+  if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_finish_v1'){
+   const b=JSON.parse(init.body);rpc.push({finish:b});
+   return j(200,o.finishBody||{state:'recorded',day_state:'waiting'});
+  }
   if(url.startsWith('https://storage.blob.core.windows.net/')||url.startsWith('https://evil.example/')){
    const file=decodeURIComponent(url.split('/').pop());
    if(o.slowStorage)now+=o.slowStorage;
@@ -77,7 +86,11 @@ async function world(o={}){
   const p=m[1];
   let r;
   if((r=/^\/actions\/workflows\/([a-z-]+\.yml)$/.exec(p)))return j(200,{id:WF[r[1]].id,path:'.github/workflows/'+r[1],state:'active',...(o.workflow||{})});
-  if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&event=workflow_dispatch&status=success&per_page=5$/.exec(p)))return j(200,{workflow_runs:runs[r[1]]});
+  if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&status=success&per_page=5$/.exec(p)))return j(200,{workflow_runs:runs[r[1]]});
+  if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&event=schedule&per_page=3$/.exec(p))){
+   if(o.scheduleListError)return j(500,{});
+   return j(200,{workflow_runs:(o.scheduled||runs)[r[1]]||[]});
+  }
   if((r=/^\/actions\/runs\/(\d+)\/attempts\/(\d+)$/.exec(p))){
    const x=runs[fileOf(+r[1])].find(y=>y.id===+r[1]);
    return j(200,{...x,...(o.attempt||{})});
@@ -93,12 +106,15 @@ async function world(o={}){
   }
   return j(404,{});
  };
- const env={PAPERWORLD_OWNER_ID:OWNER,SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36),...(o.env||{})};
+ const env={PAPERWORLD_OWNER_ID:OWNER,PAPERWORLD_DISPATCH_TRIGGER_SECRET:SECRET,SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36),...(o.env||{})};
  const {createLunaHealth}=await load();
  const fn=createLunaHealth({environment:k=>env[k],fetcher,clock:()=>now});
  const call=(body={action:'ingest'},auth='Bearer owner-token-0123456789',method='POST')=>fn.handle(new Request('https://fn.example/',{method,
   headers:{authorization:auth,'content-type':'application/json',origin:'https://mr-tanq.github.io'},...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})}));
- return {call,calls,get rpc(){return rpc.filter(x=>!x.gate)},get gate(){return rpc.filter(x=>x.gate)},fn,zipOf};
+ const scheduledCall=(auth='Bearer '+SECRET,body={action:'ingest',source:'schedule'},headers={})=>fn.handle(new Request('https://fn.example/',{method:'POST',
+  headers:{authorization:auth,'content-type':'application/json',...headers},body:JSON.stringify(body)}));
+ return {call,scheduledCall,calls,get rpc(){return rpc.filter(x=>!x.gate&&!x.begin&&!x.finish)},get gate(){return rpc.filter(x=>x.gate)},
+  get begin(){return rpc.filter(x=>x.begin)},get finish(){return rpc.filter(x=>x.finish).map(x=>x.finish)},fn,zipOf};
 }
 const results=async res=>{assert.equal(res.status,200);return (await res.json()).results};
 const INSPECTOR='luna-app-inspector.yml',only=(o={})=>({runs:{'luna-data-health.yml':[],[INSPECTOR]:[run(INSPECTOR,9002,o)]}});
@@ -209,9 +225,10 @@ test('bounded execution: a time budget defers the remaining runs cleanly; GitHub
  await results(await w.call());
  assert.ok(w.calls.filter(c=>c.url.startsWith('https://api.github.com/')).length<=LIMITS.githubRequests);
 });
-test('run identity: approved workflow, main, manual dispatch, success, this repository, commit on main',async()=>{
+test('run identity: approved workflow, main, manual dispatch or schedule, success, this repository, commit on main',async()=>{
  const cases=[
   ['another branch',{head_branch:'feature'}],['a push run',{event:'push'}],['a pull request run',{event:'pull_request'}],
+  ['a workflow_run run',{event:'workflow_run'}],['a repository_dispatch run',{event:'repository_dispatch'}],['wrong case',{event:'Schedule'}],
   ['another workflow file',{path:'.github/workflows/evil.yml'}],['another workflow id',{workflow_id:999}],
   ['a fork (name)',{head_repository:{full_name:'someone/paperworld',id:REPO_ID}}],['a fork (id)',{head_repository:{full_name:'mr-tanq/paperworld',id:5}}],
   ['failed',{conclusion:'failure'}],['still running',{status:'in_progress'}],['bad sha',{head_sha:'abc'}],['bad attempt',{run_attempt:0}],
@@ -229,7 +246,7 @@ test('run identity: approved workflow, main, manual dispatch, success, this repo
 });
 test('run attempt: GitHub\'s record of the EXACT attempt must agree',async()=>{
  for(const [why,attempt] of [['another commit',{head_sha:'b'.repeat(40)}],['another attempt',{run_attempt:2}],['attempt failed',{conclusion:'failure'}],
-  ['another run',{id:1}],['attempt on another branch',{head_branch:'x'}]]){
+  ['another run',{id:1}],['attempt on another branch',{head_branch:'x'}],['attempt with another event',{event:'schedule'}]]){
   const w=await world({...only(),attempt});const r=await results(await w.call());
   assert.equal(r[0].error,'run_attempt_not_verified',why);assert.equal(w.rpc.length,0,why);
  }
@@ -308,7 +325,8 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  const src=fs.readFileSync(path.join(dir,'index.mjs'),'utf8')+fs.readFileSync(path.join(dir,'zip.mjs'),'utf8');
  assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|\/dispatches|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
  assert.equal([...src.matchAll(/method:'POST'/g)].length,1,'the only POST is the database RPC helper');
- assert.deepEqual([...src.matchAll(/rpc\(b,'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1']);
+ assert.deepEqual([...src.matchAll(/rpc\(b,'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1',
+  'paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1']);
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');
@@ -316,4 +334,124 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  const definers=[...sql.matchAll(/create or replace function (public\.[a-z0-9_]+)\([^)]*\)[^$]*?security definer set search_path='' as \$\$/g)].map(m=>m[1]);
  assert.equal(definers.length,4,'every SECURITY DEFINER function has an empty search_path');
  assert.equal([...sql.matchAll(/security definer/g)].length,4);
+});
+// ---------- L6.1: scheduled runs and the scheduled (server-side) entry ----------
+const DH='luna-data-health.yml',SCHED=(file,id,o={})=>run(file,id,{event:'schedule',...o});
+const bothScheduled=(o1={},o2={})=>({runs:{[DH]:[SCHED(DH,9201,o1)],[INSPECTOR]:[SCHED(INSPECTOR,9202,o2)]}});
+test('L6.1: a scheduled run of an approved workflow is ingested with all proofs, and recorded as event=schedule',async()=>{
+ const w=await world(bothScheduled());
+ const r=await results(await w.call());
+ assert.deepEqual(r.map(x=>[x.runId,x.state]),[[9201,'applied'],[9202,'applied']]);
+ assert.deepEqual(w.rpc.map(x=>x.p_meta.event),['schedule','schedule']);
+ const gh=w.calls.filter(c=>c.url.startsWith('https://api.github.com/')).map(c=>c.url);
+ assert.ok(gh.some(u=>u.endsWith('/actions/runs/9202/attempts/1'))&&gh.some(u=>u.includes('/compare/'))&&gh.some(u=>u.includes('/artifacts?')),'same proofs');
+ // manual runs still carry their own event
+ const m=await world();await results(await m.call());assert.deepEqual(m.rpc.map(x=>x.p_meta.event),['workflow_dispatch','workflow_dispatch']);
+});
+test('L6.1 scheduled entry: trigger secret only, fails closed, independent off switch checked first',async()=>{
+ let w=await world(bothScheduled());
+ for(const auth of ['','Bearer wrong','Bearer owner-token-0123456789','Bearer '+SECRET+'x',SECRET]){
+  const r=await w.scheduledCall(auth);assert.equal(r.status,401,auth);
+ }
+ assert.equal(w.calls.length,0,'nothing contacted without the secret (no session lookup, no database, no GitHub)');
+ // the trigger secret is not an owner session: the manual entry refuses it
+ const r0=await w.call({action:'ingest'},'Bearer '+SECRET);assert.equal(r0.status,401);assert.equal(w.gate.length+w.begin.length,0);
+ // a browser origin can never use the scheduled entry, even with the secret
+ const r1=await w.scheduledCall(undefined,undefined,{origin:'https://mr-tanq.github.io'});assert.equal(r1.status,403);
+ // other bodies
+ for(const body of [{action:'ingest',source:'cron'},{action:'ingest',source:'schedule',force:true},{action:'other',source:'schedule'}])
+  assert.equal((await w.scheduledCall(undefined,body)).status,400,JSON.stringify(body));
+ assert.equal(w.begin.length,0);
+ // kill switch: the env flag refuses before anything else on this entry, even with the right secret
+ for(const v of ['1','true','yes']){
+  w=await world({...bothScheduled(),env:{PAPERWORLD_LUNA_INGEST_CRON_OFF:v}});
+  const r=await w.scheduledCall();assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'scheduled_ingest_off'});
+  assert.equal(w.calls.length,0,'off: nothing contacted');
+ }
+ // a short / missing secret in the environment: refused
+ for(const v of [undefined,'short']){
+  w=await world({...bothScheduled(),env:{PAPERWORLD_DISPATCH_TRIGGER_SECRET:v}});
+  assert.equal((await w.scheduledCall('Bearer '+(v||''))).status,503);assert.equal(w.calls.length,0);
+ }
+ // no configured owner: refused (it acts only for PAPERWORLD_OWNER_ID)
+ w=await world({...bothScheduled(),env:{PAPERWORLD_OWNER_ID:''}});assert.equal((await w.scheduledCall()).status,503);assert.equal(w.calls.length,0);
+});
+test('L6.1 scheduled entry: the database decides whether an attempt is due; not due = no GitHub request',async()=>{
+ for(const reason of ['off','too_early','too_soon','attempts_used','day_done']){
+  const w=await world({...bothScheduled(),claim:{state:'not_due',reason}});
+  const r=await w.scheduledCall();assert.equal(r.status,200);assert.deepEqual(await r.json(),{state:'not_due',reason});
+  assert.deepEqual(w.begin,[{begin:{p_owner:OWNER}}],'claimed for the configured owner only');
+  assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);assert.equal(w.finish.length,0);assert.equal(w.gate.length,0);
+ }
+ for(const claim of [{state:'claimed',day:'x',attempt:1,stored:{}},{state:'claimed',day:'2026-12-02',attempt:7,stored:{}},{state:'claimed',day:'2026-12-02',attempt:1},{state:'weird'}]){
+  const w=await world({...bothScheduled(),claim});const r=await w.scheduledCall();
+  assert.equal(r.status,503,JSON.stringify(claim));assert.equal(w.calls.filter(c=>c.url.includes('api.github.com')).length,0);
+ }
+ const w=await world({...bothScheduled(),beginError:'luna_pipeline_invalid'});const r=await w.scheduledCall();
+ assert.equal(r.status,503);assert.deepEqual(await r.json(),{error:'luna_pipeline_invalid'});
+});
+test('L6.1 scheduled entry: only COMPLETED successful runs of today are ingested; every outcome is recorded per kind',async()=>{
+ // both succeeded today: both verified + stored, then finish
+ let w=await world(bothScheduled());
+ let r=await (await w.scheduledCall()).json();
+ assert.deepEqual(r,{state:'attempted',attempt:1,recorded:'recorded',day_state:'waiting',data_health:'stored',app_inspection:'stored',error:null});
+ assert.equal(w.rpc.length,2);assert.equal(w.gate.length,1,'the existing ingestion gate is used');
+ assert.deepEqual(w.finish,[{p_owner:OWNER,p_day:'2026-12-02',p_attempt:1,p_result:{data_health:{state:'stored',run_id:9201},app_inspection:{state:'stored',run_id:9202},error:null}}]);
+ // not completed yet / not started / skipped by the variable gate / failed: nothing downloaded, nothing ingested
+ const states=[[{status:'in_progress',conclusion:null},'running'],[{status:'queued',conclusion:null},'running'],[{conclusion:'skipped'},'skipped'],
+  [{conclusion:'failure'},'failed'],[{conclusion:'cancelled'},'failed'],[{conclusion:'timed_out'},'failed']];
+ for(const [o,state] of states){
+  w=await world({runs:{[DH]:[SCHED(DH,9201,o)],[INSPECTOR]:[]}});
+  r=await (await w.scheduledCall()).json();
+  assert.equal(r.data_health,state,JSON.stringify(o));assert.equal(r.app_inspection,'not_started');
+  assert.equal(w.rpc.length,0);assert.equal(w.gate.length,0,'no gate when nothing is ready');
+  assert.equal(w.calls.filter(c=>c.url.includes('blob.core')||c.url.includes('/attempts/')).length,0);
+  assert.deepEqual(w.finish[0].p_result.data_health,{state,run_id:9201});assert.deepEqual(w.finish[0].p_result.app_inspection,{state:'not_started'});
+ }
+ // a run of YESTERDAY is not today's run; a manual run, another branch or a fork in the list is ignored
+ for(const o of [{created_at:'2026-12-01T05:17:00Z'},{event:'workflow_dispatch'},{head_branch:'x'},{head_repository:{full_name:'x/paperworld',id:1}},
+  {path:'.github/workflows/evil.yml'},{workflow_id:9}]){
+  w=await world({runs:{[DH]:[SCHED(DH,9201,o)],[INSPECTOR]:[]}});r=await (await w.scheduledCall()).json();
+  assert.equal(r.data_health,'not_started',JSON.stringify(o));assert.equal(w.rpc.length,0);
+ }
+ // the newest of today's runs counts (a re-run after a failure)
+ w=await world({runs:{[DH]:[SCHED(DH,9201,{conclusion:'failure',created_at:iso(T0-7200000)}),SCHED(DH,9203)],[INSPECTOR]:[]}});
+ r=await (await w.scheduledCall()).json();assert.equal(r.data_health,'stored');assert.equal(w.finish[0].p_result.data_health.run_id,9203);
+});
+test('L6.1 scheduled entry: dedupe — a kind already stored today is not read again; an attempt already stored is not downloaded',async()=>{
+ let w=await world({...bothScheduled(),claim:{state:'claimed',day:'2026-12-02',attempt:2,stored:{data_health:9201,app_inspection:null}}});
+ let r=await (await w.scheduledCall()).json();
+ assert.equal(r.data_health,'stored');assert.equal(r.app_inspection,'stored');
+ assert.ok(!w.calls.some(c=>c.url.includes('luna-data-health.yml')),'the stored kind is not read from GitHub');
+ assert.deepEqual(w.rpc.map(x=>x.p_meta.run_id),[9202]);assert.equal(w.finish[0].p_attempt,2);
+ // the run attempt was already ingested (e.g. by the owner's manual sync): no download, recorded as stored
+ w=await world({...bothScheduled(),known:[{workflow:DH,run_id:9201,run_attempt:1},{workflow:INSPECTOR,run_id:9202,run_attempt:1}]});
+ r=await (await w.scheduledCall()).json();
+ assert.equal(r.data_health,'stored');assert.equal(r.app_inspection,'stored');assert.equal(w.rpc.length,0);
+ assert.equal(w.calls.filter(c=>c.url.includes('blob.core')).length,0);
+});
+test('L6.1 scheduled entry: failures are bounded and recorded for a later retry; proofs are never relaxed',async()=>{
+ // the gate refuses (rate limited): nothing ingested, recorded as error, retried at the next attempt
+ let w=await world({...bothScheduled(),gate:'luna_rate_limited'});
+ let r=await (await w.scheduledCall()).json();
+ assert.equal(r.data_health,'error');assert.equal(r.app_inspection,'error');assert.equal(r.error,'rate_limited');assert.equal(w.rpc.length,0);
+ assert.equal(w.calls.filter(c=>c.url.includes('blob.core')).length,0);
+ // a proof fails: rejected (not stored); the error code is recorded, no raw text
+ w=await world({...bothScheduled({},{}),compare:{status:'behind',behind_by:2}});
+ r=await (await w.scheduledCall()).json();
+ assert.equal(r.data_health,'rejected');assert.equal(r.error,'run_commit_not_on_main');assert.equal(w.rpc.length,0);
+ assert.deepEqual(w.finish[0].p_result.app_inspection,{state:'rejected',run_id:9202});
+ // GitHub listing fails for both: error per kind, finish is still recorded
+ w=await world({...bothScheduled(),scheduleListError:true});
+ r=await (await w.scheduledCall()).json();
+ assert.equal(r.data_health,'error');assert.equal(r.app_inspection,'error');assert.equal(r.error,'github_http_500');assert.equal(w.finish.length,1);
+ // a disabled workflow is not approved
+ w=await world({...bothScheduled(),workflow:{state:'disabled_manually'}});
+ r=await (await w.scheduledCall()).json();assert.equal(r.error,'workflow_not_approved');assert.equal(w.rpc.length,0);
+ // one deadline: a slow download cannot push a database write past it
+ w=await world({...bothScheduled(),slowStorage:46000});
+ r=await (await w.scheduledCall()).json().catch(()=>null);
+ assert.ok(w.rpc.length<=1,'at most one ingest before the deadline');
+ // GitHub is read-only on this entry too
+ assert.ok(w.calls.filter(c=>c.url.startsWith('https://api.github.com/')).every(c=>c.method==='GET'));
 });

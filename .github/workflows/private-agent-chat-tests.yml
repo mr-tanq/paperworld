@@ -133,6 +133,10 @@ on:
       - 'tests/luna-monitor.test.cjs'
       - 'sql/paperworld_luna_monitor_v1.sql'
       - 'tests/sql/paperworld-luna-monitor.sql'
+      - 'sql/paperworld_luna_pipeline_v1.sql'
+      - 'sql/paperworld_luna_pipeline_schedule_v1.ACTIVATION.sql'
+      - 'tests/sql/paperworld-luna-pipeline.sql'
+      - 'tests/luna-pipeline-e2e.test.cjs'
       - 'supabase/functions/paperworld-luna-monitor/**'
       - 'js/matt-history.js'
       - 'tests/fixtures/luna-dashboard/**'
@@ -347,6 +351,7 @@ jobs:
             tests/luna-health-ingest.test.cjs \
             tests/luna-dashboard.test.cjs \
             tests/luna-monitor.test.cjs \
+            tests/luna-pipeline-e2e.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -622,6 +627,22 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d luna_monitor_synthetic \
             -f tests/sql/paperworld-luna-monitor.sql
+      - name: Luna L6.1 pipeline — off by default, bounded retries, dedupe, kill, owner RLS (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_pipeline_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d luna_pipeline_synthetic \
+            -f tests/sql/paperworld-luna-pipeline.sql
+      - name: Luna L6.1 end to end — wake-up, Edge, verified ingestion, finish, L6 freshness, dashboard (synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          LUNA_E2E_DB: postgres://postgres:synthetic-only@127.0.0.1:5432/luna_pipeline_e2e_synthetic
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_pipeline_e2e_synthetic
+          node --version
+          node --test tests/luna-pipeline-e2e.test.cjs
 
 # This PostgreSQL test uses a throwaway CI service, not connected PAPERWORLD
 # Supabase, with synthetic identities only, no private data or AI credits.

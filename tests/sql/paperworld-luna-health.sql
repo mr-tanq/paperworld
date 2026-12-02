@@ -101,6 +101,9 @@ DO $$ DECLARE n timestamptz:=now()-interval '3 hours'; r jsonb; m jsonb; k text;
  m:=t.meta('luna-app-inspector.yml',1,n,t.d(1));
  PERFORM t.rejects(m||'{"head_branch":"feature"}',r,'luna_meta_identity');
  PERFORM t.rejects(m||'{"event":"push"}',r,'luna_meta_identity');
+ PERFORM t.rejects(m||'{"event":"pull_request"}',r,'luna_meta_identity');
+ PERFORM t.rejects(m||'{"event":"workflow_run"}',r,'luna_meta_identity');
+ PERFORM t.rejects(m||'{"event":"Schedule"}',r,'luna_meta_identity');
  PERFORM t.rejects(m||'{"repository":"someone/fork"}',r,'luna_meta_identity');
  PERFORM t.rejects(m||'{"workflow":"other.yml"}',r,'luna_meta_workflow');
  PERFORM t.rejects(m||'{"workflow":"luna-data-health.yml"}',r,'luna_kind_workflow_mismatch');
@@ -461,5 +464,14 @@ DO $$ DECLARE g jsonb; BEGIN
  ASSERT (SELECT calls_in_window FROM public.paperworld_luna_ingest_gate_v1 WHERE owner_id='22222222-2222-4222-8222-222222222222')=1;
  BEGIN PERFORM public.paperworld_luna_begin_ingest_v1('33333333-3333-4333-8333-333333333333'); RAISE EXCEPTION 'unknown owner';
  EXCEPTION WHEN invalid_parameter_value THEN ASSERT SQLERRM='luna_owner_unknown'; END;
+END $$;
+-- 14. L6.1: a report of the daily SCHEDULE is accepted with every other proof unchanged, and remembered as such.
+DO $$ DECLARE n timestamptz:=now()-interval '5 minutes'; res jsonb; BEGIN
+ res:=t.ingest(t.meta('luna-data-health.yml',7001,n,t.d(7001))||'{"event":"schedule"}',t.l2(n,jsonb_build_array(t.cov('ok',62))),'22222222-2222-4222-8222-222222222222');
+ ASSERT res->>'state'='applied',res::text;
+ ASSERT (SELECT event FROM public.paperworld_luna_inspections_v1 WHERE run_id=7001)='schedule';
+ ASSERT (SELECT bool_and(event='workflow_dispatch') FROM public.paperworld_luna_inspections_v1 WHERE run_id<>7001),'manual reports stay manual';
+ BEGIN UPDATE public.paperworld_luna_inspections_v1 SET event='push' WHERE run_id=7001; RAISE EXCEPTION 'event must be checked';
+ EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
 SELECT 'Luna L4 storage SQL OK';

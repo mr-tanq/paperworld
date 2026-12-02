@@ -7,16 +7,16 @@ const ROOT=path.resolve(__dirname,'..','..');
 const {populated,empty}=require('../fixtures/luna-dashboard/synthetic.cjs');
 const SHOTS=process.env.LUNA_SHOTS||'';
 const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data."&&!/luna-dashboard\.js/.test(e.stack);
-async function open(browser,context,data,{sync,monitor}={}){
+async function open(browser,context,data,{sync,monitor,pipeline}={}){
  const page=await browser.newPage(context);
  const errors=[];page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack||''}));
  const outside=[];
  await page.route('**/*',r=>{const u=r.request().url();if(u.startsWith('file:'))return r.continue();outside.push(u);return r.abort()});
  await page.goto('file://'+path.join(ROOT,'index.html'));
  await page.waitForFunction(()=>window.PaperworldWorkspace&&window.PaperworldLunaDashboard&&window.PaperworldCloudUI);
- await page.evaluate(({data,sync,monitor})=>{
+ await page.evaluate(({data,sync,monitor,pipeline})=>{
   try{localStorage.removeItem('paperworld-luna-sync-at-v1')}catch(_){}
-  window.__calls={health:0,sync:0,triage:[],control:[]};
+  window.__calls={health:0,sync:0,triage:[],control:[],pipeline:[]};
   const old=window.PaperworldCloudUI;
   const answers=sync.slice();
   window.PaperworldCloudUI={...old,signedIn:()=>true,ownerId:()=>'synthetic-owner',
@@ -24,9 +24,11 @@ async function open(browser,context,data,{sync,monitor}={}){
    lunaHealth:async()=>{window.__calls.health++;return JSON.parse(JSON.stringify(data))},
    lunaSync:async owner=>{window.__calls.sync++;window.__calls.syncOwner=owner;return answers.shift()||{state:'done',results:[]}},
    lunaSetFindingStatus:async(owner,id,status)=>{window.__calls.triage.push([owner,id,status]);return status},
-   ...(monitor?{lunaMonitor:async()=>JSON.parse(JSON.stringify(monitor)),lunaMonitorControl:async(owner,action)=>{window.__calls.control.push([owner,action]);return {}}}:{})};
+   ...(monitor?{lunaMonitor:async()=>JSON.parse(JSON.stringify(monitor)),lunaMonitorControl:async(owner,action)=>{window.__calls.control.push([owner,action]);return {}}}:{}),
+   lunaPipeline:pipeline?async()=>JSON.parse(JSON.stringify(pipeline)):undefined,
+   lunaPipelineControl:async(owner,action)=>{window.__calls.pipeline.push([owner,action]);return {}}};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
- },{data,sync:sync||[],monitor:monitor||null});
+ },{data,sync:sync||[],monitor:monitor||null,pipeline:pipeline||null});
  const center=page.locator('.pw-luna-center');await center.waitFor();
  return {page,center,errors,outside};
 }
@@ -222,6 +224,41 @@ async function finish(page,errors,outside,label){
    await card.getByText(/Παλιά reports \(>48 ώρες\) · χωρίς κρίση/).waitFor();
    await noOverflow(page,center,label+' monitor stale');
    await finish(page,errors,outside,label+' monitor stale');
+  }
+  // 7c. L6.1 automatic checks: OFF (default) shows no next run and offers no activation; ON shows the
+  //     last automatic success, the next scheduled run and delays; the kill switch needs two presses.
+  for(const [label,context] of viewports){
+   const off={settings:null,days:[],scheduled:[]};
+   let {page,center,errors,outside}=await open(browser,context,populated(),{pipeline:off});
+   let card=center.locator('.pw-luna-pipeline');await card.waitFor();
+   assert.equal(await card.getAttribute('data-mode'),'off');
+   assert.match(await card.locator('[data-luna-pipeline-next]').textContent(),/— \(ανενεργό\).*ξεχωριστή έγκριση/);
+   assert.match(await card.locator('[data-luna-pipeline-last] [data-kind="data_health"]').textContent(),/κανένας ακόμη/);
+   assert.equal(await card.locator('[data-delay]').count(),0);
+   assert.equal(await card.getByRole('button',{name:/έγκριση|Ενεργοποίηση|enable|approve/i}).count(),0,label+': no activation control in the app');
+   await noOverflow(page,center,label+' pipeline off');
+   await finish(page,errors,outside,label+' pipeline off');
+   const now=Date.now(),today=new Date(now).toISOString().slice(0,10);
+   const on={settings:{mode:'on',killed:false,enabled_at:new Date(now-10*864e5).toISOString()},
+    days:[{day:today,state:'failed',attempts:2,data_health:'stored',app_inspection:'failed',last_error:null}],
+    scheduled:[{kind:'data_health',run_id:321,generated_at:new Date(now-3*36e5).toISOString()},{kind:'app_inspection',run_id:300,generated_at:new Date(now-3*864e5).toISOString()}]};
+   ({page,center,errors,outside}=await open(browser,context,populated(),{pipeline:on}));
+   card=center.locator('.pw-luna-pipeline');await card.waitFor();
+   assert.equal(await card.getAttribute('data-mode'),'on');
+   assert.match(await card.locator('[data-luna-pipeline-last] [data-kind="data_health"]').textContent(),/Τελευταίος επιτυχημένος αυτόματος έλεγχος · Data health \(L2\): \d\d\/\d\d\/\d{4} \d\d:\d\d · run 321/);
+   assert.match(await card.locator('[data-luna-pipeline-next]').textContent(),/Επόμενη προγραμματισμένη εκτέλεση: Data health \(L2\) \d\d\/.*καθυστέρηση/);
+   await card.locator('[data-delay="app_inspection_failed"]').waitFor();
+   await card.locator('[data-delay="app_inspection_stale"]').waitFor();
+   assert.equal(await card.locator('[data-delay="data_health_stale"]').count(),0);
+   const kill=card.locator('[data-luna-pipeline="kill"]');
+   await kill.click();
+   assert.equal(await page.evaluate(()=>window.__calls.pipeline.length),0,label+': kill needs a second press');
+   await kill.click();
+   await page.waitForFunction(()=>window.__calls.pipeline.length===1);
+   assert.deepEqual(await page.evaluate(()=>window.__calls.pipeline[0]),['synthetic-owner','kill']);
+   await noOverflow(page,center,label+' pipeline on');
+   if(SHOTS){await card.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-pipeline.png')})}
+   await finish(page,errors,outside,label+' pipeline on');
   }
   // 8. Signed out: no private panel.
   {

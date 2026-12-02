@@ -75,6 +75,14 @@ create table if not exists public.paperworld_luna_inspections_v1(
  unique(owner_id,workflow,run_id,run_attempt),
  unique(owner_id,report_sha256)
 );
+-- L6.1: which trigger produced the report (manual dispatch or the daily schedule). Additive; existing
+-- rows were all manual. Only these two events are ever accepted (see paperworld_luna_ingest_v1).
+alter table public.paperworld_luna_inspections_v1 add column if not exists event text not null default 'workflow_dispatch';
+do $$ begin
+ if not exists(select 1 from pg_catalog.pg_constraint where conname='paperworld_luna_inspections_v1_event_check') then
+  alter table public.paperworld_luna_inspections_v1 add constraint paperworld_luna_inspections_v1_event_check check(event in ('workflow_dispatch','schedule'));
+ end if;
+end $$;
 create index if not exists paperworld_luna_inspections_v1_current on public.paperworld_luna_inspections_v1(owner_id,kind,applied,generated_at desc);
 
 create table if not exists public.paperworld_luna_checks_v1(
@@ -307,7 +315,8 @@ begin
   if pg_catalog.jsonb_typeof(p_meta->k) is distinct from 'string' then raise exception 'luna_meta_type' using errcode=bad; end if;
  end loop;
  if pg_catalog.jsonb_typeof(p_meta->'artifact_digest_verified') is distinct from 'boolean' then raise exception 'luna_meta_type' using errcode=bad; end if;
- if p_meta->>'repository'<>'mr-tanq/paperworld' or p_meta->>'head_branch'<>'main' or p_meta->>'event'<>'workflow_dispatch' then
+ if p_meta->>'repository'<>'mr-tanq/paperworld' or p_meta->>'head_branch'<>'main'
+  or p_meta->>'event' not in ('workflow_dispatch','schedule') then
   raise exception 'luna_meta_identity' using errcode=bad; end if;
  v_wf:=p_meta->>'workflow';
  if v_wf not in ('luna-data-health.yml','luna-app-inspector.yml') then raise exception 'luna_meta_workflow' using errcode=bad; end if;
@@ -412,11 +421,11 @@ begin
 
  insert into public.paperworld_luna_inspections_v1(owner_id,kind,schema_name,workflow,repository,run_id,run_attempt,head_sha,
   run_started_at,run_updated_at,artifact_id,artifact_created_at,artifact_bytes,artifact_sha256,artifact_digest_verified,
-  report_bytes,report_sha256,generated_at,sources,summary,checks_count,applied,skip_reason)
+  report_bytes,report_sha256,generated_at,sources,summary,checks_count,applied,skip_reason,event)
  values(p_owner,v_kind,v_schema,v_wf,'mr-tanq/paperworld',v_run,v_attempt,v_sha,v_started,v_updated,(p_meta->>'artifact_id')::bigint,v_art,
   (p_meta->>'artifact_bytes')::int,p_meta->>'artifact_sha256',(p_meta->>'artifact_digest_verified')::boolean,
   (p_meta->>'report_bytes')::int,v_digest,v_gen,p_report->'sources',p_report->'summary',
-  pg_catalog.jsonb_array_length(p_report->'checks'),v_applied,case when v_applied then null else 'older_than_current' end)
+  pg_catalog.jsonb_array_length(p_report->'checks'),v_applied,case when v_applied then null else 'older_than_current' end,p_meta->>'event')
  returning id into v_id;
  insert into public.paperworld_luna_checks_v1(inspection_id,owner_id,check_id,area,repo,status,state,reason,evidence,finding_use,finding_use_reason)
  select v_id,p_owner,y.id,y.area,y.repo,y.status,y.state,y.reason,y.evidence,case when y.why is null then 'open_or_resolve' else 'none' end,y.why

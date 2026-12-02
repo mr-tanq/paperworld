@@ -314,10 +314,14 @@ test('collector: API errors become unknown with a code; redirects refused; no ot
  assert.doesNotMatch(src,/method:'(POST|PUT|PATCH|DELETE)'|copilot|child_process|previous:/i,'the collector never passes a previous snapshot');
  assert.match(src,/health_failed: /);
 });
-test('the Actions workflow is manual only, read-only, without secrets, schedule or AI',()=>{
+test('the Actions workflow: manual + one daily schedule gated OFF by a variable; read-only, without secrets or AI',()=>{
  const y=fs.readFileSync(path.join(__dirname,'..','.github','workflows','luna-data-health.yml'),'utf8');
- assert.match(y,/^on:\n  workflow_dispatch: \{\}\npermissions:\n  contents: read\n/m);
- assert.doesNotMatch(y,/schedule:|cron:|pull_request|push:|secrets\.|write|copilot|issues:|actions: write/i);
+ assert.match(y,/^on:\n  workflow_dispatch: \{\}\n  schedule:\n    - cron: '17 5 \* \* \*'\npermissions:\n  contents: read\n/m,'manual dispatch kept; exactly one daily schedule');
+ assert.equal([...y.matchAll(/cron:/g)].length,1);
+ // the only job runs on a schedule ONLY when the owner turned the variable on (kill switch 1)
+ assert.match(y,/jobs:\n  health:\n    if: github\.event_name == 'workflow_dispatch' \|\| vars\.LUNA_SCHEDULED_REPORTS == 'on'\n    runs-on:/);
+ assert.equal([...y.matchAll(/^  [a-z-]+:\n    (if|runs-on)/gm)].length,1,'one job');
+ assert.doesNotMatch(y,/pull_request|push:|workflow_run|secrets\.|write|copilot|issues:|actions: write/i);
  assert.equal([...y.matchAll(/persist-credentials: false/g)].length,3);
  assert.match(y,/GITHUB_TOKEN: \$\{\{ github\.token \}\}/);assert.match(y,/retention-days: 7/);
 });

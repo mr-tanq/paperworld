@@ -330,3 +330,60 @@ test('lunaMonitor reads only the owner\'s rows; controls are pause / resume / ki
  const {c:c401,calls:k401}=client(()=>[401,{message:'JWT expired'}]);
  await assert.rejects(c401.lunaMonitorControl(OWNER,'kill'),/401/);assert.equal(k401.length,1,'no automatic retry');
 });
+// ---------- L6.1: automatic report pipeline card ----------
+test('pipeline model: off by default, last automatic success per kind, next run only when on',()=>{
+ assert.deepEqual(L.pipelineModel(null),{state:'unavailable'});
+ const now=new Date('2030-05-10T08:00:00Z');
+ let v=L.pipelineModel({settings:null,days:[],scheduled:[]},now);
+ assert.equal(v.mode,'off');assert.deepEqual(v.next,[],'no next run while off');assert.deepEqual(v.delays,[],'no delay warnings while off');
+ assert.deepEqual(v.last.map(l=>[l.kind,l.at]),[['data_health',null],['app_inspection',null]]);
+ assert.equal(L.pipelineModel({settings:{mode:'off',killed:true}},now).mode,'killed');
+ const sched=[{kind:'data_health',run_id:5,generated_at:'2030-05-09T05:20:00Z'},{kind:'data_health',run_id:7,generated_at:'2030-05-10T05:20:00Z'},
+  {kind:'app_inspection',run_id:6,generated_at:'2030-05-10T05:52:00Z'}];
+ v=L.pipelineModel({settings:{mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'},days:[{day:'2030-05-10',state:'done',attempts:1,data_health:'stored',app_inspection:'stored'}],scheduled:sched},now);
+ assert.equal(v.mode,'on');
+ assert.deepEqual(v.last.map(l=>[l.kind,l.runId,l.at]),[['data_health',7,'2030-05-10T05:20:00Z'],['app_inspection',6,'2030-05-10T05:52:00Z']],'newest per kind');
+ assert.deepEqual(v.next.map(n=>n.at),['2030-05-11T05:17:00.000Z','2030-05-11T05:47:00.000Z'],'next scheduled (tomorrow, already past today)');
+ assert.deepEqual(v.delays,[]);assert.equal(v.today.state,'done');
+ // before 05:17 UTC the next run is today
+ assert.equal(L.pipelineModel({settings:{mode:'on',enabled_at:'2030-05-01T00:00:00Z'},scheduled:sched},new Date('2030-05-10T05:00:00Z')).next[0].at,'2030-05-10T05:17:00.000Z');
+});
+test('pipeline model: delays — late day, failed/skipped/rejected kinds, no attempt by 10:00 UTC, no success for 26 hours',()=>{
+ const on={mode:'on',killed:false,enabled_at:'2030-05-01T00:00:00Z'};
+ const fresh=[{kind:'data_health',run_id:1,generated_at:'2030-05-10T05:20:00Z'},{kind:'app_inspection',run_id:2,generated_at:'2030-05-10T05:50:00Z'}];
+ let v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'late',attempts:6,data_health:'stored',app_inspection:'running'}],scheduled:fresh},new Date('2030-05-10T11:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>d.code),['day_late']);
+ v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'failed',attempts:1,data_health:'skipped',app_inspection:'failed'}],scheduled:fresh},new Date('2030-05-10T07:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>[d.code,d.tone]),[['data_health_skipped','limit'],['app_inspection_failed','fail']]);
+ v=L.pipelineModel({settings:on,days:[{day:'2030-05-10',state:'waiting',attempts:2,data_health:'rejected',app_inspection:'running'}],scheduled:fresh},new Date('2030-05-10T07:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>d.code),['data_health_rejected']);
+ // no day row at all by 10:00 UTC (wake-up not running) -> delay; before 10:00 -> not yet
+ v=L.pipelineModel({settings:on,days:[],scheduled:fresh},new Date('2030-05-10T10:05:00Z'));assert.deepEqual(v.delays.map(d=>d.code),['no_attempt']);
+ v=L.pipelineModel({settings:on,days:[],scheduled:fresh},new Date('2030-05-10T09:55:00Z'));assert.deepEqual(v.delays,[]);
+ // enabled today: no 'no attempt' or 26-hour warning yet
+ v=L.pipelineModel({settings:{...on,enabled_at:'2030-05-10T07:00:00Z'},days:[],scheduled:[]},new Date('2030-05-10T11:00:00Z'));assert.deepEqual(v.delays,[]);
+ // last automatic success older than 26 h
+ v=L.pipelineModel({settings:on,days:[{day:'2030-05-12',state:'waiting',attempts:1,data_health:'running',app_inspection:'running'}],scheduled:fresh},new Date('2030-05-12T08:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>d.code),['data_health_stale','app_inspection_stale']);
+ // never a delay while off or killed
+ for(const settings of [{mode:'off'},{mode:'off',killed:true}])
+  assert.deepEqual(L.pipelineModel({settings,days:[{day:'2030-05-12',state:'late',attempts:6,data_health:'failed',app_inspection:'failed'}],scheduled:[]},new Date('2030-05-12T11:00:00Z')).delays,[]);
+});
+test('lunaPipeline reads only the owner\'s rows (scheduled reports only); the app can only KILL, owner-bound, no retry',async()=>{
+ const {c,calls}=client(url=>[200,url.includes('settings')?[{mode:'off',killed:false,enabled_at:null}]:[]]);
+ const p=await c.lunaPipeline();
+ assert.equal(p.settings.mode,'off');assert.deepEqual(p.days,[]);assert.deepEqual(p.scheduled,[]);
+ assert.ok(calls.some(x=>/paperworld_luna_pipeline_days_v1\?/.test(x.url)&&/order=day\.desc/.test(x.url)));
+ assert.ok(calls.some(x=>/paperworld_luna_inspections_v1\?select=kind,run_id,generated_at,ingested_at&/.test(x.url)&&/event=eq\.schedule/.test(x.url)),'automatic successes = scheduled reports');
+ for(const x of calls){assert.match(x.url,/owner_id=eq\.11111111-1111-4111-8111-111111111111/);assert.match(x.url,/limit=\d+/);assert.equal(x.opts.method,'GET')}
+ const {c:w,calls:k}=client(()=>[200,{mode:'off',killed:true}]);
+ await w.lunaPipelineControl(OWNER,'kill');
+ assert.match(k[0].url,/rpc\/paperworld_luna_pipeline_control_v1$/);assert.deepEqual(JSON.parse(k[0].opts.body),{p_action:'kill'});
+ for(const a of ['enable','disable','clear_kill','on',''])await assert.rejects(w.lunaPipelineControl(OWNER,a),/Invalid/,a);
+ await assert.rejects(w.lunaPipelineControl('22222222-2222-4222-8222-222222222222','kill'),/Owner changed/);
+ assert.equal(k.length,1);
+ const {c:c401,calls:k401}=client(()=>[401,{message:'JWT expired'}]);
+ await assert.rejects(c401.lunaPipelineControl(OWNER,'kill'),/401/);assert.equal(k401.length,1,'no automatic retry');
+ const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'..','js','luna-dashboard.js'),'utf8');
+ assert.doesNotMatch(src,/lunaPipelineControl\(owner,'(enable|disable|clear_kill)'/,'the app never enables the pipeline');
+});

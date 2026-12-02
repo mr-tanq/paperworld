@@ -291,10 +291,12 @@ test('the Inspector only clicks listed read-only controls, keeps no screenshots 
  assert.ok(a.includes('--host-resolver-rules=MAP * ~NOTFOUND'),'no DNS by the browser (prefetch, preconnect)');
  assert.ok(a.includes('--force-webrtc-ip-handling-policy=disable_non_proxied_udp'),'no direct WebRTC UDP');
 });
-test('the Actions workflow is manual only, read-only, without secrets, schedule or AI, and keeps no screenshots',()=>{
+test('the Actions workflow: manual + one daily schedule gated OFF by a variable; read-only, no secrets, AI or screenshots',()=>{
  const y=fs.readFileSync(path.join(__dirname,'..','.github','workflows','luna-app-inspector.yml'),'utf8').split('\n').filter(l=>!/^\s*#/.test(l)).join('\n');
- assert.match(y,/^on:\n  workflow_dispatch: \{\}\npermissions:\n  contents: read\n/m);
- assert.doesNotMatch(y,/schedule:|cron:|pull_request|push:|secrets\.|: write|copilot|\.png|screenshot|trace/i);
+ assert.match(y,/^on:\n  workflow_dispatch: \{\}\n  schedule:\n    - cron: '47 5 \* \* \*'\npermissions:\n  contents: read\n/m,'manual dispatch kept; exactly one daily schedule');
+ assert.equal([...y.matchAll(/cron:/g)].length,1);
+ assert.match(y,/jobs:\n  inspect:\n    if: github\.event_name == 'workflow_dispatch' \|\| vars\.LUNA_SCHEDULED_REPORTS == 'on'\n    runs-on:/);
+ assert.doesNotMatch(y,/pull_request|push:|workflow_run|secrets\.|: write|copilot|\.png|screenshot|trace/i);
  assert.equal([...y.matchAll(/persist-credentials: false/g)].length,3);
  assert.match(y,/path: luna-app-inspection\.json/);assert.match(y,/retention-days: 7/);assert.match(y,/playwright@1\.49\.1/);
 });

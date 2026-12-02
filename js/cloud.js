@@ -310,6 +310,21 @@
    if(ownerId()!==owner)throw Error('Owner changed');
    return {settings:settings[0]||null,notifications,pending,runs,evaluations};
   }
+  // Luna L6.1: the automatic report pipeline (read-only status) and its kill switch only.
+  // Enabling it is the owner's separate approval and is deliberately not callable from the app.
+  async function lunaPipeline(){
+   const owner=ownerId();if(!owner)throw Error('Sign in first');
+   const [settings,days,scheduled]=await Promise.all([
+    daveOwnerRows('paperworld_luna_pipeline_settings_v1','mode,killed,enabled_at','&limit=1'),
+    daveOwnerRows('paperworld_luna_pipeline_days_v1','day,state,attempts,last_attempt_at,data_health,app_inspection,last_error,finished_at','&order=day.desc&limit=7'),
+    daveOwnerRows('paperworld_luna_inspections_v1','kind,run_id,generated_at,ingested_at','&event=eq.schedule&order=generated_at.desc,id.asc&limit=10')]);
+   if(ownerId()!==owner)throw Error('Owner changed');
+   return {settings:settings[0]||null,days,scheduled};
+  }
+  async function lunaPipelineControl(owner,action){
+   if(!owner||action!=='kill')throw Error('Invalid request');
+   return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_pipeline_control_v1',{method:'POST',data:{p_action:'kill'}});
+  }
   async function lunaMonitorControl(owner,action){
    if(!owner||!['pause','resume','kill'].includes(action))throw Error('Invalid request');
    return daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_monitor_control_v1',{method:'POST',data:{p_action:action}});
@@ -1364,7 +1379,7 @@
    }
   }
   return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
-   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaMonitor,lunaMonitorControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
+   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
    previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,
