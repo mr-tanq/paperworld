@@ -7,14 +7,14 @@ const ROOT=path.resolve(__dirname,'..','..');
 const {populated,empty}=require('../fixtures/luna-dashboard/synthetic.cjs');
 const SHOTS=process.env.LUNA_SHOTS||'';
 const knownCanvasError=e=>e.message==="Failed to execute 'getImageData' on 'CanvasRenderingContext2D': The canvas has been tainted by cross-origin data."&&!/luna-dashboard\.js/.test(e.stack);
-async function open(browser,context,data,{sync,monitor,pipeline,l8}={}){
+async function open(browser,context,data,{sync,monitor,pipeline,l8,l9}={}){
  const page=await browser.newPage(context);
  const errors=[];page.on('pageerror',e=>errors.push({message:e.message,stack:e.stack||''}));
  const outside=[];
  await page.route('**/*',r=>{const u=r.request().url();if(u.startsWith('file:'))return r.continue();outside.push(u);return r.abort()});
  await page.goto('file://'+path.join(ROOT,'index.html'));
  await page.waitForFunction(()=>window.PaperworldWorkspace&&window.PaperworldLunaDashboard&&window.PaperworldCloudUI);
- await page.evaluate(({data,sync,monitor,pipeline,l8})=>{
+ await page.evaluate(({data,sync,monitor,pipeline,l8,l9})=>{
   try{localStorage.removeItem('paperworld-luna-sync-at-v1')}catch(_){}
   window.__calls={health:0,sync:0,triage:[],control:[],pipeline:[],preview:[],create:[],tasks:0};
   const previews=l8?l8.previews.slice():[],creates=l8?l8.creates.slice():[];
@@ -35,9 +35,12 @@ async function open(browser,context,data,{sync,monitor,pipeline,l8}={}){
      const v=l8.exactSeq.length>1?l8.exactSeq.shift():l8.exactSeq[0];if(v===null)throw Error('read failed');
      return v==='none'?{state:'none'}:{state:'found',task:{findingId:id,missionId:v,status:'planned'}}}}:{}),
     lunaTaskPreview:async(owner,id)=>{window.__calls.preview.push([owner,id]);return previews.shift()||{state:'error',code:'unavailable'}},
-    lunaCreateTask:async(owner,id,digest)=>{window.__calls.create.push([owner,id,digest]);return creates.shift()||{state:'error',code:'unavailable'}}}:{})};
+    lunaCreateTask:async(owner,id,digest)=>{window.__calls.create.push([owner,id,digest]);return creates.shift()||{state:'error',code:'unavailable'}}}:{}),
+   ...(l9?{lunaFindingChain:async(owner,id)=>{(window.__calls.chain=window.__calls.chain||[]).push([owner,id]);
+     const v=l9.chains.length>1?l9.chains.shift():l9.chains[0];if(v===null)throw Error('read failed');return JSON.parse(JSON.stringify(v))},
+    lunaVerifyFix:async(owner,id,pr)=>{(window.__calls.verify=window.__calls.verify||[]).push([owner,id,pr]);return l9.verifies.shift()||{state:'unavailable'}}}:{})};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
- },{data,sync:sync||[],monitor:monitor||null,pipeline:pipeline||null,l8:l8||null});
+ },{data,sync:sync||[],monitor:monitor||null,pipeline:pipeline||null,l8:l8||null,l9:l9||null});
  const center=page.locator('.pw-luna-center');await center.waitFor();
  return {page,center,errors,outside};
 }
@@ -261,9 +264,15 @@ async function finish(page,errors,outside,label){
    await card.locator('[data-delay="app_inspection_stale"]').waitFor();
    assert.equal(await card.locator('[data-delay="data_health_stale"]').count(),0);
    await card.locator('[data-delay="data_health_not_usable"]').waitFor();
+   // L9: the pipeline's stop is called what it is, with a plain warning BEFORE it is pressed
    const kill=card.locator('[data-luna-pipeline="kill"]');
+   assert.equal((await kill.textContent()).trim(),'Διακοπή έκτακτης ανάγκης');
+   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/^Προειδοποίηση: σταματά αμέσως ΟΛΟΥΣ τους αυτόματους ελέγχους.*ξεχωριστή έγκριση.*έκτακτη ανάγκη/);
+   assert.equal(await card.getByText(/kill switch/i).count(),0,label+': no unexplained "kill switch" wording');
    await kill.click();
-   assert.equal(await page.evaluate(()=>window.__calls.pipeline.length),0,label+': kill needs a second press');
+   assert.equal(await page.evaluate(()=>window.__calls.pipeline.length),0,label+': the emergency stop needs a second press');
+   assert.equal((await kill.textContent()).trim(),'Πάτα ξανά για οριστική διακοπή');
+   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/Είσαι σίγουρος/);
    await kill.click();
    await page.waitForFunction(()=>window.__calls.pipeline.length===1);
    assert.deepEqual(await page.evaluate(()=>window.__calls.pipeline[0]),['synthetic-owner','kill']);
@@ -377,6 +386,45 @@ async function finish(page,errors,outside,label){
    assert.equal(await page.evaluate(()=>window.__calls.create.length),2,label+': exactly one create per confirmation, never retried by itself');
    await noOverflow(page,center,label+' L8 uncertain');
    await finish(page,errors,outside,label+' L8 uncertain');
+  }
+  // 11. L9: the verification chain of a finding with a Developer task. A merge with green CI is never
+  //     shown as fixed; a regression after a verified resolution is called out; the owner verifies a PR.
+  for(const [label,context] of [['mobile',{...devices['Pixel 7']}],['desktop',{viewport:{width:1366,height:900}}]]){
+   const data=populated();
+   const reg=data.findings.find(f=>f.status==='regressed');
+   const V=(stage,reason,id,o={})=>({id,missionId:'m-reg',stage,reason,findingStatus:'regressed',prNumber:17,prState:'merged',prHeadSha:'1'.repeat(40),
+    mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',ci:{total:3,success:3,pending:0,failed:0},deployedSha:null,recordedAt:'2030-05-10T11:0'+id+':00Z',...o});
+   const base={finding:{id:reg.id,kind:reg.kind,repo:'concerts',checkId:reg.check_id,reason:reg.reason,status:'regressed'},
+    tasks:[{missionId:'m-reg',status:'planned',createdAt:'2030-05-09T10:00:00Z'}],transitions:[],refusals:[{reason:'report_unverified',createdAt:'2030-05-10T12:00:00Z'}]};
+   const chainA={...base,verifications:[V('merged_verified','deploy_not_proven',2),V('resolved_verified','resolved_by_newer_trusted_report',1,{deployedSha:'3'.repeat(40)})]};
+   const chainB={...base,verifications:[V('deployed_verified','still_failing_after_deploy',3,{deployedSha:'3'.repeat(40)}),...chainA.verifications]};
+   const {page,center,errors,outside}=await open(browser,context,data,{l8:{links:[{findingId:reg.id,missionId:'m-reg',status:'planned'}],previews:[],creates:[]},
+    l9:{chains:[chainA,chainB],verifies:[{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'}]}});
+   const card=center.locator('.pw-luna-group[data-status="regressed"] .pw-luna-finding').first();await card.waitFor();
+   const box=card.locator('[data-luna-chain]');
+   await box.locator('summary').click();
+   const body=box.locator('.pw-luna-chain-body[data-state="ok"]');await body.waitFor();
+   await body.getByText('Ένα πράσινο CI ή μια ολοκληρωμένη εργασία δεν κλείνουν το εύρημα',{exact:false}).waitFor();
+   assert.equal(await body.locator('li[data-step="merge"]').getAttribute('data-done'),'true');
+   assert.equal(await body.locator('li[data-step="deploy"]').getAttribute('data-done'),'false',label+': a merge is not shown as deployed');
+   assert.equal(await body.locator('li[data-step="resolved"]').getAttribute('data-done'),'false',label+': a merge with green CI is not shown as fixed');
+   await body.locator('[data-luna-chain-regressed]').waitFor();
+   assert.equal(await body.locator('.pw-luna-chain-latest').getAttribute('data-stage'),'merged_verified');
+   // the owner verifies a PR: an empty number asks nothing
+   await body.locator('[data-luna-verify]').click();
+   assert.equal(await page.evaluate(()=>(window.__calls.verify||[]).length),0,label+': no PR number, no request');
+   await body.locator('[data-luna-pr]').fill('17');
+   await body.locator('[data-luna-verify]').click();
+   await page.waitForFunction(()=>(window.__calls.verify||[]).length===1);
+   assert.deepEqual(await page.evaluate(()=>window.__calls.verify[0]),['synthetic-owner',reg.id,17]);
+   await center.locator('.pw-luna-chain-latest[data-stage="deployed_verified"]').waitFor();
+   await center.getByText('Καταγράφηκε: Στην παραγωγή',{exact:false}).first().waitFor();
+   assert.equal(await center.locator('.pw-luna-chain li[data-step="deploy"]').first().getAttribute('data-done'),'true');
+   assert.equal(await center.locator('.pw-luna-chain li[data-step="resolved"]').first().getAttribute('data-done'),'false',label+': deployed is still not fixed');
+   assert.equal(await page.evaluate(()=>window.__calls.triage.length+window.__calls.create.length),0,label+': verifying changes nothing else');
+   await noOverflow(page,center,label+' L9 chain');
+   if(SHOTS){await card.scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-l9-chain.png')})}
+   await finish(page,errors,outside,label+' L9 chain');
   }
   // 8. Signed out: no private panel.
   {

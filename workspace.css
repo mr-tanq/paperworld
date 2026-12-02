@@ -482,6 +482,17 @@ html.pw-workspace-open .world-talk-actions,html.pw-chat-open .world-talk-actions
 .pw-workspace .pw-luna-task-acceptance{margin:4px 0 8px;padding-left:20px;font-size:12px}
 .pw-workspace .pw-luna-task-guard{font-size:12px;font-weight:600;margin:6px 0}
 .pw-workspace .pw-luna-task-confirm{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:8px 0}
+/* Luna L9: verification chain (task -> PR -> merge -> production -> resolution) and the emergency stop */
+.pw-workspace .pw-luna-chain{margin-top:8px}
+.pw-workspace .pw-luna-chain-body{display:grid;gap:6px;min-width:0;overflow-wrap:anywhere}
+.pw-workspace .pw-luna-chain-steps{margin:0;padding-left:0;list-style:none;display:grid;gap:4px;font-size:12px}
+.pw-workspace .pw-luna-chain-steps li{display:flex;gap:6px;align-items:flex-start;min-width:0}
+.pw-workspace .pw-luna-chain-steps li[data-done="false"]{color:var(--pw-text-3)}
+.pw-workspace .pw-luna-chain-latest,.pw-workspace .pw-luna-chain-regressed{margin:0;font-size:13px}
+.pw-workspace .pw-luna-pr-input{flex:1 1 140px;min-width:0;max-width:240px;padding:6px 8px;border-radius:8px;border:1px solid var(--pw-line);background:var(--pw-s1);color:var(--pw-text);font:inherit}
+.pw-workspace .pw-luna-emergency{display:grid;gap:8px;padding:10px 12px;border:1px solid rgba(234,120,110,.6);border-radius:10px;background:rgba(234,120,110,.08)}
+.pw-workspace .pw-luna-emergency-warning{margin:0;font-size:12px;color:#f0a59c;overflow-wrap:anywhere}
+.pw-workspace .pw-luna-danger{border-color:rgba(234,120,110,.8);color:#f0a59c;font-weight:600}
 .pw-workspace .pw-luna-bars{display:flex;align-items:flex-end;gap:3px;height:72px;padding:6px;border-radius:10px;background:var(--pw-s2);overflow:hidden}
 .pw-workspace .pw-luna-bar{flex:1;min-width:2px;max-width:18px;border-radius:3px 3px 0 0;background:var(--pw-accent)}
 .pw-workspace .pw-luna-bar[data-history="dropped"]{background:#d9aa6c}

@@ -1789,3 +1789,23 @@ A verified, active **Listening Mirror** finding can become ONE Developer task in
   - Reconciliation uses an exact lookup per finding (`lunaFindingTaskFor`: active missions with `policy->>source=luna_finding` and `policy->>findingId=<id>`), never the bounded 200-row list.
   - The steps guard also covers `UPDATE OF mission_id`, so a step cannot be moved onto a Luna task.
   - A mission cannot be relabelled as a Luna task after insert.
+
+## 2026-12-02 — Luna 2.0, L9: Trusted Verification & Finding Resolution (built, NOT applied, NOT deployed)
+
+Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge into main with green CI on the exact head → a newer trusted report whose inspected commit contains the merge → resolution. Details: `docs/LUNA_L9_TRUSTED_RESOLUTION.md`.
+
+- New `sql/paperworld_luna_resolution_v1.sql` (additive, idempotent).
+  - **Resolution guard** on findings, for every writer. A move to `resolved` needs the current, digest-verified, newer report of the same kind, with the same check `ok` and trusted. App findings also need a verified deployment and recomputed coverage that is a superset. Anything else is refused and kept as history, and the finding is unchanged.
+  - A finding is never created resolved. A resolved finding can only become `regressed`. Forged `resolved` transitions are dropped.
+- **Append-only verification ledger**. Stages: `pr_unverified`, `merged_verified`, `deployed_verified`, `resolved_verified`, `resolved_unattributed`, `regressed`.
+  - Service-role begin (rate limit and scope) and record calls. The database re-derives the task link, reports and commits; stale evidence is refused.
+  - Recording never changes a finding or a task.
+  - Owner chain read: `paperworld_luna_finding_chain_v1`.
+- New Edge Function `paperworld-luna-verify` (NOT deployed): owner only; GitHub GET only on mr-tanq/concerts (PR, check runs of the exact head, compare); no writes, no AI.
+- Dashboard:
+  - «Επαλήθευση διόρθωσης» on findings with a task: chain steps, latest stage, history, refusals, regression call-out, PR number and «Επαλήθευση».
+  - The pipeline kill switch is renamed «Διακοπή έκτακτης ανάγκης», with a warning box and two presses.
+- L4 ingest unchanged. CI re-runs the full L4 test with L9 installed: 0 refusals, all resolved transitions kept.
+  - Read-only production check: every stored inspection is digest-verified.
+- Unchanged: L8 planned-only and its guards; Friends Edition monitor-only; no L7 ingestion. The pipeline, dry run, cron, secrets and controller are untouched.
+- Activation: merge → apply the migration → deploy `paperworld-luna-verify` with `verify_jwt=false` (separate approval) → publish the app.

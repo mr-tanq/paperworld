@@ -131,6 +131,7 @@ on:
       - 'tests/luna-sandbox.test.cjs'
       - 'tests/luna-health-ingest.test.cjs'
       - 'tests/luna-dashboard.test.cjs'
+      - 'tests/luna-verify.test.cjs'
       - 'tests/luna-monitor.test.cjs'
       - 'sql/paperworld_luna_monitor_v1.sql'
       - 'tests/sql/paperworld-luna-monitor.sql'
@@ -145,6 +146,9 @@ on:
       - 'sql/paperworld_luna_health_v1.sql'
       - 'tests/sql/paperworld-luna-health.sql'
       - 'sql/paperworld_luna_finding_tasks_v1.sql'
+      - 'sql/paperworld_luna_resolution_v1.sql'
+      - 'supabase/functions/paperworld-luna-verify/**'
+      - 'sql/paperworld_v5_dispatch_v1.sql'
       - 'sql/paperworld_autonomous_core_v5.sql'
       - 'sql/paperworld_v5_task_engine_v1.sql'
       - 'supabase/functions/paperworld-luna-health/**'
@@ -358,6 +362,7 @@ jobs:
             tests/luna-sandbox.test.cjs \
             tests/luna-health-ingest.test.cjs \
             tests/luna-dashboard.test.cjs \
+            tests/luna-verify.test.cjs \
             tests/luna-monitor.test.cjs \
             tests/luna-pipeline-e2e.test.cjs \
             tests/native-skills-spike.test.cjs \
@@ -637,6 +642,22 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d luna_finding_tasks_synthetic \
             -f tests/sql/paperworld-luna-finding-tasks.sql
+      - name: Luna L9 trusted resolution — only a newer trusted report resolves; PR/CI/merge/deploy ledger; regressions (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_resolution_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d luna_resolution_synthetic \
+            -f tests/sql/paperworld-luna-resolution.sql
+      - name: Luna L4 storage with the L9 guard installed — legitimate ingestion unchanged (PostgreSQL 17)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres luna_health_l9_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 -v with_l9=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d luna_health_l9_synthetic \
+            -f tests/sql/paperworld-luna-health.sql
       - name: Luna L6 monitoring — controls, dedupe, 3/day cap, quiet hours, owner RLS (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only

@@ -506,3 +506,82 @@ test('L8 client: owner-bound preview/create RPCs, digest required, errors mapped
  assert.deepEqual(await r.lunaFindingTasks(),[{findingId:IDS.APP_NOW,missionId:M,status:'planned',createdAt:'2030-05-10T10:00:00Z'}]);
  assert.ok(q.every(x=>x.url.includes('owner_id=eq.')),'every read is scoped to the owner');
 });
+
+// ---------- L9: trusted verification chain ----------
+const F9='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const V9=(stage,reason,o={})=>({id:1,missionId:'m',stage,reason,findingStatus:'open',prNumber:17,prState:'merged',prHeadSha:'1'.repeat(40),
+ mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',ci:{total:1,success:1,pending:0,failed:0},deployedSha:null,recordedAt:'2030-05-10T11:00:00Z',...o});
+const chain9=(status,verifications)=>({finding:{id:F9,status,repo:'concerts'},tasks:[{missionId:'m',status:'planned'}],verifications,transitions:[],refusals:[]});
+const done9=m=>Object.fromEntries(m.steps.map(s=>[s.key,s.done]));
+test('L9 chain: a merge with green CI, or a deployment, is never shown as fixed',()=>{
+ let m=L.chainModel(chain9('open',[V9('merged_verified','deploy_not_proven')]),F9);
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:true,merge:true,deploy:false,resolved:false});
+ assert.equal(m.latest.tone,'limit');assert.match(m.latest.label,/δεν έχει αποδειχθεί/);
+ m=L.chainModel(chain9('open',[V9('deployed_verified','still_failing_after_deploy',{deployedSha:'3'.repeat(40)})]),F9);
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:true,merge:true,deploy:true,resolved:false});
+ assert.match(m.latest.label,/ΔΕΝ έχει αποδειχθεί λυμένο/);
+ m=L.chainModel(chain9('open',[V9('pr_unverified','ci_failed',{mergeCommitSha:null})]),F9);
+ assert.equal(done9(m).merge,false);assert.equal(m.latest.reason,'το CI απέτυχε στο ακριβές head');
+ m=L.chainModel(chain9('open',[]),F9);
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:false,deploy:false,resolved:false});assert.equal(m.latest,null);
+});
+test('L9 chain: only a verified resolution is shown as resolved by the PR; regressions are called out',()=>{
+ let m=L.chainModel(chain9('resolved',[V9('resolved_verified','resolved_by_newer_trusted_report',{deployedSha:'3'.repeat(40)})]),F9);
+ assert.equal(done9(m).resolved,true);assert.equal(m.latest.tone,'ok');assert.equal(m.regressed,false);
+ m=L.chainModel(chain9('resolved',[V9('resolved_unattributed','resolved_before_merge')]),F9);
+ assert.equal(done9(m).resolved,false);assert.match(m.steps.at(-1).label,/χωρίς απόδειξη/);
+ // resolved earlier, open again now: a regression, even if the latest record is older-style
+ m=L.chainModel(chain9('regressed',[V9('merged_verified','deploy_not_proven',{id:2}),V9('resolved_verified','resolved_by_newer_trusted_report')]),F9);
+ assert.equal(m.regressed,true);assert.equal(done9(m).resolved,false);assert.equal(m.history.length,2);
+ m=L.chainModel(chain9('regressed',[V9('regressed','problem_seen_again_after_merge')]),F9);
+ assert.equal(m.regressed,true);assert.equal(m.latest.tone,'fail');
+});
+test('L9 chain: anything unexpected is unavailable, never a guess',()=>{
+ for(const c of [null,{state:'error',code:'luna_finding_not_found'},{...chain9('open',[]),finding:{id:'other'}},
+  {...chain9('open',[]),verifications:null},chain9('open',[V9('fixed','x')]),chain9('open',[V9('merged_verified','x',{prNumber:'17'})])]){
+  const m=L.chainModel(c,F9);assert.equal(m.state,'unavailable');assert.match(m.label,/Δεν σημαίνει ότι το πρόβλημα λύθηκε/);
+ }
+});
+test('L9 verify model: every answer is shown honestly; nothing claims a fix',()=>{
+ assert.match(L.verifyModel({state:'recorded',stage:'merged_verified',reason:'deploy_not_proven'}).label,/^Καταγράφηκε: Συγχωνεύτηκε.*δεν έχει αποδειχθεί/);
+ assert.equal(L.verifyModel({state:'recorded',stage:'invented'}).state,'unavailable');
+ assert.match(L.verifyModel({state:'refused',code:'luna_friends_monitor_only'}).label,/Friends Edition/);
+ assert.match(L.verifyModel({state:'network'}).label,/Δες το ιστορικό/);
+ assert.match(L.verifyModel(null).label,/Τίποτα δεν άλλαξε/);
+ for(const s of ['session','owner_changed','rate_limited','forbidden','not_found'])assert.equal(L.verifyModel({state:s}).state,s);
+});
+test('L9 emergency stop: named plainly, with a warning, two presses',()=>{
+ assert.equal(L.EMERGENCY.label,'Διακοπή έκτακτης ανάγκης');
+ assert.match(L.EMERGENCY.warning,/^Προειδοποίηση: σταματά αμέσως ΟΛΟΥΣ τους αυτόματους ελέγχους/);
+ assert.match(L.EMERGENCY.warning,/ξεχωριστή έγκριση/);
+ assert.match(L.EMERGENCY.confirm,/Πάτα ξανά/);
+});
+test('L9 client: chain is an owner RPC; verification goes to the verifier function only, bound to the owner, never retried',async()=>{
+ const {c,calls}=client(url=>url.includes('paperworld_luna_finding_chain_v1')?[200,chain9('open',[])]:[500,{}]);
+ const r=await c.lunaFindingChain(OWNER,F9);
+ assert.equal(r.finding.id,F9);
+ assert.equal(JSON.parse(calls.at(-1).opts.body).p_finding,F9);
+ await assert.rejects(c.lunaFindingChain(OWNER,'x'),/Invalid/);
+ const answers=[[200,{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'}],[429,{}],[401,{}],[403,{}],[404,{}],
+  [409,{error:'luna_no_task'}],[409,{error:'<b>'}],[503,{}],[200,{state:'recorded',stage:'resolved'}]];
+ const v=client(()=>answers.shift());
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'});
+ const call=v.calls.at(-1);
+ assert.match(call.url,/\/functions\/v1\/paperworld-luna-verify$/);
+ assert.deepEqual(JSON.parse(call.opts.body),{action:'verify',findingId:F9,prNumber:17});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'rate_limited'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'session'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'forbidden'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'not_found'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'refused',code:'luna_no_task'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'refused',code:'refused'},'unsafe codes are dropped');
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'unavailable'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'unavailable'},'an unknown stage is not trusted');
+ const n=v.calls.length;
+ for(const pr of [0,1.5,'17',-1])await assert.rejects(v.c.lunaVerifyFix(OWNER,F9,pr),/Invalid/);
+ assert.deepEqual(await v.c.lunaVerifyFix('22222222-2222-4222-8222-222222222222',F9,17),{state:'owner_changed'});
+ assert.equal(v.calls.length,n,'no request for invalid input or another owner');
+ const x=client(()=>{throw Error('offline')});
+ assert.deepEqual(await x.c.lunaVerifyFix(OWNER,F9,17),{state:'network'});
+ assert.equal(x.calls.length,1,'never retried by itself');
+});
