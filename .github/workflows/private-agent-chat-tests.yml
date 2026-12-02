@@ -128,6 +128,7 @@ on:
       - 'tests/listening-inventory.test.cjs'
       - 'tests/listening-health.test.cjs'
       - 'tests/luna-inspector.test.cjs'
+      - 'tests/luna-sandbox.test.cjs'
       - 'tests/luna-health-ingest.test.cjs'
       - 'tests/luna-dashboard.test.cjs'
       - 'tests/luna-monitor.test.cjs'
@@ -146,6 +147,9 @@ on:
       - 'supabase/functions/paperworld-luna-health/**'
       - 'scripts/build-luna-contract-bundle.cjs'
       - 'scripts/luna-inspector.cjs'
+      - 'scripts/luna-sandbox.cjs'
+      - 'scripts/luna-sandbox-scenarios.cjs'
+      - '.github/workflows/luna-sandbox-inspector.yml'
       - '.github/workflows/luna-app-inspector.yml'
       - 'scripts/listening-health.cjs'
       - '.github/workflows/luna-data-health.yml'
@@ -348,6 +352,7 @@ jobs:
             tests/listening-inventory.test.cjs \
             tests/listening-health.test.cjs \
             tests/luna-inspector.test.cjs \
+            tests/luna-sandbox.test.cjs \
             tests/luna-health-ingest.test.cjs \
             tests/luna-dashboard.test.cjs \
             tests/luna-monitor.test.cjs \
@@ -451,6 +456,8 @@ jobs:
         run: node tests/browser/skills-v2-monitoring.browser.cjs
       - name: Luna Inspector blocks forbidden requests before they leave the browser (synthetic apps)
         run: node tests/browser/luna-inspector.browser.cjs
+      - name: Luna Sandbox Inspector verdicts and default-deny network (synthetic stub apps)
+        run: node tests/browser/luna-sandbox.browser.cjs
       - name: Dave private training dashboard on a phone viewport
         run: node tests/browser/dave-dashboard.browser.cjs
       - name: Luna health dashboard on phone and desktop viewports (synthetic fixtures)

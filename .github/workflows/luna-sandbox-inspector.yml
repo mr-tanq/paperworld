@@ -1,0 +1,67 @@
+name: Luna sandbox inspector (manual only)
+# Luna 2.0, L7 — Sandbox Inspector. Functional tests of Listening Mirror and Friends
+# Edition: their REAL code (latest main, read-only checkouts) against SYNTHETIC fixtures,
+# a fake in-memory GitHub, isolated browser storage and a default-deny network, on a
+# phone and a desktop viewport. Manual dispatch ONLY: no schedule, no push trigger.
+# No secrets, no production tokens, no production writes, no AI, no cost beyond the
+# runner minutes of a manual run. It never fixes, files or assigns anything.
+# The artifact holds the report (codes, counts, synthetic ids) and, for failed scenarios
+# only, screenshots of the synthetic sandbox pages (inputs masked, hashed in the report).
+# Checkouts that are not proven (right origin, clean, HEAD = the commit) make every result
+# of that app a harness_error (checkout_unproven): nothing from them counts.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  group: luna-sandbox-inspector
+  cancel-in-progress: false
+jobs:
+  sandbox:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Checkout Listening Mirror (latest main, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/concerts
+          ref: main
+          path: checkouts/concerts
+          persist-credentials: false
+      - name: Checkout Friends Edition (latest main, read-only)
+        uses: actions/checkout@v4
+        with:
+          repository: mr-tanq/listening-mirror-friends
+          ref: main
+          path: checkouts/friends
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright + Chromium only (no app deps)
+        run: |
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright@1.49.1
+          npx playwright install --with-deps chromium
+      - name: Run both apps in the sandbox (synthetic fixtures, default-deny network)
+        run: >-
+          node scripts/luna-sandbox.cjs
+          --concerts checkouts/concerts
+          --friends checkouts/friends
+          --out luna-sandbox-report.json
+          --evidence-dir luna-sandbox-evidence
+          --summary "$GITHUB_STEP_SUMMARY"
+      # Uploaded only when the runner wrote its report, i.e. after the report passed the strict
+      # contract (privacy included) and the evidence folder held exactly the hashed screenshots it names.
+      - name: Keep the report and evidence (synthetic only, 7 days)
+        if: always() && hashFiles('luna-sandbox-report.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-sandbox-inspection
+          path: |
+            luna-sandbox-report.json
+            luna-sandbox-evidence/
+          retention-days: 7
+          if-no-files-found: warn

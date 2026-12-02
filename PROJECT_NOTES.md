@@ -1759,3 +1759,13 @@ Decided after two design rounds (analysis and V1 plan). Nothing below changes pr
   4. Settings `revision` (+1 on every control); claim carries it; `active_v1` checked before every ingestion; `finish_v1` records only if still on at that revision, else `cancelled`.
   5. Successful scheduled run without artifact → the attempt's real job conclusions decide skipped / failed / rejected.
   6. `paperworld_luna_pipeline_finalize_v1`: waiting days → `late` (attempts_exhausted / window_expired / day_ended, 5-minute grace), run by every wake-up (cron now `7,37 6-10`) and every claim.
+
+## 2026-12-02 — Luna 2.0, L7: Sandbox Inspector (built, manual-only, NOT activated)
+
+Functional tests of Listening Mirror and Friends Edition in an isolated sandbox. The apps run their REAL code from read-only checkouts. The data is synthetic fixtures, and Listening Mirror's GitHub commits go to an in-memory fake GitHub (only a synthetic repository and token exist there). Storage starts fresh for every attempt and is seeded only with synthetic state. The clock is fixed (2027-03-10, Europe/Amsterdam).
+
+The network is default deny: every request is answered locally or aborted, never forwarded, and the browser also runs with the L3 closed-proxy and no-DNS flags. A request the route never saw is a harness error.
+
+There are 20 scenarios — navigation, filters, deck and card decisions (Going/Interested/Set aside/Later/unplan/restore), the calendar, settings, persistence across reloads, and isolation between browsers — each run on a phone and on a desktop. Verdicts keep these apart: `app_failure` (only when two fresh attempts fail the same step with the same code), `not_confirmed`, `fixture_failure`, `blocked`, `unsupported` and `harness_error`. The report (`paperworld-luna-sandbox-v1`) carries coverage per app, area and viewport, plus reproducible evidence: commit, fixture digest, a reproduce command, request counts, fake-repository commits, storage keys, error counts, and screenshots of failed synthetic runs.
+
+First local run (concerts 753c64e, friends 82906c3): Listening Mirror passes everything on both viewports. Friends Edition has one confirmed app failure: Back from Tonight to the initial (empty-hash) entry stays on Archive, because the `hashchange` handler ignores an empty hash. The calendar is unsupported in Friends Edition. These are reported only; nothing was fixed or filed. The workflow is `workflow_dispatch` only, with no secrets. Docs: `docs/LUNA_L7_SANDBOX_INSPECTOR.md`. No AI, no cost, no merge, no deploy.
