@@ -129,6 +129,9 @@ on:
       - 'tests/listening-health.test.cjs'
       - 'tests/luna-inspector.test.cjs'
       - 'tests/luna-health-ingest.test.cjs'
+      - 'tests/luna-dashboard.test.cjs'
+      - 'tests/fixtures/luna-dashboard/**'
+      - 'js/luna-dashboard.js'
       - 'sql/paperworld_luna_health_v1.sql'
       - 'tests/sql/paperworld-luna-health.sql'
       - 'supabase/functions/paperworld-luna-health/**'
@@ -250,6 +253,7 @@ jobs:
           node --check js/world-dialogue.js
           node --check js/messenger-format.js
           node --check js/workspace.js
+          node --check js/luna-dashboard.js
           node --check js/camera-framing.js
           node --check js/connection-status.js
           node --check js/team-panel.js
@@ -336,6 +340,7 @@ jobs:
             tests/listening-health.test.cjs \
             tests/luna-inspector.test.cjs \
             tests/luna-health-ingest.test.cjs \
+            tests/luna-dashboard.test.cjs \
             tests/native-skills-spike.test.cjs \
             tests/native-spike-endpoint.test.cjs \
             tests/initiative-proposals.test.cjs \
@@ -437,6 +442,8 @@ jobs:
         run: node tests/browser/luna-inspector.browser.cjs
       - name: Dave private training dashboard on a phone viewport
         run: node tests/browser/dave-dashboard.browser.cjs
+      - name: Luna health dashboard on phone and desktop viewports (synthetic fixtures)
+        run: node tests/browser/luna-dashboard.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)

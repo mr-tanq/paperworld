@@ -122,7 +122,7 @@ test('app button: uses the signed-in session (no token copying) and can only eve
  const ws=fs.readFileSync('js/workspace.js','utf8');
  assert.match(ws,/settingRow\('Δοκιμή native skills \(probe\)'/);
  for(const k of ['noUnapprovedSkill','allApprovedSkillsVisible','noPermissionChange','noToolExecution','noOtherProjectContext','noModelCallInProbe','noEffectOnOtherDirectors'])assert.ok(ws.includes("['"+k+"'"),k);
- assert.match(fs.readFileSync('index.html','utf8'),/js\/workspace\.js\?v=[^"]*-(probe[0-9]*|passport|feedback|feedback-hotfix|evo|dave-log|dave-dashboard)"/,'fresh script after deploy');
+ assert.match(fs.readFileSync('index.html','utf8'),/js\/workspace\.js\?v=[^"]*-(probe[0-9]*|passport|feedback|feedback-hotfix|evo|dave-log|dave-dashboard|luna-l5)"/,'fresh script after deploy');
 });
 
 test('session_create ladder: names the first option group the runtime rejects, closes what it opened, never sends',async()=>{
