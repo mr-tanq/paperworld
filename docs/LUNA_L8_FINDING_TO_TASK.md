@@ -49,7 +49,9 @@ any direct service-role write. For a mission whose policy says `source: luna_fin
 - the `source` can never be removed or changed;
 - no mission may be inserted as its retry or redo (`retryOf` / `redoOf`). A copy that keeps the
   source can be planned at most, never queued;
-- no step may be inserted for it. Steps are what dispatch, claims and assignment run on.
+- an existing mission cannot be relabelled as a Luna task after insert;
+- no step may be inserted for it, and no existing step may be **moved** onto it (`UPDATE` of
+  `mission_id`). Steps are what dispatch, claims and assignment run on.
 
 The redo API (`server/v5-autonomous-mission-api.cjs`) and the automatic retry
 (`paperworld-task-dispatch`) also refuse such missions in code, as defence in depth. That code takes
@@ -187,13 +189,17 @@ before the connection broke.
   `luna_task_preview_stale`, `luna_task_refused:*` and the other `luna_*` codes.
 - A network error, a timeout, a 5xx or an unreadable answer is **uncertain**
   (`lunaCreateTask` returns `{state:'uncertain'}`).
-- The dashboard then **reconciles against the database** (`lunaFindingTasks`) before it offers
-  anything else:
+- The dashboard then **reconciles against the database** before it offers anything else, with an
+  **exact lookup for that one finding** (`lunaFindingTaskFor`). This asks the missions table for an
+  active mission with `source = luna_finding` and this `findingId`. It never relies on the
+  dashboard's bounded task list: a missing row in a truncated list proves nothing (final review).
+  The outcome is one of three:
   - **task found:** "Η σύνδεση διακόπηκε, αλλά η εργασία δημιουργήθηκε…", and the task is shown;
   - **no task:** "…η βάση δείχνει ότι δεν δημιουργήθηκε εργασία…", and the button comes back for
     a new preview;
-  - **list unreadable:** "Δεν είναι γνωστό αν δημιουργήθηκε…". **No new attempt is offered**
-    until a later successful read settles it ("Ανανέωση προβολής").
+  - **lookup failed or unreadable:** "Δεν είναι γνωστό αν δημιουργήθηκε…". **No new attempt is
+    offered** until a later exact lookup settles it ("Ανανέωση προβολής" retries the lookup, never
+    the create).
 - Nothing is retried automatically.
 - Even if a request still in flight commits after the read, a second confirmation cannot
   duplicate. The database dedupes under the finding's row lock and returns `task_exists`.

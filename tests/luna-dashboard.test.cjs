@@ -449,12 +449,15 @@ test('L8 create model: only an explicit database refusal is a definite "not crea
  for(const r of [{state:'queued'},undefined,null,{state:'uncertain'},{state:'error',code:'unavailable'},{state:'error'},{state:'planned'}])
   assert.equal(L.taskCreateModel(r).state,'uncertain',JSON.stringify(r));
 });
-test('L8 reconcile: after an uncertain create, the database decides; unreadable means unknown (no new attempt)',()=>{
- const rows=[{findingId:'f1',missionId:'m1',status:'planned'},{findingId:'f2',missionId:'m2',status:'cancelled'}];
- const c=L.reconcileModel(rows,'f1');assert.equal(c.state,'created');assert.equal(c.task.missionId,'m1');
- assert.equal(L.reconcileModel(rows,'f2').state,'not_created','a cancelled task does not count');
- assert.equal(L.reconcileModel([],'f1').state,'not_created');
- const u=L.reconcileModel(null,'f1');assert.equal(u.state,'unknown');assert.match(u.label,/Δεν προσφέρεται νέα προσπάθεια/);
+test('L8 reconcile: only an exact per-finding database answer settles an uncertain create',()=>{
+ const c=L.reconcileModel({state:'found',task:{findingId:'f1',missionId:'m1',status:'planned'}},'f1');
+ assert.equal(c.state,'created');assert.equal(c.task.missionId,'m1');
+ assert.equal(L.reconcileModel({state:'none'},'f1').state,'not_created');
+ // anything else is unknown: no answer, an error, an answer about another finding, a finished task, or a LIST
+ for(const r of [null,undefined,{state:'error'},{state:'found',task:{findingId:'f2',missionId:'m',status:'planned'}},
+  {state:'found',task:{findingId:'f1',missionId:'m',status:'cancelled'}},[],[{findingId:'f1',missionId:'m',status:'planned'}]])
+  assert.equal(L.reconcileModel(r,'f1').state,'unknown',JSON.stringify(r));
+ assert.match(L.reconcileModel(null,'f1').label,/Δεν προσφέρεται νέα προσπάθεια/);
 });
 test('L8 client: owner-bound preview/create RPCs, digest required, errors mapped, no retry; task links read per owner',async()=>{
  const {c,calls}=client(()=>[200,{eligible:true,spec:L8_SPEC,digest:'b'.repeat(64)}]);
@@ -483,6 +486,20 @@ test('L8 client: owner-bound preview/create RPCs, digest required, errors mapped
  assert.equal(kn.length,1,'never retried blindly');
  const {c:gw}=client(()=>[504,{}]);
  assert.deepEqual(await gw.lunaCreateTask(OWNER,IDS.APP_NOW,'b'.repeat(64)),{state:'uncertain'});
+ // the exact lookup asks the database about ONE finding (no bounded list, no inference from absence)
+ const {c:ex,calls:ke}=client(()=>[200,[{id:'44444444-4444-4444-8444-444444444444',status:'planned'}]]);
+ assert.deepEqual(await ex.lunaFindingTaskFor(IDS.APP_NOW),{state:'found',task:{findingId:IDS.APP_NOW.toLowerCase(),missionId:'44444444-4444-4444-8444-444444444444',status:'planned'}});
+ const u=decodeURIComponent(ke[0].url);
+ assert.match(u,/paperworld_autonomous_missions_v5\?select=id,status&owner_id=eq\./);
+ assert.ok(u.includes('&policy->>source=eq.luna_finding&policy->>findingId=eq.'+IDS.APP_NOW.toLowerCase()+'&status=not.in.(completed,failed,cancelled)'),u);
+ assert.ok(!/paperworld_luna_finding_tasks_v1|limit=200/.test(u),'never the bounded list');
+ const {c:none}=client(()=>[200,[]]);
+ assert.deepEqual(await none.lunaFindingTaskFor(IDS.APP_NOW),{state:'none'});
+ const {c:bad}=client(()=>[200,[{id:'x'}]]);
+ await assert.rejects(bad.lunaFindingTaskFor(IDS.APP_NOW),/Invalid response/,'a malformed answer is not "none"');
+ const {c:down}=client(()=>[503,{}]);
+ await assert.rejects(down.lunaFindingTaskFor(IDS.APP_NOW));
+ await assert.rejects(none.lunaFindingTaskFor('x'));
  const M='33333333-3333-4333-8333-333333333333';
  const {c:r,calls:q}=client(rest({paperworld_luna_finding_tasks_v1:[{finding_id:IDS.APP_NOW,mission_id:M,created_at:'2030-05-10T10:00:00Z'}],
   paperworld_autonomous_missions_v5:[{id:M,status:'planned'}]}));

@@ -337,6 +337,18 @@ DO $$ DECLARE m uuid; n uuid:='c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c1'; e text; v_
  THEN RAISE EXCEPTION 'non-Luna queue changed'; END IF;
  INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
  VALUES('c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c3','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2','listening','retry','draft',jsonb_build_object('retryOf',n));
+ -- an EXISTING step (of a normal mission) cannot be moved onto a Luna task; ordinary step updates still work
+ IF t.try(format('update public.paperworld_autonomous_steps_v5 set mission_id=%L where mission_id=%L and seq=1',m,n)) NOT LIKE '%luna_task_not_executable%'
+ THEN RAISE EXCEPTION 'a step was moved onto a Luna task'; END IF;
+ UPDATE public.paperworld_autonomous_steps_v5 SET attempts=attempts WHERE mission_id=n AND seq=1;
+ IF (SELECT count(*) FROM public.paperworld_autonomous_steps_v5 WHERE mission_id=n)<>5 THEN RAISE EXCEPTION 'normal steps changed'; END IF;
+ -- an existing mission (which may already have steps) cannot be relabelled as a Luna task either
+ IF t.try(format('update public.paperworld_autonomous_missions_v5 set policy=policy||''{"source":"luna_finding"}'' where id=%L',n)) NOT LIKE '%luna_task_not_executable%'
+ THEN RAISE EXCEPTION 'an existing mission became a Luna task'; END IF;
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+ VALUES('c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c4','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2','listening','draft','draft','{}');
+ IF t.try($q$update public.paperworld_autonomous_missions_v5 set policy=policy||'{"source":"luna_finding"}' where id='c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c4'$q$) NOT LIKE '%luna_task_not_executable%'
+ THEN RAISE EXCEPTION 'a draft mission became a Luna task after insert'; END IF;
  -- a Luna task can still be cancelled by the owner's tools
  UPDATE public.paperworld_autonomous_missions_v5 SET status='cancelled' WHERE id='c0c0c0c0-c0c0-4c0c-8c0c-c0c0c0c0c0c2';
 END $$;

@@ -1785,3 +1785,7 @@ A verified, active **Listening Mirror** finding can become ONE Developer task in
   2. The digest binds finding id, full fingerprint, inspection id, `updated_at` (µs, UTC) and the spec. A preview is stale after any triage, including a round trip.
   3. App Inspector findings get a `fix` task. Data Health findings get an `investigate` task (operational or unknown cause): cause, evidence and the exact owner change; no fix; at most 1 read-only check in `tests/` or `scripts/`.
   4. A lost create answer is `uncertain`. The dashboard checks `lunaFindingTasks` before offering anything. If the list is unreadable, no new attempt is offered.
+- Final review fixes (#376):
+  - Reconciliation uses an exact lookup per finding (`lunaFindingTaskFor`: active missions with `policy->>source=luna_finding` and `policy->>findingId=<id>`), never the bounded 200-row list.
+  - The steps guard also covers `UPDATE OF mission_id`, so a step cannot be moved onto a Luna task.
+  - A mission cannot be relabelled as a Luna task after insert.

@@ -362,15 +362,17 @@ function taskCreateModel(r){
  if(r&&r.state==='error'&&typeof r.code==='string'&&/^luna_/.test(r.code))return {state:'error',reason:r.code,label:refusalLabel(r.code)};
  return {state:'uncertain',label:'Η απάντηση χάθηκε. Ελέγχω στη βάση αν δημιουργήθηκε η εργασία…'};
 }
-// After an uncertain create: what the database says now. `rows` is the owner's task list, or null
-// when it could not be read — then nothing is known and no new attempt is offered.
+// After an uncertain create: what the database says now, from an EXACT lookup for this one finding
+// (lunaFindingTaskFor). Absence from a bounded list proves nothing, so lists are never used here.
+// Anything unreadable is `unknown`, and then no new attempt is offered.
 const RECONCILE={created:'Η σύνδεση διακόπηκε, αλλά η εργασία δημιουργήθηκε ως «Σχεδιασμένη». Δεν ανατέθηκε σε κανέναν.',
  not_created:'Η σύνδεση διακόπηκε. Η βάση δείχνει ότι δεν δημιουργήθηκε εργασία· μπορείς να ξαναδοκιμάσεις με νέα προεπισκόπηση.',
  unknown:'Δεν είναι γνωστό αν δημιουργήθηκε η εργασία. Δεν προσφέρεται νέα προσπάθεια μέχρι να το επιβεβαιώσει η βάση — πάτησε «Ανανέωση προβολής».'};
-function reconcileModel(rows,findingId){
- if(!Array.isArray(rows))return {state:'unknown',label:RECONCILE.unknown};
- const t=tasksByFinding(rows).get(findingId);
- return t?{state:'created',label:RECONCILE.created,task:t}:{state:'not_created',label:RECONCILE.not_created};
+function reconcileModel(r,findingId){
+ if(r&&r.state==='found'&&r.task&&r.task.findingId===findingId&&typeof r.task.missionId==='string'&&!TASK_DONE.includes(r.task.status))
+  return {state:'created',label:RECONCILE.created,task:r.task};
+ if(r&&r.state==='none')return {state:'not_created',label:RECONCILE.not_created};
+ return {state:'unknown',label:RECONCILE.unknown};
 }
 const SYNC_KEY='paperworld-luna-sync-at-v1';
 function mount(host,ui){
@@ -494,15 +496,13 @@ function mount(host,ui){
   const v=taskCreateModel(r);
   if(v.state==='error'){panel.dataset.state='error';panel.replaceChildren(el('p','pw-empty',v.label));status.textContent=v.label;return}
   if(v.state==='uncertain'){
-   // Reconcile with the database BEFORE offering anything else. Even a second create could not
-   // duplicate (the database dedupes under the finding's lock), but the owner must see the truth.
+   // Settle it with an exact database lookup for this finding BEFORE offering anything else (load()
+   // does that for every uncertain finding). A second create could not duplicate anyway: the
+   // database dedupes under the finding's row lock.
    panel.dataset.state='uncertain';panel.replaceChildren(el('p','pw-empty',v.label));status.textContent=v.label;
    uncertain.add(f.id);
-   let rows=null;try{rows=typeof ui.lunaFindingTasks==='function'?await ui.lunaFindingTasks():null}catch(_){rows=null}
-   if(!same())return;
-   const c=reconcileModel(rows,f.id);
-   if(c.state!=='unknown')uncertain.delete(f.id);
-   await load({keepUncertain:c.state==='unknown'});if(same())status.textContent=c.label;
+   await load();if(!same())return;
+   status.textContent=uncertain.has(f.id)?RECONCILE.unknown:tasks.has(f.id)?RECONCILE.created:RECONCILE.not_created;
    return;
   }
   await load();if(same())status.textContent=v.label;
@@ -688,16 +688,18 @@ function mount(host,ui){
   if(m.empty){paintEmpty();paintPipeline(pipe);paintMonitor(mon);return}
   paintApps(m);paintFindings(m);paintPipeline(pipe);paintMonitor(mon);paintTabs(m);paintAreas(m);paintLimitations(m);paintCoverage(m);paintHistory(m);
  }
- async function load({keepUncertain=false}={}){
+ async function load(){
   if(!same())return;const mine=++generation;status.textContent='Φόρτωση…';reload.disabled=true;
   const safe=fn=>Promise.resolve().then(fn).catch(()=>null);
   const [data,mon,pipe,links]=await Promise.all([safe(()=>ui.lunaHealth()),safe(()=>typeof ui.lunaMonitor==='function'?ui.lunaMonitor():null),
    typeof ui.lunaPipeline==='function'?safe(()=>ui.lunaPipeline()):undefined,
    typeof ui.lunaFindingTasks==='function'?safe(()=>ui.lunaFindingTasks()):null]);
   // An older load never overwrites a newer one (or a newer owner's view).
+  // Every uncertain create is settled ONLY by an exact lookup for its finding (never by the bounded list).
+  const exact=await Promise.all([...uncertain].map(id=>safe(()=>typeof ui.lunaFindingTaskFor==='function'?ui.lunaFindingTaskFor(id):null).then(r=>[id,r])));
   if(!same()||mine!==generation)return false;reload.disabled=false;tasks=tasksByFinding(links);
-  // A task list read from the database settles every uncertain create (created -> shown, else none).
-  if(Array.isArray(links)&&!keepUncertain)uncertain.clear();
+  for(const [id,r] of exact){const c=reconcileModel(r,id);
+   if(c.state==='created'){uncertain.delete(id);tasks.set(id,c.task)}else if(c.state==='not_created'){uncertain.delete(id);tasks.delete(id)}}
   paint(data,mon,pipe);
   status.textContent=data===null?'Η φόρτωση απέτυχε.':data.failed?.length?'Ενημερώθηκε με κενά: '+data.failed.join(', ')+'.':'Ενημερώθηκε '+when(new Date().toISOString())+'.';
   return true;

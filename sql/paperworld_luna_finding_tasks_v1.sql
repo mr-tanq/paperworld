@@ -224,9 +224,10 @@ grant execute on function public.paperworld_luna_create_finding_task_v1(uuid,tex
 -- would otherwise accept a planned mission and set maxAiCalls 1), the simulation queue, the automatic
 -- retry, the owner's redo, the Copilot pilot, or a direct service-role write:
 --   * a mission whose policy says source = luna_finding may only be draft, planned or cancelled;
---   * that source can never be removed or changed afterwards;
+--   * that source can never be removed or changed afterwards, nor added to an existing mission;
 --   * no mission may be inserted as a retry/redo of such a mission (retryOf / redoOf);
---   * no step may be inserted for such a mission (steps are what dispatch and assignment run on).
+--   * no step may be inserted for such a mission, and no existing step may be moved onto one
+--     (steps are what dispatch and assignment run on).
 -- Non-Luna missions are untouched: the checks look only at this one policy marker. Executing a Luna
 -- task needs a FUTURE, separately approved owner path that replaces this guard.
 create or replace function public.paperworld_luna_task_guard_v1()
@@ -235,6 +236,10 @@ begin
  if tg_table_name='paperworld_autonomous_missions_v5' then
   if tg_op='UPDATE' and old.policy->>'source'='luna_finding' and new.policy->>'source' is distinct from 'luna_finding' then
    raise exception 'luna_task_not_executable' using errcode='42501',detail='source_locked';
+  end if;
+  -- the marker is set only at insert: an existing mission (which may already have steps) cannot become one
+  if tg_op='UPDATE' and new.policy->>'source'='luna_finding' and old.policy->>'source' is distinct from 'luna_finding' then
+   raise exception 'luna_task_not_executable' using errcode='42501',detail='source_added';
   end if;
   if new.policy->>'source'='luna_finding' and new.status not in ('draft','planned','cancelled') then
    raise exception 'luna_task_not_executable' using errcode='42501',detail='status_'||new.status;
@@ -255,6 +260,6 @@ drop trigger if exists paperworld_luna_task_guard_missions_v1 on public.paperwor
 create trigger paperworld_luna_task_guard_missions_v1 before insert or update on public.paperworld_autonomous_missions_v5
  for each row execute function public.paperworld_luna_task_guard_v1();
 drop trigger if exists paperworld_luna_task_guard_steps_v1 on public.paperworld_autonomous_steps_v5;
-create trigger paperworld_luna_task_guard_steps_v1 before insert on public.paperworld_autonomous_steps_v5
+create trigger paperworld_luna_task_guard_steps_v1 before insert or update of mission_id on public.paperworld_autonomous_steps_v5
  for each row execute function public.paperworld_luna_task_guard_v1();
 commit;

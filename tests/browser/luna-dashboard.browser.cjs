@@ -31,6 +31,9 @@ async function open(browser,context,data,{sync,monitor,pipeline,l8}={}){
    ...(l8?{lunaFindingTasks:async()=>{window.__calls.tasks++;
      if(l8.tasksSeq){const v=l8.tasksSeq.length>1?l8.tasksSeq.shift():l8.tasksSeq[0];if(v===null)throw Error('read failed');return JSON.parse(JSON.stringify(v))}
      return JSON.parse(JSON.stringify(window.__calls.create.length&&l8.after?l8.after:l8.links))},
+    ...(l8.exactSeq?{lunaFindingTaskFor:async id=>{(window.__calls.exact=window.__calls.exact||[]).push(id);
+     const v=l8.exactSeq.length>1?l8.exactSeq.shift():l8.exactSeq[0];if(v===null)throw Error('read failed');
+     return v==='none'?{state:'none'}:{state:'found',task:{findingId:id,missionId:v,status:'planned'}}}}:{}),
     lunaTaskPreview:async(owner,id)=>{window.__calls.preview.push([owner,id]);return previews.shift()||{state:'error',code:'unavailable'}},
     lunaCreateTask:async(owner,id,digest)=>{window.__calls.create.push([owner,id,digest]);return creates.shift()||{state:'error',code:'unavailable'}}}:{})};
   window.PaperworldWorkspace.open('work',{project:'workshop'});
@@ -332,7 +335,8 @@ async function finish(page,errors,outside,label){
    if(SHOTS){await card('regressed').scrollIntoViewIfNeeded();await page.screenshot({path:path.join(SHOTS,'luna-'+label+'-l8.png')})}
    await finish(page,errors,outside,label+' L8');
   }
-  // 10. L8 ambiguous failure: a lost answer is never shown as "not created"; the database decides first.
+  // 10. L8 ambiguous failure: a lost answer is never shown as "not created"; only an EXACT per-finding
+  //     database lookup decides — the bounded task list (which here never contains the task) is not used.
   for(const [label,context] of [['mobile',{...devices['Pixel 7']}],['desktop',{viewport:{width:1366,height:900}}]]){
    const data=populated();
    const reg=data.findings.find(f=>f.status==='regressed'),prog=data.findings.find(f=>f.status==='in_progress');
@@ -341,10 +345,10 @@ async function finish(page,errors,outside,label){
     allowedPaths:['tests/','scripts/'],maxFiles:1,noAutoMerge:true,noAutoDeploy:true};
    const fix={...spec,title:'Luna fix: x',allowedPaths:['js/','tests/'],maxFiles:6};
    const D='3'.repeat(64);
-   // Case A: the create answer is lost AND the task list cannot be read -> unknown, no new attempt; a later
-   // successful read shows the task that was in fact created.
-   // Case B: the answer is lost, the database shows no task -> the owner may try again.
-   const l8={links:[],tasksSeq:[[],null,null,[{findingId:prog.id,missionId:'m-prog',status:'planned'}],[]],
+   // The list read always succeeds but is "truncated": it never shows the task.
+   // Case A: the exact lookup first fails -> unknown, no new attempt; then it finds the task -> shown.
+   // Case B: the exact lookup says none -> the owner may try again.
+   const l8={links:[],tasksSeq:[[]],exactSeq:[null,'m-prog','none'],
     previews:[{eligible:true,findingId:prog.id,mode:'investigate',spec,digest:D},{eligible:true,findingId:reg.id,mode:'fix',spec:fix,digest:D}],
     creates:[{state:'uncertain'},{state:'uncertain'}]};
    const {page,center,errors,outside}=await open(browser,context,data,{l8});
@@ -356,18 +360,20 @@ async function finish(page,errors,outside,label){
    await panel.locator('[data-luna-task-check]').check();
    await panel.locator('[data-luna-task-confirm]').click();
    await card('in_progress').locator('.pw-luna-task[data-task="uncertain"]').waitFor();
-   assert.equal(await card('in_progress').locator('[data-luna-task]').count(),0,label+': no new attempt while the outcome is unknown');
+   assert.equal(await card('in_progress').locator('[data-luna-task]').count(),0,label+': no new attempt while the outcome is unknown, although the list shows no task');
    await center.getByText('Δεν είναι γνωστό αν δημιουργήθηκε',{exact:false}).first().waitFor();
-   // the owner reloads; the database now answers: the task WAS created
+   // the owner reloads; the exact lookup now finds the task the list never showed
    await center.getByRole('button',{name:'Ανανέωση προβολής'}).click();
    await card('in_progress').locator('.pw-luna-task[data-task="planned"]').waitFor();
    assert.equal(await card('in_progress').locator('[data-luna-task]').count(),0,label+': the created task is shown, not a second button');
+   assert.deepEqual(await page.evaluate(()=>window.__calls.exact),[prog.id,prog.id],label+': exact lookups for that finding only');
    // Case B
    await card('regressed').locator('[data-luna-task]').click();
    await card('regressed').locator('[data-luna-task-check]').check();
    await card('regressed').locator('[data-luna-task-confirm]').click();
    await center.getByText('Η βάση δείχνει ότι δεν δημιουργήθηκε εργασία',{exact:false}).first().waitFor();
    await card('regressed').locator('[data-luna-task]').waitFor();
+   assert.equal(await page.evaluate(()=>window.__calls.exact.at(-1)),reg.id);
    assert.equal(await page.evaluate(()=>window.__calls.create.length),2,label+': exactly one create per confirmation, never retried by itself');
    await noOverflow(page,center,label+' L8 uncertain');
    await finish(page,errors,outside,label+' L8 uncertain');
