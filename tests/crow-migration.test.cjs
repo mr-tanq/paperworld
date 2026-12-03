@@ -210,8 +210,12 @@ test('no other Director prompt path uses the Crow layers',()=>{
  const src=f=>fs.readFileSync(f,'utf8');
  assert.match(src('server/director-direct-chat.cjs'),/const crow=agentId==='studio-director'\?crowContext\('chat'\):null;/);
  assert.match(src('server/matt-delegation.cjs'),/const crow=route==='studio-director'\?crowContext\('delegation'\):null;/);
- for(const f of ['server/director-direct-chat.cjs','server/matt-delegation.cjs'])assert.equal(src(f).match(/\(crow\?crow\.text:''\)/g).length,1,f);
- assert.match(src('server/initiative-proposals.cjs'),/function songPrompt[\s\S]{0,400}crowContext\('thursday-song'\)\.text\+/);
+ // L12: the builders hand Crow's context to the shared composer recipes, which place its text once per prompt.
+ assert.match(src('server/director-direct-chat.cjs'),/directorContext\.directChat\(\{[^}]*\bcrow,/);
+ assert.match(src('server/matt-delegation.cjs'),/directorContext\.delegation\(\{[^}]*\bcrow,/);
+ assert.equal(src('server/director-context/recipes.cjs').match(/P\('skills','crow-context',crow\?crow\.text:''\)/g).length,2);
+ assert.match(src('server/initiative-proposals.cjs'),/function songPrompt[\s\S]{0,400}directorContext\.thursdaySong\(\{crow:crowContext\('thursday-song'\)/);
+ assert.match(src('server/director-context/recipes.cjs'),/function thursdaySong[\s\S]{0,600}P\('skills','crow-context',crow\.text\)/);
 });
 test('golden: all 24 prompts are unchanged with the engine on AND with the rollback switch off',async()=>{
  const {captureAll,fingerprint}=require('./golden/prompt-capture.cjs');

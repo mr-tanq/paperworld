@@ -1874,3 +1874,29 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
 - The diagnosis separates `incomplete_evidence`, `absent_at_observation` (with `whole_day_observed`) and `created_after_window`.
 
 **Deploy (owner, after review):** re-apply `sql/paperworld_luna_resolution_v1.sql`, then deploy `paperworld-luna-verify` with `paperworld-task-dispatch/artifact.mjs`. Details: `docs/LUNA_L11_1_RELIABILITY_FIX.md`.
+
+## 2026-12-03 — L12: Director Context Architecture (built, not deployed)
+
+**What:** one shared, deterministic Director Context Composer (`server/director-context/`).
+- Every Director prompt is now a list of parts. Each part has one of 7 layers: identity, project knowledge, owner-approved memory, trusted evidence, skills, permissions, conversation.
+- The parts are concatenated in the exact pre-L12 order.
+- Surfaces: chat, delegation, Matt summary, daily idea, Thursday song, weekly shop, daily research.
+
+**Enforcement:** a source registry refuses another Director's or project's part (`context_source_denied`).
+- Dave's and Mike's private context stays in their own chat.
+- Matt carries Luna's rule only for Luna's report.
+
+**Evidence layer:** only the existing reads (Dave's calendar, Mike's portfolio, team snapshot). No new retrieval, and L9 evidence is not wired.
+
+**Manifest:** deterministic, for tests only. Layers, sources and bytes; a sha256 only for public code text; private parts give their length only.
+
+**Proof:**
+- The 24 golden cases are byte-identical, engine on and off. The fixture was not refreshed (sha pinned).
+- An oracle copy of the pre-L12 builders matches over hundreds of input combinations.
+
+**Unchanged:**
+- Crow's skills, rollback and Outcome Ledger;
+- the Matt router and task prompt;
+- L8, L9.1, Friends, the pipeline and the dry run.
+
+Details: `docs/DIRECTOR_CONTEXT_L12.md`.

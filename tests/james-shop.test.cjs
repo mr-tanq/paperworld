@@ -50,7 +50,8 @@ test('James is a resident everywhere the other Directors are',()=>{
  assert.equal(require('../js/agent-profiles.js').get('shop-director').name,'James');
  assert.equal(require('../js/agents.js').AGENTS['shop-director'].project,'shop');
  const chat=fs.readFileSync('server/director-direct-chat.cjs','utf8');
- assert.match(chat,/'shop-director':\{name:'James',project:'Digital Shop'\}/);assert.match(chat,/agentId==='shop-director'\?forJames\(\):''/);
+ assert.match(chat,/'shop-director':\{name:'James',project:'Digital Shop'\}/);// L12: placed by the shared composer recipes (project-knowledge layer, James only).
+ assert.match(fs.readFileSync('server/director-context/recipes.cjs','utf8'),/if\(directorId==='shop-director'&&surface==='chat'\)return \[P\('project_knowledge','james-guide',forJames\(\)\)\];/);
  for(const f of ['server/supabase-identity-guard.cjs','server/director-reply-persistence.cjs','server/director-thread-recall.cjs',
   'js/cloud.js','js/agent-conversation-store.js','js/world-dialogue.js','js/village-board.js','js/team-panel.js','js/workspace.js'])
   assert.ok(fs.readFileSync(f,'utf8').includes('shop-director'),f);

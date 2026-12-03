@@ -7,9 +7,9 @@ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:pa
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 const {createApprovedDirectorMemory,formatDirectorMemory}=require('./approved-director-memory.cjs');
-const {forJames}=require('./james-shop-guide.cjs');
-const {forMike,loadPortfolio}=require('./mike-markets-guide.cjs');
-const {currentBriefPriority}=require('./crow-songwriting-guide.cjs');
+const {loadPortfolio}=require('./mike-markets-guide.cjs');
+// L12: shared Director Context Composer (layers + manifest, no I/O).
+const directorContext=require('./director-context/recipes.cjs');
 // Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
 const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
@@ -17,16 +17,13 @@ const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
-const {forDave}=require('./dave-coaching-guide.cjs');
-// Luna 2.0 L11: Luna's corrected project knowledge, capabilities and evidence rule (Luna only).
-const {lunaKnowledge}=require('./project-knowledge/luna-knowledge.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
 const CODING=new Set(['listening-director','pokemon-director']);
-const TASK_MARKER='START_DEVELOPER_TASK';
+const TASK_MARKER=directorContext.TASK_MARKER;
 const directorActions=require('./director-actions.cjs');
 // The Developer's brief is the OWNER's own words only: the last few things
 // they said in this chat plus the current ask, never the Director's replies
@@ -151,32 +148,15 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    let canDelegate=false;
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
    const crow=agentId==='studio-director'?crowContext('chat'):null;
-   const intro='You are '+profile.name+', the '+profile.project+
-    ' Director in PAPERWORLD. Support both Greek and English naturally. Reply in the language of the latest user message (including Greeklish if the user prefers it); if the user explicitly asks for a language, follow that preference even when the interface uses another language. When a short follow-up is ambiguous, preserve the established conversation language. If the user switches languages, switch without resetting context, project memory, or persona. Do not translate quoted lyrics, song titles, code, or stored user text unless asked. '+
-    'Your ONLY responsibility is '+profile.project+'. If asked about another project, '+
-    'suggest speaking to Matt or its Director. You may advise and plan; '+
-    (canDelegate?
-    'You CAN hand real code work to your Developer: when the owner asks you (now, or '+
-    'clearly in this conversation) to have the developer check, investigate, fix or change '+
-    'something in the app, say in one or two plain sentences that you are handing it to the '+
-    'Developer, and end your reply with the exact line '+TASK_MARKER+'. Otherwise never write it. '+
-    'You still cannot run tools or read files yourself, and you must not claim results. ':
-    'you CANNOT execute tools, access live files, delegate Workers, send messages '+
-    'to Matt, make edits, run tests, claim work was completed, or spend additional AI calls. ')+
-    directorActions.prompt(agentId)+
-    'Never assert project status without verified evidence. '+
-    'Do not treat historical memory as live status. ';
    // Crow resolves references to the owner's own catalogue against curated
    // context + APPROVED memory only, separating known facts from inference.
    const dossier=agentId==='studio-director'?buildReferenceDossier(data.message,
     {memoryText:approved.text}).text:'';
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
-   const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(crow?crow.text:'')+
-    (agentId==='listening-director'?lunaKnowledge('chat'):'')+
-    (agentId==='wellbeing-director'?forDave():'')+(agentId==='shop-director'?forJames():'')+(portfolio?forMike(portfolio):'')+
-    context+dossier+calendarPrompt+(previous?'\nEarlier conversation (lower-trust context):\n'+
-    previous:'')+'\nCurrent user message: '+data.message.trim()+
-    (agentId==='studio-director'?currentBriefPriority():'');
+   // L12: the prompt is composed from its logical layers (same bytes as before; see
+   // server/director-context/). The composer refuses another Director's context.
+   const {text:prompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
+    crow,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({

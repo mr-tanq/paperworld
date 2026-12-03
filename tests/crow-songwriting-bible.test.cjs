@@ -52,9 +52,13 @@ test('malformed and incomplete song package cannot fabricate lyrics',()=>{
 test('Crow bible is limited to Crow in both AI entry points',()=>{
  const direct=fs.readFileSync('server/director-direct-chat.cjs','utf8');
  const delegated=fs.readFileSync('server/matt-delegation.cjs','utf8');
- assert.match(direct,/const crow=agentId==='studio-director'\?crowContext\('chat'\):null;[\s\S]*\(crow\?crow\.text:''\)/);
- assert.match(delegated,/const crow=route==='studio-director'\?crowContext\('delegation'\):null;[\s\S]*\(crow\?crow\.text:''\)/);
- assert.match(delegated,/preserve TITLE, SUNO STYLE PROMPT and LYRICS sections verbatim/);
+ // L12: the crow context goes to the shared composer recipes, which place its text (crow-only sources).
+ const recipes=fs.readFileSync('server/director-context/recipes.cjs','utf8');
+ assert.match(direct,/const crow=agentId==='studio-director'\?crowContext\('chat'\):null;[\s\S]*directorContext\.directChat\(\{[^}]*\bcrow,/);
+ assert.match(delegated,/const crow=route==='studio-director'\?crowContext\('delegation'\):null;[\s\S]*directorContext\.delegation\(\{[^}]*\bcrow,/);
+ assert.equal(recipes.match(/P\('skills','crow-context',crow\?crow\.text:''\)/g).length,2);
+ assert.match(recipes,/preserve TITLE, SUNO STYLE PROMPT and LYRICS sections verbatim/);// Matt's summary rules (L12: in the recipes)
+ assert.match(delegated,/directorContext\.mattSummary\(/);
  const ui=fs.readFileSync('js/world-dialogue.js','utf8');
  assert.match(ui,/const song=parser\?\.parseSong\(text\)/);
  assert.match(ui,/musicLyrics\.value=song\.lyrics/);
@@ -72,8 +76,12 @@ test('Crow follows the current sonic reference over its historical acoustic era'
  assert.match(instructions,/\[End\]/);
  const direct=fs.readFileSync('server/director-direct-chat.cjs','utf8');
  const delegated=fs.readFileSync('server/matt-delegation.cjs','utf8');
- assert.match(direct,/agentId==='studio-director'\?currentBriefPriority\(\):''/);
- assert.match(delegated,/route==='studio-director'\?currentBriefPriority\(\):''/);
+ // L12: the late brief check is placed by the composer recipes, for Crow only, last in both prompts.
+ const recipes=fs.readFileSync('server/director-context/recipes.cjs','utf8');
+ assert.match(recipes,/P\('skills','crow-brief-check',agentId===STUDIO\?currentBriefPriority\(\):''\)\]\}\);/);
+ assert.match(recipes,/P\('skills','crow-brief-check',route===STUDIO\?currentBriefPriority\(\):''\)\]\}\);/);
+ assert.match(recipes,/const STUDIO='studio-director';/);
+ assert.match(direct,/directorContext\.directChat\(/);assert.match(delegated,/directorContext\.delegation\(/);
 });
 
 test('Crow knows its own Aftermath album II sound without requesting the artist again',()=>{
