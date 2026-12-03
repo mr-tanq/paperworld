@@ -11,20 +11,31 @@
  *    Listening Mirror only (Friends Edition stays monitor-only), it has an L8 task, and WHICH trusted
  *    reports (and the commit each inspected) may serve as production evidence — all before GitHub;
  *  - GitHub, GET only, mr-tanq/concerts only: the pull request (merged? into main? its EXACT head and
- *    merge commit); the REQUIRED CI = the project's trusted verifier only: the latest pull_request run of
- *    `.github/workflows/paperworld-verify.yml` for that exact head, its jobs, and the workflow file's blob
- *    at that head (the database pins the blob). Unrelated check runs are never read and never count;
- *    and for each offered report whether its commit contains the merge commit (compare API: identical
- *    or ahead, with the merge as merge base);
+ *    merge commit); the REQUIRED CI = the project's trusted verifier only, under the V5 Task Engine's
+ *    contract (L11.1; paperworld-task-dispatch/github.mjs dispatchVerify/findDispatchedRun/getVerifiedRun
+ *    and artifact.mjs): `paperworld-verify.yml` runs by workflow_dispatch on main, titled
+ *    "paperworld-verify <tested sha> <mission>". The run's head_sha is the EXECUTION commit (main), never
+ *    the tested commit. Exactly one such run for the PR's exact head (none = missing, several = ambiguous;
+ *    nothing is ever dispatched); its jobs; the workflow blob AT THE EXECUTION commit (the database pins
+ *    it); and, for a successful run, its single `paperworld-result` artifact, parsed and validated by the
+ *    Task Engine's own extractTrustedJson + validateAttestation (project, exact tested commit, mission,
+ *    every required test passed and executed). The database then checks the mission is the owner's and
+ *    its required test ids are exactly the attested ones. Unrelated check runs are never read and never
+ *    count; and for each offered report whether its commit contains the merge commit (compare API:
+ *    identical or ahead, with the merge as merge base);
  *  - the database then re-derives everything it holds and RECORDS a stage in the append-only ledger
  *    (paperworld_luna_record_verification_v1). It never resolves a finding: only a newer trusted Luna
  *    report can, through the normal ingestion and the L9 resolution guard;
  *  - bounded: one deadline, a cap on GitHub requests, no redirects; responses carry codes only.
  * No merge, no deploy, no assignment, no notification, no AI, no write to GitHub. */
+import {extractTrustedJson,validateAttestation} from '../paperworld-task-dispatch/artifact.mjs';
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLIC_KEY='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
 const API='https://api.github.com',REPO='mr-tanq/concerts';
-const LIMITS=Object.freeze({budgetMs:25000,requestMs:8000,githubRequests:8,runs:30,jobs:100,reports:2});
+const LIMITS=Object.freeze({budgetMs:25000,requestMs:8000,githubRequests:12,runs:100,jobs:100,reports:2,artifactBytes:1048576});
+const PROJECT='listening';// the Task Engine's project id for mr-tanq/concerts (attested in the result artifact)
+// where GitHub may redirect an artifact download (the same hosts the Task Engine accepts)
+const ARTIFACT_HOSTS=['.githubusercontent.com','.blob.core.windows.net','.actions.githubusercontent.com'];
 const WORKFLOW='paperworld-verify.yml',WORKFLOW_PATH='.github/workflows/'+WORKFLOW;
 const ORIGINS=new Set(['https://mr-tanq.github.io']);
 const SHA=/^[0-9a-f]{40}$/,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -46,16 +57,27 @@ function pullFacts(pr,number){
  return {state:merged?'merged':pr.state,baseRef:pr.base.ref.slice(0,100),headSha:pr.head.sha,
   mergeCommitSha:merged?pr.merge_commit_sha:null,mergedAt:merged?new Date(Date.parse(pr.merged_at)).toISOString():null};
 }
-// The trusted verifier's run for this PR: only runs of the pinned workflow file in mr-tanq/concerts.
-// Prefers the latest pull_request run of the EXACT head; otherwise the latest such run of anything else
-// (the database then refuses it as not the exact head). null when there is none.
-function trustedRun(list,headSha){
+// The trusted verifier's run for this PR, found exactly as the Task Engine finds its own dispatched run
+// (findDispatchedRun): workflow_dispatch on main, attempt 1, this workflow file in mr-tanq/concerts, titled
+// "paperworld-verify <the PR's exact head> <mission uuid>". The run's head_sha is the EXECUTION commit and
+// is never compared with the PR head. found (with the mission from the title) | missing | ambiguous.
+const TITLE=/^paperworld-verify ([0-9a-f]{40}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+function dispatchedRun(list,headSha){
  const all=Array.isArray(list?.workflow_runs)?list.workflow_runs:null;
  if(!all)throw Error('github_runs_unexpected');
- const ok=all.filter(r=>Number.isSafeInteger(r?.id)&&r.id>0&&r.path===WORKFLOW_PATH&&r.repository?.full_name===REPO&&SHA.test(r.head_sha||''));
- const exact=ok.filter(r=>r.head_sha===headSha&&r.event==='pull_request');
- const pick=(exact.length?exact:ok).sort((a,b)=>b.id-a.id)[0];
- return pick||null;
+ const hits=all.filter(r=>{const m=TITLE.exec(r?.display_title||'');return m&&m[1]===headSha&&Number.isSafeInteger(r.id)&&r.id>0&&
+  r.event==='workflow_dispatch'&&r.head_branch==='main'&&r.path===WORKFLOW_PATH&&r.repository?.full_name===REPO&&
+  r.run_attempt===1&&SHA.test(r.head_sha||'')});
+ if(hits.length>1)return {state:'ambiguous'};
+ if(!hits.length)return {state:'missing'};
+ return {state:'found',id:hits[0].id};
+}
+// The run itself, re-read by id: the same identity again, or it is not this run (ambiguous).
+function runIdentity(run,id,headSha){
+ const m=TITLE.exec(run?.display_title||'');
+ if(run?.id!==id||!m||m[1]!==headSha||run.event!=='workflow_dispatch'||run.head_branch!=='main'||run.path!==WORKFLOW_PATH||
+  run.repository?.full_name!==REPO||!SHA.test(run.head_sha||'')||!Number.isSafeInteger(run.run_attempt))return null;
+ return {id,missionId:m[2],testedSha:m[1],executionSha:run.head_sha,runAttempt:run.run_attempt};
 }
 const str=v=>typeof v==='string'?v.slice(0,60):null;
 // Every job of that run. An incomplete list or a job of another run is never success.
@@ -75,11 +97,14 @@ function jobFacts(list,runId){
  return j;
 }
 // The CI evidence exactly as the ledger takes it.
-function ciFacts(run,jobs,blob){
- if(!run)return {workflow:WORKFLOW,workflowBlob:null,runId:null,runHeadSha:null,event:null,status:null,conclusion:null,
-  jobs:{total:0,success:0,failed:0,pending:0,other:0}};
- return {workflow:WORKFLOW,workflowBlob:SHA.test(blob||'')?blob:null,runId:run.id,runHeadSha:run.head_sha,
-  event:str(run.event),status:str(run.status),conclusion:str(run.conclusion),jobs};
+const NO_JOBS=Object.freeze({total:0,success:0,failed:0,pending:0,other:0});
+function ciFacts(discovery,run=null,{jobs=NO_JOBS,blob=null,attestation='not_read',requiredTests=[]}={}){
+ const found=discovery==='found'&&run;
+ return {workflow:WORKFLOW,discovery:found?'found':discovery==='ambiguous'?'ambiguous':'missing',runId:found?run.id:null,
+  runAttempt:found?run.runAttempt:null,event:found?str(run.event):null,status:found?str(run.status):null,conclusion:found?str(run.conclusion):null,
+  executionSha:found?run.executionSha:null,workflowBlob:found&&SHA.test(blob||'')?blob:null,
+  testedSha:found?run.testedSha:null,missionId:found?run.missionId:null,
+  attestation:found?attestation:'not_read',requiredTests:found&&attestation==='verified'?requiredTests:[],jobs:found?jobs:{...NO_JOBS}};
 }
 // Does `sha` (what a trusted report inspected) contain `merge`? Only identical/ahead with the merge as base.
 function contains(cmp,merge){
@@ -110,6 +135,55 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   if(!r?.ok)throw Error('github_http_'+(r?.status||0));
   return r.json();
  }
+ // The trusted result artifact of one run: exactly one live `paperworld-result` of THAT run, its download
+ // redirected (never followed automatically) to a GitHub storage host and fetched WITHOUT the token.
+ async function resultArtifact(b,runId){
+  const list=await github(b,'/actions/runs/'+runId+'/artifacts?per_page=100');
+  const hits=(Array.isArray(list?.artifacts)?list.artifacts:[]).filter(x=>x?.name==='paperworld-result'&&x.expired!==true&&x.workflow_run?.id===runId);
+  if(hits.length!==1||!Number.isSafeInteger(hits[0].id)||hits[0].id<1)throw Error('trusted_artifact_missing');
+  b.request();
+  const r=await fetcher(API+'/repos/'+REPO+'/actions/artifacts/'+hits[0].id+'/zip',{method:'GET',redirect:'manual',signal:b.timeout(LIMITS.requestMs),
+   headers:{Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'paperworld-luna-verify',Authorization:'Bearer '+token()}});
+  if(r?.status!==302&&r?.status!==301)throw Error('artifact_redirect_unavailable');
+  let u;try{u=new URL(r.headers?.get?.('location')||'')}catch(_){throw Error('artifact_location_invalid')}
+  if(u.protocol!=='https:'||!ARTIFACT_HOSTS.some(h=>u.hostname.endsWith(h)))throw Error('artifact_location_untrusted');
+  b.request();
+  const body=await fetcher(u.toString(),{method:'GET',redirect:'error',signal:b.timeout(LIMITS.requestMs),headers:{}});
+  if(!body?.ok)throw Error('artifact_download_failed');
+  const bytes=await body.arrayBuffer();
+  if(bytes.byteLength>LIMITS.artifactBytes)throw Error('artifact_size_denied');
+  return extractTrustedJson(bytes);
+ }
+ // The REQUIRED CI under the Task Engine's trusted contract. Missing or ambiguous evidence is reported as such
+ // (the database records it as unverified); nothing is ever dispatched to obtain evidence.
+ async function trustedCi(b,headSha){
+  const found=dispatchedRun(await github(b,'/actions/workflows/'+WORKFLOW+'/runs?event=workflow_dispatch&branch=main&per_page='+LIMITS.runs),headSha);
+  if(found.state!=='found')return ciFacts(found.state);
+  const raw=await github(b,'/actions/runs/'+found.id);
+  const id=runIdentity(raw,found.id,headSha);
+  if(!id)return ciFacts('ambiguous');
+  const run={...id,event:raw.event,status:raw.status,conclusion:raw.conclusion};
+  const jobs=jobFacts(await github(b,'/actions/runs/'+id.id+'/attempts/'+id.runAttempt+'/jobs?per_page='+LIMITS.jobs),id.id);
+  // the workflow that EXECUTED: its blob at the execution commit (main), not at the tested head
+  const file=await github(b,'/contents/'+WORKFLOW_PATH+'?ref='+id.executionSha);
+  const blob=file?.type==='file'&&file?.path===WORKFLOW_PATH?file.sha:null;
+  if(raw.status!=='completed'||raw.conclusion!=='success')return ciFacts('found',run,{jobs,blob});
+  let attestation='invalid',requiredTests=[];
+  try{
+   const report=await resultArtifact(b,id.id);
+   // the attested ids are re-checked by the database against the mission's own required tests
+   const ids=Array.isArray(report?.required_tests)?report.required_tests.map(t=>t?.id):[];
+   const proof=validateAttestation(report,{projectId:PROJECT,headSha:id.testedSha,missionId:id.missionId,requiredTests:ids});
+   if(proof?.verified===true&&proof.headSha===headSha&&proof.requiredTests.every(t=>/^[a-z0-9_.-]{1,60}$/.test(t))){
+    attestation='verified';requiredTests=[...proof.requiredTests];
+   }
+  }catch(e){
+   const c=code(e);
+   if(['time_budget_exhausted','request_budget_exhausted'].includes(c))throw e;
+   attestation=/^(github_http_|artifact_redirect|artifact_download|trusted_artifact_missing)/.test(c)?'unavailable':'invalid';
+  }
+  return ciFacts('found',run,{jobs,blob,attestation,requiredTests});
+ }
  async function ownerOf(b,auth){
   const t=typeof auth==='string'&&auth.startsWith('Bearer ')?auth.slice(7):'';
   if(t.length<20)return null;
@@ -131,13 +205,7 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   if(scope?.findingId!==findingId||scope?.repository!==REPO||!Array.isArray(scope.reports)||scope.reports.length>LIMITS.reports||
    !scope.reports.every(x=>UUID.test(x?.inspectionId||'')&&SHA.test(x?.sha||'')))throw Error('scope_unexpected');
   const pr=pullFacts(await github(b,'/pulls/'+prNumber),prNumber);
-  const run=trustedRun(await github(b,'/actions/workflows/'+WORKFLOW+'/runs?event=pull_request&head_sha='+pr.headSha+'&per_page='+LIMITS.runs),pr.headSha);
-  let ci=ciFacts(null);
-  if(run){
-   const jobs=jobFacts(await github(b,'/actions/runs/'+run.id+'/jobs?per_page='+LIMITS.jobs),run.id);
-   const file=await github(b,'/contents/'+WORKFLOW_PATH+'?ref='+pr.headSha);
-   ci=ciFacts(run,jobs,file?.type==='file'&&file?.path===WORKFLOW_PATH?file.sha:null);
-  }
+  const ci=await trustedCi(b,pr.headSha);
   const reports=[];
   if(pr.state==='merged'){
    for(const x of scope.reports){
@@ -187,5 +255,5 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
  }
  return Object.freeze({handle,verify});
 }
-export {createLunaVerify,LIMITS,pullFacts,trustedRun,jobFacts,ciFacts,contains};
+export {createLunaVerify,LIMITS,pullFacts,dispatchedRun,runIdentity,jobFacts,ciFacts,contains};
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function')Deno.serve(createLunaVerify({environment:k=>Deno.env.get(k)}).handle);

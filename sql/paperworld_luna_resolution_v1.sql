@@ -31,10 +31,17 @@
 --                         await_agent + trusted verify steps) — impossible today: L8 tasks never run;
 --       owner_linked      the owner linked a PR number by hand: a CANDIDATE, never proof that the PR
 --                         addressed this finding.
---   * CI is the project's TRUSTED verifier only: the pinned `paperworld-verify.yml` (blob checked at the
---     PR's exact head), a pull_request run of that exact head, completed, conclusion success, and every
---     one of its jobs success. Unrelated successful checks never count; a missing run, a pending or
---     unknown conclusion, a skipped / neutral job or another workflow version never qualify.
+--   * CI is the project's TRUSTED verifier only, under the SAME contract the V5 Task Engine uses
+--     (paperworld-task-dispatch/github.mjs + artifact.mjs; L11.1): `paperworld-verify.yml` runs ONLY by
+--     workflow_dispatch on main. The EXECUTION commit (the run's head_sha, on main) is not the TESTED
+--     commit (the PR's exact head, an input of the run). Required: exactly one dispatched run for the
+--     tested head (none = ci_missing, several = ci_ambiguous); the pinned workflow blob AT THE EXECUTION
+--     commit; event workflow_dispatch, run attempt 1; completed, conclusion success, every job success;
+--     the run's single `paperworld-result` artifact proving this project, the exact tested commit, the
+--     run's mission and every required test passed and executed; and that mission is one of the owner's
+--     Listening Mirror V5 missions whose required test ids are exactly the attested ones. Unrelated
+--     successful checks never count; missing, ambiguous, pending, unknown or unattested evidence never
+--     qualifies. Nothing is ever dispatched to obtain evidence.
 --   * Stages:
 --       pr_unverified          not merged into main, merged before the problem was first seen, or the
 --                              trusted CI on the exact head is missing / pending / failed / unknown
@@ -297,6 +304,19 @@ begin
 end $$;
 revoke all on function public.paperworld_luna_verification_scope_v1(uuid,uuid) from public,anon,authenticated,service_role;
 
+-- L11.1: the mission a trusted dispatched run attests. It must be one of the owner's Listening Mirror
+-- V5 missions, and its OWN required test ids must be exactly the attested ones (same set, same size).
+create or replace function public.paperworld_luna_dispatch_mission_v1(p_owner uuid,p_mission uuid,p_tests jsonb)
+returns boolean language sql stable security definer set search_path='' as $$
+ select coalesce((select pg_catalog.jsonb_typeof(m.spec->'requiredTests')='array'
+   and pg_catalog.jsonb_array_length(m.spec->'requiredTests')=pg_catalog.jsonb_array_length(p_tests)
+   and (select pg_catalog.count(distinct x) from pg_catalog.jsonb_array_elements_text(m.spec->'requiredTests') x)=pg_catalog.jsonb_array_length(p_tests)
+   and not exists(select 1 from pg_catalog.jsonb_array_elements_text(p_tests) x
+    where not exists(select 1 from pg_catalog.jsonb_array_elements_text(m.spec->'requiredTests') y where y=x))
+  from public.paperworld_autonomous_missions_v5 m where m.id=p_mission and m.owner_id=p_owner and m.project_id='listening'),false)
+$$;
+revoke all on function public.paperworld_luna_dispatch_mission_v1(uuid,uuid,jsonb) from public,anon,authenticated,service_role;
+
 -- ---------- step 1 (service role): rate limit + scope, BEFORE any GitHub request ----------
 -- At most one verification per owner every 20 seconds and 30 per hour.
 create or replace function public.paperworld_luna_begin_verification_v1(p_owner uuid,p_finding uuid)
@@ -322,8 +342,13 @@ grant execute on function public.paperworld_luna_begin_verification_v1(uuid,uuid
 -- ---------- step 2 (service role): record what was proven. NEVER resolves anything. ----------
 -- p_evidence (exact keys, from GitHub, GET only):
 --  {"prNumber":n,"state":"open|closed|merged","baseRef":"main","headSha":sha,"mergeCommitSha":sha|null,"mergedAt":iso|null,
---   "ci":{"workflow":"paperworld-verify.yml","workflowBlob":sha|null,"runId":n|null,"runHeadSha":sha|null,"event":text|null,
---         "status":text|null,"conclusion":text|null,"jobs":{"total":n,"success":n,"failed":n,"pending":n,"other":n}},
+--   "ci":{"workflow":"paperworld-verify.yml","discovery":"found|missing|ambiguous","runId":n|null,"runAttempt":n|null,
+--         "event":text|null,"status":text|null,"conclusion":text|null,
+--         "executionSha":sha|null,   -- the run's head_sha: the main commit the workflow EXECUTED from
+--         "workflowBlob":sha|null,   -- the workflow file's blob AT the execution commit
+--         "testedSha":sha|null,"missionId":uuid|null,   -- from the run's title, confirmed by the attestation
+--         "attestation":"verified|invalid|unavailable|not_read","requiredTests":[id,...] (verified only, else []),
+--         "jobs":{"total":n,"success":n,"failed":n,"pending":n,"other":n}},
 --   "reports":[{"inspectionId":uuid,"sha":sha,"containsMerge":bool}]}   -- only the reports the scope returned
 create or replace function public.paperworld_luna_record_verification_v1(p_owner uuid,p_finding uuid,p_evidence jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
@@ -334,7 +359,7 @@ declare
  failed_conclusions constant text[]:=array['failure','cancelled','timed_out','action_required','startup_failure','stale'];
  s jsonb; f record; e jsonb; c jsonb; j jsonb; v_merged timestamptz; v_stage text; v_reason text; r jsonb; k text;
  v_trusted jsonb:='{}'::jsonb; v_cur uuid; v_cur_gen timestamptz; v_res uuid; v_res_gen timestamptz; v_ev jsonb; v_row record;
- v_attr text; v_res_insp uuid; v_res_at timestamptz;
+ v_attr text; v_res_insp uuid; v_res_at timestamptz; v_ci jsonb;
 begin
  if p_owner is null then raise exception 'luna_owner_unknown' using errcode=bad; end if;
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('paperworld-luna-verify:'||p_owner::text,0));
@@ -354,13 +379,27 @@ begin
   raise exception 'luna_evidence_shape' using errcode=bad; end if;
  c:=e->'ci';
  if pg_catalog.jsonb_typeof(c) is distinct from 'object'
-  or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(c) x) is distinct from array['conclusion','event','jobs','runHeadSha','runId','status','workflow','workflowBlob']
+  or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(c) x) is distinct from
+   array['attestation','conclusion','discovery','event','executionSha','jobs','missionId','requiredTests','runAttempt','runId','status','testedSha','workflow','workflowBlob']
   or c->'workflow'<>'"paperworld-verify.yml"'::jsonb
-  or pg_catalog.jsonb_typeof(c->'runId') not in ('null','number') or (pg_catalog.jsonb_typeof(c->'runId')='number' and c->>'runId' !~ '^[1-9][0-9]{0,15}$')
-  or exists(select 1 from unnest(array['workflowBlob','runHeadSha','event','status','conclusion']) x
+  or pg_catalog.jsonb_typeof(c->'discovery') is distinct from 'string' or c->>'discovery' not in ('found','missing','ambiguous')
+  or pg_catalog.jsonb_typeof(c->'attestation') is distinct from 'string' or c->>'attestation' not in ('verified','invalid','unavailable','not_read')
+  or exists(select 1 from unnest(array['runId','runAttempt']) x where pg_catalog.jsonb_typeof(c->x) not in ('null','number')
+   or (pg_catalog.jsonb_typeof(c->x)='number' and c->>x !~ '^[1-9][0-9]{0,15}$'))
+  or exists(select 1 from unnest(array['workflowBlob','executionSha','testedSha','missionId','event','status','conclusion']) x
    where pg_catalog.jsonb_typeof(c->x) not in ('null','string') or pg_catalog.length(c->>x)>60)
-  or (c->>'workflowBlob' is not null and c->>'workflowBlob' !~ '^[0-9a-f]{40}$') or (c->>'runHeadSha' is not null and c->>'runHeadSha' !~ '^[0-9a-f]{40}$')
-  or ((c->>'runId' is null) <> (c->>'runHeadSha' is null)) then
+  or exists(select 1 from unnest(array['workflowBlob','executionSha','testedSha']) x where c->>x !~ '^[0-9a-f]{40}$')
+  or c->>'missionId' !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  -- a run is either found (with its identity) or not found at all
+  or ((c->>'discovery'='found') <> (c->>'runId' is not null))
+  or ((c->>'runId' is null) <> (c->>'executionSha' is null)) or ((c->>'runId' is null) <> (c->>'runAttempt' is null))
+  or (c->>'runId' is null and (c->>'testedSha' is not null or c->>'missionId' is not null or c->>'attestation'<>'not_read'))
+  -- the attested tests: 1..10 distinct short ids when verified, none otherwise
+  or pg_catalog.jsonb_typeof(c->'requiredTests') is distinct from 'array'
+  or exists(select 1 from pg_catalog.jsonb_array_elements(c->'requiredTests') x where pg_catalog.jsonb_typeof(x)<>'string' or x#>>'{}' !~ '^[a-z0-9_.-]{1,60}$')
+  or (select pg_catalog.count(distinct x) from pg_catalog.jsonb_array_elements_text(c->'requiredTests') x)<>pg_catalog.jsonb_array_length(c->'requiredTests')
+  or (c->>'attestation'='verified' and (pg_catalog.jsonb_array_length(c->'requiredTests') not between 1 and 10 or c->>'testedSha' is null or c->>'missionId' is null))
+  or (c->>'attestation'<>'verified' and pg_catalog.jsonb_array_length(c->'requiredTests')<>0) then
   raise exception 'luna_evidence_shape' using errcode=bad; end if;
  j:=c->'jobs';
  if pg_catalog.jsonb_typeof(j) is distinct from 'object'
@@ -397,13 +436,19 @@ begin
  if e->>'state'<>'merged' then v_stage:='pr_unverified'; v_reason:='pr_not_merged';
  elsif e->>'baseRef'<>'main' then v_stage:='pr_unverified'; v_reason:='pr_base_not_main';
  elsif v_merged<f.first_seen_at then v_stage:='pr_unverified'; v_reason:='merged_before_finding';
+ elsif c->>'discovery'='ambiguous' then v_stage:='pr_unverified'; v_reason:='ci_ambiguous';
  elsif c->'runId'='null'::jsonb then v_stage:='pr_unverified'; v_reason:='ci_missing';
  elsif c->>'workflowBlob' is distinct from trusted_blob then v_stage:='pr_unverified'; v_reason:='ci_untrusted_workflow';
- elsif c->>'runHeadSha'<>e->>'headSha' or c->>'event' is distinct from 'pull_request' then v_stage:='pr_unverified'; v_reason:='ci_not_exact_head';
+ elsif c->>'event' is distinct from 'workflow_dispatch' or c->>'runAttempt' is distinct from '1' then v_stage:='pr_unverified'; v_reason:='ci_untrusted_run';
+ elsif c->>'testedSha' is not null and c->>'testedSha'<>e->>'headSha' then v_stage:='pr_unverified'; v_reason:='ci_not_exact_head';
  elsif c->>'conclusion'=any(failed_conclusions) or (j->>'failed')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_failed';
  elsif c->>'status' is distinct from 'completed' or (j->>'pending')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_pending';
  elsif c->>'conclusion' is distinct from 'success' or (j->>'other')::int>0 or (j->>'total')::int=0 then v_stage:='pr_unverified'; v_reason:='ci_unknown';
+ elsif c->>'attestation' is distinct from 'verified' or c->>'testedSha' is distinct from e->>'headSha' then v_stage:='pr_unverified'; v_reason:='ci_unattested';
+ elsif not public.paperworld_luna_dispatch_mission_v1(p_owner,(c->>'missionId')::uuid,c->'requiredTests') then v_stage:='pr_unverified'; v_reason:='ci_mission_unknown';
  end if;
+ -- what the ledger keeps (<=512 bytes): the identity of the evidence, the number of attested tests, never the list
+ v_ci:=(c-'requiredTests'-'workflow')||pg_catalog.jsonb_build_object('testsProven',pg_catalog.jsonb_array_length(c->'requiredTests'));
 
  -- 3. Where the merge is: only a trusted report NEWER than the merge whose inspected commit contains it.
  if v_stage is null then
@@ -437,7 +482,7 @@ begin
   pr_number,pr_state,pr_head_sha,merge_commit_sha,merged_at,ci,evidence_kind,evidence_inspection_id,evidence_generated_at,evidence_sha,
   resolution_inspection_id,resolution_generated_at)
  values(p_owner,f.id,(s->>'missionId')::uuid,v_stage,v_reason,f.status,v_attr,'mr-tanq/concerts',(e->>'prNumber')::int,e->>'state',e->>'headSha',
-  case when e->>'state'='merged' then e->>'mergeCommitSha' end,v_merged,c,v_ev->>'kind',(v_ev->>'inspectionId')::uuid,(v_ev->>'generatedAt')::timestamptz,v_ev->>'sha',
+  case when e->>'state'='merged' then e->>'mergeCommitSha' end,v_merged,v_ci,v_ev->>'kind',(v_ev->>'inspectionId')::uuid,(v_ev->>'generatedAt')::timestamptz,v_ev->>'sha',
   case when v_stage in ('resolved_verified','resolved_candidate','resolved_unattributed') then v_res_insp end,
   case when v_stage in ('resolved_verified','resolved_candidate','resolved_unattributed') then v_res_at end)
  returning * into v_row;

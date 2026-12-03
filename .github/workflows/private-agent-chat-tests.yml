@@ -135,6 +135,7 @@ on:
       - 'tests/luna-health-ingest.test.cjs'
       - 'tests/luna-dashboard.test.cjs'
       - 'tests/luna-verify.test.cjs'
+      - 'tests/luna-schedule-diagnose.test.cjs'
       - 'tests/luna-monitor.test.cjs'
       - 'sql/paperworld_luna_monitor_v1.sql'
       - 'tests/sql/paperworld-luna-monitor.sql'
@@ -157,12 +158,14 @@ on:
       - 'supabase/functions/paperworld-luna-health/**'
       - 'scripts/build-luna-contract-bundle.cjs'
       - 'scripts/luna-inspector.cjs'
+      - 'scripts/luna-schedule-diagnose.cjs'
       - 'scripts/luna-sandbox.cjs'
       - 'scripts/luna-sandbox-scenarios.cjs'
       - '.github/workflows/luna-sandbox-inspector.yml'
       - '.github/workflows/luna-app-inspector.yml'
       - 'scripts/listening-health.cjs'
       - '.github/workflows/luna-data-health.yml'
+      - '.github/workflows/paperworld-v5-unattended.yml'
       - 'tests/fixtures/listening-inventory/**'
       - 'js/skill-proposals.js'
       - 'js/town-hall-interior.js'
@@ -367,6 +370,7 @@ jobs:
             tests/luna-health-ingest.test.cjs \
             tests/luna-dashboard.test.cjs \
             tests/luna-verify.test.cjs \
+            tests/luna-schedule-diagnose.test.cjs \
             tests/luna-monitor.test.cjs \
             tests/luna-pipeline-e2e.test.cjs \
             tests/native-skills-spike.test.cjs \

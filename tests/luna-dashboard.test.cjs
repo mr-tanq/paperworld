@@ -369,6 +369,23 @@ test('pipeline model: delays — late day, failed/skipped/rejected kinds, no att
  for(const settings of [{mode:'off'},{mode:'off',killed:true}])
   assert.deepEqual(L.pipelineModel({settings,days:[{day:'2030-05-12',state:'late',attempts:6,data_health:'failed',app_inspection:'failed'}],scheduled:[]},new Date('2030-05-12T11:00:00Z')).delays,[]);
 });
+test('L11.1 pipeline model: a late day with no scheduled run is GitHub not creating the run, never a generic delay or the variable',()=>{
+ const on={mode:'on',killed:false,enabled_at:'2026-12-02T16:50:00Z'};
+ // 3 December 2026: the Supabase wake-up ran, six attempts, both kinds still not_started -> late
+ const dec3={day:'2026-12-03',state:'late',attempts:6,data_health:'not_started',app_inspection:'not_started'};
+ let v=L.pipelineModel({settings:on,days:[dec3],scheduled:[]},new Date('2026-12-03T11:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>[d.code,d.tone]),[['day_late','warning'],['data_health_not_created','fail'],['app_inspection_not_created','fail']]);
+ for(const d of v.delays.slice(1)){assert.match(d.text,/δεν δημιούργησε σήμερα το προγραμματισμένο run \(ούτε παραλειπόμενο\)/);
+  assert.match(d.text,/Δεν οφείλεται στη μεταβλητή LUNA_SCHEDULED_REPORTS/);assert.match(d.text,/περισσότερες προσπάθειες δεν βοηθούν/)}
+ assert.equal(v.days[0].data_health,'not_created');assert.equal(v.days[0].app_inspection,'not_created');
+ // still waiting (attempts left): not yet a diagnosis; a skipped run stays the variable; running stays running
+ v=L.pipelineModel({settings:on,days:[{...dec3,state:'waiting',attempts:2}]},new Date('2026-12-03T07:00:00Z'));
+ assert.deepEqual(v.delays,[]);assert.equal(v.days[0].data_health,'not_started');
+ v=L.pipelineModel({settings:on,days:[{...dec3,data_health:'skipped',app_inspection:'running'}]},new Date('2026-12-03T11:00:00Z'));
+ assert.deepEqual(v.delays.map(d=>d.code),['day_late','data_health_skipped']);
+ // off or killed: nothing, as before
+ assert.deepEqual(L.pipelineModel({settings:{mode:'off'},days:[dec3]},new Date('2026-12-03T11:00:00Z')).delays,[]);
+});
 test('lunaPipeline reads only the owner\'s rows (scheduled reports only); the app can only KILL, owner-bound, no retry',async()=>{
  const {c,calls}=client(url=>[200,url.includes('settings')?[{mode:'off',killed:false,enabled_at:null}]:[]]);
  const p=await c.lunaPipeline();
@@ -525,7 +542,7 @@ test('L9 chain: a merge with trusted CI, or a deployment, is never shown as fixe
  assert.match(m.latest.label,/ΔΕΝ έχει αποδειχθεί λυμένο/);assert.match(m.steps[4].label,/^Παραγωγή: 3333333 περιέχει/);
  m=L.chainModel(chain9('open',[V9('pr_unverified','ci_failed',{mergeCommitSha:null})]),F9);
  assert.equal(done9(m).merge,false);assert.equal(m.latest.reason,'ο έμπιστος έλεγχος απέτυχε στο ακριβές head');
- for(const r of ['ci_missing','ci_untrusted_workflow','ci_not_exact_head','ci_pending','ci_unknown'])
+ for(const r of ['ci_missing','ci_ambiguous','ci_untrusted_workflow','ci_untrusted_run','ci_not_exact_head','ci_pending','ci_unknown','ci_unattested','ci_mission_unknown'])
   assert.doesNotMatch(L.chainModel(chain9('open',[V9('pr_unverified',r)]),F9).latest.reason,/^ci_/,r);
  m=L.chainModel(chain9('open',[]),F9);
  assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:false,deploy:false,resolved:false});assert.equal(m.latest,null);
