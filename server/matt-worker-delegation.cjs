@@ -18,11 +18,15 @@ const {parseWorkerProposal,previewPayload,TAG}=require('./listening-proposal-int
 // Luna Intelligence Stage 1: shared composer recipes + Luna Skills (OFF by default; empty text when off).
 const directorContext=require('./director-context/recipes.cjs');
 const {lunaSkills}=require('./luna/luna-skills.cjs');
+// Luna Intelligence Stage 2 (L15/L16): Luna's scope and review turns in the Outcome Ledger (OFF by default).
+// Matt's routing/report turns and the Worker's analysis are never recorded as Luna.
+const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
+const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const CONSENT='MATT_DIRECTOR_WORKER_UP_TO_FIVE_AI_TURNS';
 const ORIGIN='https://mr-tanq.github.io';
 function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader(),jobMemory,memoryLoader=null,
- proposalMemory=null,workerJournal=null,handoffLedger=null,
+ proposalMemory=null,workerJournal=null,handoffLedger=null,outcomeLedger=null,lunaOutcomes=null,
  fetcher=globalThis.fetch,clock=Date.now,
  budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostic=stage=>console.warn('[PAPERWORLD worker delegation]',stage)}={}){
@@ -41,6 +45,7 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
   throw Error('proposal_memory_adapter_invalid');
  const journal=workerJournal||makeWorkerRunJournal({fetcher});
  const trustedHandoffs=handoffLedger||makeTeamHandoffLedger({fetcher});
+ const outcomes=lunaOutcomes||createLunaOutcomes({ledger:outcomeLedger||createOutcomeLedger({fetcher})});
  const spent=new Map(),busy=new Set();
  const deny=(status,error)=>({status,body:{error}});
  const clear=()=>{for(const [key,until] of spent)if(until<clock())spent.delete(key)};
@@ -80,7 +85,7 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
   if(spent.has(key))return deny(409,'already_submitted');
   if(busy.has(ownerId))return deny(429,'another_request_active');
   spent.set(key,clock()+600000);busy.add(ownerId);
-  let directory,client,session,stage='client_factory',attempted=0;
+  let directory,client,session,stage='client_factory',attempted=0,scopeRunRef=null,reviewRunRef=null;
   let jobCreated=false,historyComplete=true;
   let runClaimed=false,runFinished=false;
   const ownerToken=bearer.slice(7);
@@ -114,17 +119,19 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
     (b.billing.tokenPrices.inputPrice+b.billing.tokenPrices.outputPrice)/b.billing.tokenPrices.batchSize));
    preferSmart(priced);
    const model=priced[0].id;
-   async function turn(text,{maxChars=6000}={}){
+   async function turn(text,{maxChars=6000,run=null}={}){
     if(!Number.isInteger(maxChars)||maxChars<1||maxChars>16000)
      throw Error('invalid_model_reply_limit');
     stage='session_create';
     session=await client.createSession(createSafeSessionConfig({
      model,gitHubToken:token,probeMinimal:true
     }));
+    run?.watch(session);
     stage='model_reply';attempted++;
     const answer=await session.sendAndWait({prompt:text});
     const content=answer?.data?.content;
     if(typeof content!=='string'||!content.trim())throw Error('empty_model_reply');
+    if(run)await run.settle(session);// L15: SDK totals of Luna's own turn, before disconnect
     await session.disconnect();session=null;
     return content.trim().slice(0,maxChars);
    }
@@ -153,9 +160,19 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
    await record('routed','matt','Listening Mirror Director selected');
    stage='director_scope';
    // Luna Intelligence Stage 1: Luna's turns are composed by the shared Director Context Composer (same bytes).
-   const category=await turn(directorContext.investigationScope({memoryPrompt,message:input.message}).text);
-   if(!Object.prototype.hasOwnProperty.call(FILES,category))
+   const scopePrompt=directorContext.investigationScope({memoryPrompt,message:input.message}).text;
+   const scopeRun=outcomes.begin({ownerId,surface:'investigation-scope',requestKey:'scope:'+input.requestId,model,
+    prompt:scopePrompt,brief:input.message});
+   scopeRunRef=scopeRun;
+   let category;
+   try{category=await turn(scopePrompt,{run:scopeRun.enabled?scopeRun:null})}catch(e){scopeRun.fail(stage);throw e}
+   scopeRun.done();
+   scopeRun.linkRef({id:input.requestId,created:jobCreated});
+   if(!Object.prototype.hasOwnProperty.call(FILES,category)){
+    // An answer outside the allowed categories: recorded for review (the request is refused as before).
+    scopeRun.exception('validator_fail','skill','scope:unknown_category');
     return deny(422,'director_scope_unverified');
+   }
    await record('scoped','listening-director','Allowed source category: '+category);
    stage='repository_read';
    // For explicitly festival-poster reports, read the one verified small
@@ -238,10 +255,20 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
     workerReport.slice(0,workerReport.indexOf(TAG)).trim().slice(0,4000):
     workerReport.slice(0,4000);
    stage='director_review';
-   const directorReport=await turn(directorContext.investigationReview({memoryPrompt,message:input.message,
+   const reviewLuna=lunaSkills('investigation-review',{task:'investigate'});
+   const reviewPrompt=directorContext.investigationReview({memoryPrompt,message:input.message,
     files:evidence.files.map(f=>f.path).join(', '),findings,
     evidence:formatDirectorEvidence(verifiedPacket,{maxChars:12000}),
-    luna:lunaSkills('investigation-review',{task:'investigate'})}).text);
+    luna:reviewLuna}).text;
+   const reviewRun=outcomes.begin({ownerId,surface:'investigation-review',requestKey:'review:'+input.requestId,model,
+    prompt:reviewPrompt,brief:input.message,luna:reviewLuna});
+   reviewRunRef=reviewRun;
+   let directorReport;
+   try{directorReport=await turn(reviewPrompt,{run:reviewRun.enabled?reviewRun:null})}catch(e){reviewRun.fail(stage);throw e}
+   reviewRun.done();
+   // L16: Luna's review against the files the trusted reader actually returned (read-only; nothing executed).
+   reviewRun.check({text:directorReport,facts:lunaFacts.review(evidence.files.map(f=>f.path))});
+   reviewRun.linkRef({id:input.requestId,created:jobCreated});
    await record('director_reviewed','listening-director','Director reviewed Worker and source evidence');
    // Optional, server-injected persistence: OFF in production until a reviewed
    // private Supabase table and owner-verified read API are activated.
@@ -314,6 +341,8 @@ function makeWorkerDelegation({oauth,clientFactory,guard,reader=createRepoReader
     proposalIssue,
     ...(reviewProposal?{reviewProposal,proposalPersisted}:{})}};
   }catch(error){
+   // L15: a later failure (Worker, reader, Matt's report) is not Luna's; her runs keep their own status.
+   scopeRunRef?.notStored();reviewRunRef?.notStored();
    // Expose only enumerated failure classes, never raw GitHub responses or tokens.
    const reason=stage==='repository_read'&&typeof error?.code==='string'&&
     /^github_(auth_rejected|auth_invalid|rate_limited|forbidden|file_missing_or_inaccessible|upstream_unavailable|http_denied|network_unavailable|invalid_response)$/.test(error.code)

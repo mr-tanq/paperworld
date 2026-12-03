@@ -14,6 +14,8 @@ const {parseSong,sunoBlockedWords}=require('../js/crow-studio-draft.js');
 const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
 const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
+// Luna Intelligence Stage 2 (L15/L16): Luna's daily idea in the same ledger (OFF by default).
+const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const research=require('./james-research.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O). Luna's idea prompt still gets her
@@ -57,8 +59,9 @@ function parseIdea(text){
  return idea.title&&idea.why&&idea.task?idea:null;
 }
 function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,
- ownerId=process.env.PAPERWORLD_OWNER_ID,tokenFor,clock=Date.now,outcomeLedger=null}={}){
+ ownerId=process.env.PAPERWORLD_OWNER_ID,tokenFor,clock=Date.now,outcomeLedger=null,lunaOutcomes=null}={}){
  const runs=outcomeLedger||createOutcomeLedger({fetcher,secret,clock});
+ const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
  async function db(p,method='GET',body,prefer){
   const r=await fetcher(BASE+'/rest/v1/'+p,{method,redirect:'error',signal:AbortSignal.timeout(10000),
    headers:{apikey:secret,...(String(secret).startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),
@@ -205,12 +208,28 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
     const earlier=(await db('paperworld_proposals_v1?select=title,status&owner_id=eq.'+ownerId+'&director_id=eq.'+d.id+
      '&order=created_at.desc&limit=15')||[]);
     const past=earlier.map(r=>'- '+clean(r.title,80)+' ('+r.status+')').join('\n');
-    const idea=parseIdea(await ask(promptFor(d,notes,past),githubToken));
+    const prompt=promptFor(d,notes,past);
+    // L15: only Luna's idea turn is recorded (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
+    let ideaRun=null;
+    let reply;
+    try{
+     reply=await ask(prompt,githubToken,d.id!=='listening-director'?null:(session,model)=>{
+      ideaRun=outcomes.begin({ownerId,surface:'idea',requestKey:'idea:'+d.id+':'+week,model,prompt,
+       brief:'daily-idea:'+week,luna:lunaSkills('idea',{task:'improve'})});
+      ideaRun.watch(session);
+     },d.id!=='listening-director'?null:session=>ideaRun?.settle(session));
+    }catch(e){ideaRun?.fail('model_reply');throw e}
+    if(ideaRun){
+     if(typeof reply==='string'&&reply.trim())ideaRun.done();else ideaRun.fail('empty_reply');
+     ideaRun.check({text:String(reply||''),facts:lunaFacts.idea()});
+    }
+    const idea=parseIdea(reply);
     const same=t=>clean(t,80).toLowerCase();
-    if(idea&&earlier.some(r=>same(r.title)===same(idea.title))){results.push({director:d.id,state:'repeat_skipped'});continue}
-    if(!idea){results.push({director:d.id,state:'no_idea'});continue}
+    if(idea&&earlier.some(r=>same(r.title)===same(idea.title))){ideaRun?.notStored();results.push({director:d.id,state:'repeat_skipped'});continue}
+    if(!idea){ideaRun?.notStored();results.push({director:d.id,state:'no_idea'});continue}
     const row=(await db('paperworld_proposals_v1','POST',{owner_id:ownerId,director_id:d.id,title:idea.title,why:idea.why,
      task:idea.task,week},'return=representation'))?.[0];
+    ideaRun?.linkRef({id:row?.id,created:typeof row?.id==='string'});
     await db('paperworld_agent_messages','POST',{thread_id:matt.id,owner_id:ownerId,role:'agent',
      content:PREFIX+JSON.stringify({director:d.id,kind:'notification',
       text:'💡 '+d.name+' προτείνει: «'+idea.title+'». '+idea.why+' Πες Ναι ή Όχι από τις «Προτάσεις».'})},'return=minimal');

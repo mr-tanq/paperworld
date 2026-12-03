@@ -21,7 +21,13 @@
 const crypto=require('node:crypto');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const SURFACES=new Set(['chat','delegation','daily-idea','thursday-song','weekly-shop']);
+const SURFACES=new Set(['chat','delegation','daily-idea','thursday-song','weekly-shop',
+ 'task-planning','investigation']);// L15 (migration v9): Luna's own task-planning and investigation-review turns
+const V1_SURFACES=new Set(['chat','delegation','daily-idea','thursday-song','weekly-shop']);
+// L15: what a run's turn was (migration v9). Recorded for Luna runs; Crow rows are written exactly as before.
+const TURN_KINDS=new Set(['reply','report','idea','task_spec','investigation_scope','investigation_review']);
+// L15: a run's result that is not a stored message: the row it produced (owner and Director checked by the DB).
+const REF_KIND=Object.freeze({'daily-idea':'proposal','task-planning':'mission',investigation:'agent_job'});
 // V1.1: which stored message a run's result is, per surface (the DB re-checks
 // owner, thread scope, role, timing and uniqueness: migration v3).
 const RESULT_KIND=Object.freeze({chat:'director_reply',delegation:'delegated_report','thursday-song':'thursday_song'});
@@ -86,6 +92,8 @@ const cleanList=(a,keys)=>(Array.isArray(a)?a:[]).slice(0,16).map(x=>Object.from
 const V2_COLUMNS=Object.freeze(['request_key_sha256','usage_status','sdk_reported_calls','sdk_reported_nano_aiu','usage_reconciliation',
  'brief_fingerprint']);// + v4 (V2 Skill Evolution); all stripped together if any is missing
 const v1Only=o=>Object.fromEntries(Object.entries(o).filter(([k])=>!V2_COLUMNS.includes(k)));
+// Columns added by migration v9 (L15). A row that needs them is never written without them (no silent fallback).
+const V9_COLUMNS=Object.freeze(['turn_kind','result_author']);
 // Finishes still writing, process-wide, so a shutdown can wait for them.
 const PENDING=new Set();
 async function drainLedgers(ms=3000){
@@ -109,28 +117,39 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
  }
  // Idempotent writes may be retried once (a duplicate is ignored by the DB).
  async function twice(fn){try{return await fn()}catch(_){return await fn()}}
- const NOOP=Object.freeze({runId:null,enabled:false,watch:()=>{},settle:async()=>{},finish:()=>Promise.resolve(false),link:()=>Promise.resolve(false)});
+ const NOOP=Object.freeze({runId:null,enabled:false,watch:()=>{},mark:async()=>{},settle:async()=>{},finish:()=>Promise.resolve(false),
+  link:()=>Promise.resolve(false),linkRef:()=>Promise.resolve(false),record:()=>Promise.resolve(false)});
  // start() never throws and returns a run handle (a no-op one when disabled or invalid).
- function start({ownerId,directorId,surface,requestKey,crow,model,prompt,brief}={}){
+ // `crow` is Crow's skill context. L15: `skills` is the same shape for another Director (Luna), with the run's
+ // `turnKind` and `resultAuthor` ('director', or 'matt' when the owner sees Matt's summary of the Director's report).
+ function start({ownerId,directorId,surface,requestKey,crow,skills,turnKind,resultAuthor,model,prompt,brief}={}){
   try{
    if(!enabled)return NOOP;
+   const ctx=crow||skills;
+   const v9=turnKind!==undefined||resultAuthor!==undefined;
    if(!UUID.test(ownerId||'')||typeof directorId!=='string'||!SURFACES.has(surface)||
-    typeof requestKey!=='string'||!requestKey||requestKey.length>200||!crow){note('invalid_run');return NOOP}
+    typeof requestKey!=='string'||!requestKey||requestKey.length>200||!ctx||
+    (v9&&(!TURN_KINDS.has(turnKind)||!['director','matt'].includes(resultAuthor)))||
+    (!v9&&!V1_SURFACES.has(surface))){note('invalid_run');return NOOP}
    const runId=randomId();
    if(!UUID.test(runId)){note('bad_run_id');return NOOP}
-   const row={run_id:runId,owner_id:ownerId,director_id:directorId,surface,engine:crow.engine==='off'?'off':'on',
+   const row={run_id:runId,owner_id:ownerId,director_id:directorId,surface,engine:ctx.engine==='off'?'off':'on',
     request_key_sha256:requestKeyHash({ownerId,directorId,surface,requestKey}),
     brief_fingerprint:briefFingerprint({brief,directorId,salt:env.PAPERWORLD_BRIEF_SALT}),
-    skills:cleanManifest(crow.manifest),fallbacks:cleanList(crow.fallbacks,['name','why']),denied:cleanList(crow.denied,['name','reason']),
+    skills:cleanManifest(ctx.manifest),fallbacks:cleanList(ctx.fallbacks,['name','why']),denied:cleanList(ctx.denied,['name','reason']),
     requested_model:word(model,/^[A-Za-z0-9._-]{1,80}$/),
     prompt_sha256:typeof prompt==='string'?sha256(prompt):null,prompt_chars:typeof prompt==='string'?prompt.length:null,
-    technical_status:'started',usage_status:'pending',started_at:new Date(clock()).toISOString()};
+    technical_status:'started',usage_status:'pending',started_at:new Date(clock()).toISOString(),
+    ...(v9?{turn_kind:turnKind,result_author:resultAuthor}:{})};
    const compat=(method,q,body)=>db(q,method,body,method==='POST'?'resolution=ignore-duplicates,return=minimal':undefined)
-    .catch(e=>{if(e.message!=='ledger_http_400')throw e;note('ledger_v2_columns_missing');return db(q,method,v1Only(body),
+    .catch(e=>{if(e.message!=='ledger_http_400')throw e;
+     // An L15 run is never written without its v9 columns: before migration v9 it is simply not recorded.
+     if(v9){note('ledger_v9_missing');throw e}
+     note('ledger_v2_columns_missing');return db(q,method,v1Only(body),
      method==='POST'?'resolution=ignore-duplicates,return=minimal':undefined)});
    const insert=()=>compat('POST','paperworld_skill_runs_v1?on_conflict=run_id',row);
    let inserted=insert().then(()=>true,e=>{note(codeOf(e));return false});
-   const usage=new Map(),unsubs=[],sessions=new Set();let sdk=null,sdkUnavailable=false;
+   const usage=new Map(),unsubs=[],sessions=new Set();let sdk=null,sdkUnavailable=false,base=null,marked=false;
    function watch(session){
     try{
      if(!session||typeof session.on!=='function')return note('session_without_events');
@@ -139,16 +158,31 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
      if(typeof off==='function')unsubs.push(off);
     }catch(_){note('watch_failed')}
    }
+   const readTotals=async session=>{
+    const get=session?.rpc?.usage?.getMetrics;
+    if(typeof get!=='function')return null;
+    let t;const m=await Promise.race([get.call(session.rpc.usage),new Promise(r=>{t=setTimeout(()=>r(null),metricsTimeoutMs)})]);
+    clearTimeout(t);
+    return metricsTotals(m);
+   };
+   // L15: a session already used by an EARLIER turn (Luna's chat reply, then her task specification in the same
+   // session): read the SDK totals BEFORE this run's turn, so settle() reconciles only this run's calls.
+   async function mark(session){
+    marked=true;
+    try{base=await readTotals(session)}catch(_){base=null}
+    if(!base)sdkUnavailable=true;
+   }
    // Call after the last sendAndWait and BEFORE disconnect: reads the SDK's own
    // totals for the cross-check. Bounded wait, never throws.
    async function settle(session){
     try{
-     const get=session?.rpc?.usage?.getMetrics;
-     if(typeof get!=='function'){sdkUnavailable=true;return}
-     let t;const m=await Promise.race([get.call(session.rpc.usage),new Promise(r=>{t=setTimeout(()=>r(null),metricsTimeoutMs)})]);
-     clearTimeout(t);
-     const tot=metricsTotals(m);
+     if(typeof session?.rpc?.usage?.getMetrics!=='function'){sdkUnavailable=true;return}
+     let tot=await readTotals(session);
      if(!tot){sdkUnavailable=true;return}
+     if(marked){
+      if(!base||tot.calls<base.calls){sdkUnavailable=true;return}
+      tot={calls:tot.calls-base.calls,nanoAiu:tot.nanoAiu===null||base.nanoAiu===null?null:tot.nanoAiu-base.nanoAiu};
+     }
      sdk={calls:(sdk?.calls||0)+tot.calls,nanoAiu:sdk&&sdk.nanoAiu===null?null:tot.nanoAiu===null?null:(sdk?.nanoAiu||0)+tot.nanoAiu};
     }catch(_){sdkUnavailable=true}
    }
@@ -216,10 +250,76 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
     PENDING.add(linking);linking.finally(()=>PENDING.delete(linking));
     return linking;
    }
-   return Object.freeze({runId,enabled:true,watch,settle,finish,link,get usage(){return [...usage.values()]}});
+   // L15: link the run to the row it produced (daily idea -> proposal, task specification -> mission, investigation
+   // review -> agent job), only when that row really exists. The database checks owner and Director. Once per run.
+   let refLinking=null;
+   function linkRef({id,created}={}){
+    if(refLinking)return refLinking;
+    refLinking=(async()=>{
+     try{
+      if(!(await inserted))return false;
+      const kind=REF_KIND[surface];
+      const q='paperworld_skill_runs_v1?run_id=eq.'+runId+'&result_ref_id=is.null';
+      if(!kind||created!==true||!UUID.test(id||'')){await db(q,'PATCH',{result_link_status:'not_persisted'});return false}
+      try{
+       await db(q,'PATCH',{result_ref_kind:kind,result_ref_id:id,result_linked_at:new Date(clock()).toISOString(),result_link_status:'linked'});
+       return true;
+      }catch(e){note('ref_'+codeOf(e));try{await db(q,'PATCH',{result_link_status:'link_rejected'})}catch(_){}return false}
+     }catch(e){note(codeOf(e));return false}
+    })();
+    PENDING.add(refLinking);refLinking.finally(()=>PENDING.delete(refLinking));
+    return refLinking;
+   }
+   // L15: deterministic validator verdicts and recorded exceptions of this run (codes only, never text).
+   // Idempotent: one row per run x validator x version, and per run x exception kind x reason.
+   function record({validations=[],exceptions=[]}={}){
+    const p=(async()=>{
+     try{
+      if(!(await inserted))return false;
+      const v=(Array.isArray(validations)?validations:[]).slice(0,16).map(x=>({run_id:runId,validator:word(x?.validator,/^[a-z_]{1,40}$/),
+       validator_version:word(x?.version,/^[0-9]{1,4}$/),verdict:word(x?.verdict,/^(fail|no_violation_found|inconclusive)$/),
+       reason:word(x?.reason,/^[a-z_:]{1,80}$/)})).filter(x=>x.validator&&x.validator_version&&x.verdict);
+      const ex=(Array.isArray(exceptions)?exceptions:[]).slice(0,16).map(x=>({run_id:runId,kind:word(x?.kind,/^[a-z_]{1,40}$/),
+       layer:word(x?.layer,/^[a-z_]{1,40}$/),reason:word(x?.reason,/^[a-z_:]{1,80}$/)||'none'})).filter(x=>x.kind&&x.layer);
+      if(v.length)await twice(()=>db('paperworld_skill_run_validations_v1?on_conflict=run_id,validator,validator_version','POST',v,
+       'resolution=ignore-duplicates,return=minimal'));
+      if(ex.length)await twice(()=>db('paperworld_skill_run_exceptions_v1?on_conflict=run_id,kind,reason','POST',ex,
+       'resolution=ignore-duplicates,return=minimal'));
+      return true;
+     }catch(e){note('record_'+codeOf(e));return false}
+    })();
+    PENDING.add(p);p.finally(()=>PENDING.delete(p));
+    return p;
+   }
+   return Object.freeze({runId,enabled:true,watch,mark,settle,finish,link,linkRef,record,get usage(){return [...usage.values()]}});
   }catch(_){note('start_failed');return NOOP}
  }
- return Object.freeze({start,enabled});
+ // L15: a TENTATIVE hint from the owner's next message (never a verdict, never approval). The DATABASE proves the
+ // link by message identity and order: the stored reply to this request (id = requestId) directly follows the owner's
+ // message (its text hash = messageSha256, compared there and never stored), which directly follows the linked
+ // result of one of that Director's chat-reply runs. Otherwise nothing is stored. Dedup by an HMAC key and by
+ // request id. Never throws; returns a state code.
+ function hint({ownerId,directorId,threadId,hintKey,kind,requestId,messageSha256}={}){
+  const p=(async()=>{
+   try{
+    if(!enabled)return 'disabled';
+    if(!UUID.test(ownerId||'')||!UUID.test(threadId||'')||!UUID.test(requestId||'')||typeof directorId!=='string'||
+     !/^[0-9a-f]{64}$/.test(hintKey||'')||!/^[0-9a-f]{64}$/.test(messageSha256||'')||
+     !['approve','correct','reject','prefer'].includes(kind))return 'invalid';
+    const r=await fetcher(BASE+'/rest/v1/rpc/paperworld_skill_run_hint_v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeoutMs),
+     headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),Accept:'application/json','Content-Type':'application/json'},
+     body:JSON.stringify({p_owner:ownerId,p_director:directorId,p_thread:threadId,p_hint_key:hintKey,p_kind:kind,
+      p_request:requestId,p_message_sha256:messageSha256})});
+    if(!r?.ok){note('hint_ledger_http_'+(r?.status||0));return 'unavailable'}
+    const out=await r.json().catch(()=>null);
+    return ['recorded','duplicate','uncorrelated','invalid'].includes(out?.state)?out.state:'unavailable';
+   }catch(_){note('hint_unreachable');return 'unavailable'}
+  })();
+  PENDING.add(p);p.finally(()=>PENDING.delete(p));
+  return p;
+ }
+ return Object.freeze({start,hint,enabled});
 }
 const ledger=createOutcomeLedger();
-module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers,RESULT_KIND,briefFingerprint,normaliseBrief});
+module.exports=Object.freeze({ledger,createOutcomeLedger,usageRow,metricsTotals,requestKeyHash,drainLedgers,RESULT_KIND,REF_KIND,TURN_KINDS,
+ briefFingerprint,normaliseBrief});

@@ -1,6 +1,7 @@
 'use strict';
-/* Luna Intelligence, Stage 1 — reusable INTERFACES for later bounded autonomy. Contracts only: NOT wired into any
- * request path, no storage, no scheduler, no model call, no network, no clock (times are passed in).
+/* Luna Intelligence, Stage 1 — reusable INTERFACES for later bounded autonomy. No storage, no scheduler, no model call,
+ * no network, no clock (times are passed in). Stage 2: used ONLY by server/luna/luna-outcomes.cjs (classifyFeedback,
+ * EXCEPTION_KINDS, LAYERS), behind PAPERWORLD_LUNA_OUTCOMES (OFF by default).
  * Luna is the pilot; any Director can later use the same shapes. Evolution and Autonomy are NOT implemented here.
  *
  *   outcomeRecord(...)   what one Director turn used and how it ended: hashes and names only (from the L12 context
@@ -15,7 +16,11 @@ const ID=/^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const OUTCOMES=Object.freeze(['answered','planned','investigated','declined','failed']);
 const FEEDBACK_KINDS=Object.freeze(['approve','correct','reject','prefer','none']);
-const EXCEPTION_KINDS=Object.freeze(['turn_failed','skill_denied','context_denied','safety_block','negative_feedback']);
+const EXCEPTION_KINDS=Object.freeze(['turn_failed','skill_denied','context_denied','safety_block','negative_feedback',
+ // Stage 2 (L15/L16): a deterministic validator fail, and a skill-weakness HYPOTHESIS (never a Luna failure by itself).
+ 'validator_fail','skill_weakness_hypothesis']);
+// Stage 2: where an exception points. Owner preferences stay apart from skill weaknesses and missing project knowledge.
+const LAYERS=Object.freeze(['operational','skill','project_knowledge','owner_preference','not_luna','unknown']);
 function fail(code){const e=new Error(code);e.code=code;throw e}
 function need(ok,code){if(!ok)fail(code)}
 function only(o,keys,code){need(o&&typeof o==='object'&&!Array.isArray(o),code);for(const k of Object.keys(o))need(keys.includes(k),code+':'+k)}
@@ -88,4 +93,4 @@ function exceptionReport({directorId,kind,at,refs=[]}={}){
  return Object.freeze({version:'exception/v1',directorId,kind,at,refs:Object.freeze([...refs])});
 }
 module.exports=Object.freeze({outcomeRecord,feedbackSignal,classifyFeedback,shouldReport,exceptionReport,
- OUTCOMES,FEEDBACK_KINDS,EXCEPTION_KINDS});
+ OUTCOMES,FEEDBACK_KINDS,EXCEPTION_KINDS,LAYERS});

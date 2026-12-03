@@ -1927,3 +1927,23 @@ Details: `docs/DIRECTOR_CONTEXT_L12.md`.
 **Unchanged:** execution authority, L8 (planned-only), pipeline schedules, the dry run, verification trust, SQL, secrets.
 
 Details: `docs/LUNA_INTELLIGENCE_STAGE1.md`.
+
+## 2026-12-03 — Luna Intelligence Stage 2/3: L15 + L16 (built, OFF by default, not deployed)
+
+**L15: Luna's executions in the existing Outcome Ledger.**
+- One run per real Luna turn: chat reply, delegation report (result author Matt), daily idea, task planning, investigation scope and review.
+- Matt, the Worker and the Developer are never recorded as Luna. Crow's rows are unchanged; Dave/Mike are not touched.
+- Usage is deduplicated by SDK id and reconciled; a shared session uses a baseline so nothing is counted twice.
+- Technical status, verified correctness and owner satisfaction are separate. Silence and praise are never success.
+- Natural feedback gives tentative hints only. The database binds them by message identity and order (this request's stored reply → the owner's message → Luna's linked reply); anything else stores nothing. Deduplicated by an HMAC key and request id; no text.
+- Explicit feedback takes Director-specific reasons at the DB boundary (Luna's own taxonomy, no note; Crow unchanged). Feedback on Matt's summary is kept apart from Luna's own quality and is never skill evidence.
+
+**L16: deterministic validators** (zero AI calls): execution claim, production claim, repository, Friends Edition, scope, evidence, task spec. Verdicts: fail / no_violation_found / inconclusive. Ideas and specs are validated on their parsed fields; refusals, safety constraints and monitor-only notes are not violations; evidence is claim-specific. A rejected task spec is a skill-weakness hypothesis; Developer, test, budget and owner outcomes are not Luna's.
+
+**Flag:** `PAPERWORLD_LUNA_OUTCOMES=on` on the Matt service, after `sql/paperworld_skill_ledger_v9.sql`. OFF by default. Prompts and replies are identical OFF and ON.
+
+**Unchanged:** Luna Skills flag, Crow, the skills pipeline consumers, execution authority, L8, L9.1, the pipeline, schedules, the dry run, secrets.
+
+A real-PostgreSQL integration test runs the real server code's ledger writes in CI.
+
+Details: `docs/LUNA_INTELLIGENCE_STAGE2.md`.

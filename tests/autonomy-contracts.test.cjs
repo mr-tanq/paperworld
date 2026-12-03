@@ -53,11 +53,11 @@ test('exception-based reporting: failures and denials, never tentative feedback 
  assert.throws(()=>C.exceptionReport({directorId:'listening-director',kind:'turn_failed',at:AT,refs:['free text!']}),{code:'report_refs'});
 });
 
-test('contracts are not wired in: no server module requires them; no network, clock, storage or model in the module',()=>{
+test('contracts are used only by the Stage 2 Luna recorder; no network, clock, storage or model in the module',()=>{
  const src=fs.readFileSync(path.join(__dirname,'..','server','autonomy','contracts.cjs'),'utf8');
  assert.doesNotMatch(src,/require\(['"](?!node:crypto)[^'"]+['"]\)/);
  assert.doesNotMatch(src,/fetch\(|Date\.now|new Date|setTimeout|setInterval|supabase|process\.env/);
  const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.isDirectory()?walk(path.join(d,e.name)):[path.join(d,e.name)]);
  for(const f of walk(path.join(__dirname,'..','server')).filter(f=>f.endsWith('.cjs')&&!f.endsWith('contracts.cjs')))
-  assert.doesNotMatch(fs.readFileSync(f,'utf8'),/autonomy\/contracts/,f);
+  if(!f.endsWith(path.join('luna','luna-outcomes.cjs')))assert.doesNotMatch(fs.readFileSync(f,'utf8'),/autonomy\/contracts/,f);
 });
