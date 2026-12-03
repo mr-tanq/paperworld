@@ -54,13 +54,14 @@ function world(o={}){
   }
   if(url===GH+'/pulls/42')return o.pr===404?j(404,{}):j(200,o.pr||pr());
   if(url.includes('/check-runs'))return j(200,{total_count:1,check_runs:[{head_sha:HEAD,status:'completed',conclusion:'success'}]});
-  if(url===GH+RUNS_URL)return j(200,{total_count:1,workflow_runs:o.runs||[run()]});
+  if(url===GH+RUNS_URL){const list=o.runs||[run()];return j(200,{total_count:o.runsTotal??list.length,workflow_runs:list})}
   if(url===GH+'/actions/runs/'+RUN)return j(200,o.run||(o.runs||[run()])[0]);
   if(url===GH+'/actions/runs/'+RUN+'/attempts/'+((o.run||{}).run_attempt||1)+'/jobs?per_page=100')return j(200,o.jobs||jobs([['completed','success'],['completed','success']]));
   if(url===GH+'/contents/'+WF+'?ref='+MAIN)return j(200,o.file||{type:'file',path:WF,sha:BLOB});
-  if(url===GH+'/actions/runs/'+RUN+'/artifacts?per_page=100')return j(200,o.artifacts||{artifacts:[{id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN}}]});
+  if(url===GH+'/actions/runs/'+RUN+'/artifacts?per_page=100'){const a=o.artifacts||{artifacts:[{id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN}}]};
+   return j(200,{total_count:a.artifacts.length,...a})}
   if(url===GH+'/actions/artifacts/'+ART+'/zip')return {ok:false,status:o.redirect||302,headers:{get:k=>k==='location'?(o.location||DL):null}};
-  if(url===(o.location||DL))return {ok:true,status:200,arrayBuffer:async()=>o.zip||zip(o.result||result())};
+  if(url===(o.location||DL))return o.download?o.download():new Response(o.zip||zip(o.result||result()));
   if(url===GH+'/compare/'+MERGE+'...'+DEPLOYED)return j(200,o.compare||{status:'ahead',base_commit:{sha:MERGE},merge_base_commit:{sha:MERGE}});
   return j(599,{});
  };
@@ -81,6 +82,7 @@ const CI={workflow:'paperworld-verify.yml',discovery:'found',runId:RUN,runAttemp
  jobs:{total:2,success:2,failed:0,pending:0,other:0}};
 const NO_CI=d=>({workflow:'paperworld-verify.yml',discovery:d,runId:null,runAttempt:null,event:null,status:null,conclusion:null,
  executionSha:null,workflowBlob:null,testedSha:null,missionId:null,attestation:'not_read',requiredTests:[],jobs:{total:0,success:0,failed:0,pending:0,other:0}});
+const L=a=>({total_count:a.length,workflow_runs:a});
 const ciOf=r=>r.rpc.find(x=>x.record).record.p_evidence.ci;
 test('L9 verify: a merged PR with the trusted dispatched run of the exact head; the inspected commit contains the merge',async()=>{
  const r=await call();
@@ -113,13 +115,13 @@ test('L11.1 verify: execution commit and tested commit are distinct; the workflo
 test('L11.1 verify: the run is found exactly as the Task Engine finds its own (title, event, branch, attempt, file, repository)',async()=>{
  const {dispatchedRun,runIdentity}=await load();
  const other='9'.repeat(40);
- assert.deepEqual(dispatchedRun({workflow_runs:[run()]},HEAD),{state:'found',id:RUN});
+ assert.deepEqual(dispatchedRun(L([run()]),HEAD),{state:'found',id:RUN});
  for(const bad of [{display_title:'paperworld-verify '+other+' '+MISSION},{display_title:'paperworld-verify '+HEAD},{display_title:'paperworld-verify '+HEAD+' not-a-uuid'},
   {event:'pull_request'},{event:'push'},{head_branch:'feature'},{run_attempt:2},{path:'.github/workflows/other.yml'},{repository:{full_name:'x/fork'}},{head_sha:'abc'}])
-  assert.deepEqual(dispatchedRun({workflow_runs:[run(bad)]},HEAD),{state:'missing'},JSON.stringify(bad));
- assert.deepEqual(dispatchedRun({workflow_runs:[]},HEAD),{state:'missing'});
+  assert.deepEqual(dispatchedRun(L([run(bad)]),HEAD),{state:'missing'},JSON.stringify(bad));
+ assert.deepEqual(dispatchedRun(L([]),HEAD),{state:'missing'});
  // two runs for the same tested head (any missions) are ambiguous, never "the latest"
- assert.deepEqual(dispatchedRun({workflow_runs:[run(),run({id:RUN+1,display_title:'paperworld-verify '+HEAD+' eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})]},HEAD),{state:'ambiguous'});
+ assert.deepEqual(dispatchedRun(L([run(),run({id:RUN+1,display_title:'paperworld-verify '+HEAD+' eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})]),HEAD),{state:'ambiguous'});
  assert.throws(()=>dispatchedRun({},HEAD),/github_runs_unexpected/);
  assert.deepEqual(runIdentity(run(),RUN,HEAD),{id:RUN,missionId:MISSION,testedSha:HEAD,executionSha:MAIN,runAttempt:1});
  assert.equal(runIdentity(run({display_title:'paperworld-verify '+other+' '+MISSION}),RUN,HEAD),null);
@@ -171,6 +173,51 @@ test('L11.1 verify: the trusted result artifact is read with the Task Engine\'s 
   const r=await call(o);
   assert.equal(ciOf(r).attestation,'not_read');assert.ok(!r.calls.some(c=>c.url.includes('/artifacts')));
  }
+});
+
+test('L11.1 review: an incomplete or paginated run list never proves uniqueness (fail closed)',async()=>{
+ const {dispatchedRun}=await load();
+ // one match on the first page of a longer list: incomplete, never found
+ assert.deepEqual(dispatchedRun({total_count:101,workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({total_count:2,workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({workflow_runs:[run()]},HEAD),{state:'incomplete'},'no total_count');
+ assert.deepEqual(dispatchedRun({total_count:'1',workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({total_count:101,workflow_runs:Array.from({length:101},(_,i)=>run({id:RUN+i,display_title:'x'}))},HEAD),{state:'incomplete'},'more than one page can hold');
+ assert.deepEqual(dispatchedRun({total_count:1,workflow_runs:[run()]},HEAD),{state:'found',id:RUN});
+ assert.deepEqual(dispatchedRun({total_count:0,workflow_runs:[]},HEAD),{state:'missing'});
+ // recorded as incomplete; nothing else is read
+ const r=await call({runsTotal:250});
+ assert.deepEqual(ciOf(r),NO_CI('incomplete'));
+ assert.ok(!r.calls.some(c=>/\/actions\/runs\/\d|\/contents\/|\/artifacts|\/dispatches/.test(c.url)));
+});
+
+test('L11.1 review: an incomplete artifact list is unavailable; the download is capped WHILE streaming',async()=>{
+ const one={id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN}};
+ // a single paperworld-result on a list whose total says there are more: unavailable, never downloaded
+ const {createLunaVerify}=await load();
+ for(const listing of [{total_count:2,artifacts:[one]},{total_count:101,artifacts:[one]},{artifacts:[one]}]){
+  const w=world();
+  const f=async(u,i)=>u===GH+'/actions/runs/'+RUN+'/artifacts?per_page=100'?{ok:true,status:200,json:async()=>listing}:w.fetcher(u,i);
+  await createLunaVerify({environment:env(),fetcher:f}).handle(req(OK));
+  const ci=w.rpc.find(x=>x.record).record.p_evidence.ci;
+  assert.equal(ci.attestation,'unavailable',JSON.stringify(listing.total_count));assert.deepEqual(ci.requiredTests,[]);
+  assert.ok(!w.calls.some(c=>c.url.endsWith('/zip')||c.url===DL),'nothing downloaded');
+ }
+ // an endless stream: reading stops right after the cap; the body is never buffered whole (no arrayBuffer)
+ let chunks=0,cancelled=false;
+ const endless=()=>({ok:true,status:200,headers:new Headers(),arrayBuffer:async()=>{throw Error('arrayBuffer must not be used')},
+  body:new ReadableStream({pull(c){chunks++;c.enqueue(new Uint8Array(64*1024))},cancel(){cancelled=true}},{highWaterMark:0})});
+ let r=await call({download:endless});
+ assert.equal(ciOf(r).attestation,'invalid');
+ assert.ok(chunks<=18,'read '+chunks+' chunks of 64 KiB for a 1 MiB cap');assert.ok(cancelled,'the stream is cancelled');
+ // a declared Content-Length over the cap: refused before reading
+ chunks=0;
+ r=await call({download:()=>({...endless(),headers:new Headers({'content-length':String(2*1024*1024)})})});
+ assert.equal(ciOf(r).attestation,'invalid');assert.equal(chunks,0);
+ // exactly at the cap is still read (then judged by the Task Engine's parser); a normal artifact is verified
+ assert.equal(ciOf(await call()).attestation,'verified');
+ const src=fs.readFileSync(path.join(__dirname,'../supabase/functions/paperworld-luna-verify/index.mjs'),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+ assert.ok(!/arrayBuffer\(/.test(src),'the artifact is never read with arrayBuffer()');
 });
 
 test('L9 verify: jobs and the workflow blob are reported exactly; nothing else counts',async()=>{

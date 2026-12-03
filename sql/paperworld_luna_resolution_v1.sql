@@ -35,7 +35,8 @@
 --     (paperworld-task-dispatch/github.mjs + artifact.mjs; L11.1): `paperworld-verify.yml` runs ONLY by
 --     workflow_dispatch on main. The EXECUTION commit (the run's head_sha, on main) is not the TESTED
 --     commit (the PR's exact head, an input of the run). Required: exactly one dispatched run for the
---     tested head (none = ci_missing, several = ci_ambiguous); the pinned workflow blob AT THE EXECUTION
+--     tested head (none = ci_missing, several = ci_ambiguous, an incomplete or paginated run list =
+--     ci_incomplete: a single match on one page never proves uniqueness); the pinned workflow blob AT THE EXECUTION
 --     commit; event workflow_dispatch, run attempt 1; completed, conclusion success, every job success;
 --     the run's single `paperworld-result` artifact proving this project, the exact tested commit, the
 --     run's mission and every required test passed and executed; and that mission is one of the owner's
@@ -342,7 +343,7 @@ grant execute on function public.paperworld_luna_begin_verification_v1(uuid,uuid
 -- ---------- step 2 (service role): record what was proven. NEVER resolves anything. ----------
 -- p_evidence (exact keys, from GitHub, GET only):
 --  {"prNumber":n,"state":"open|closed|merged","baseRef":"main","headSha":sha,"mergeCommitSha":sha|null,"mergedAt":iso|null,
---   "ci":{"workflow":"paperworld-verify.yml","discovery":"found|missing|ambiguous","runId":n|null,"runAttempt":n|null,
+--   "ci":{"workflow":"paperworld-verify.yml","discovery":"found|missing|ambiguous|incomplete","runId":n|null,"runAttempt":n|null,
 --         "event":text|null,"status":text|null,"conclusion":text|null,
 --         "executionSha":sha|null,   -- the run's head_sha: the main commit the workflow EXECUTED from
 --         "workflowBlob":sha|null,   -- the workflow file's blob AT the execution commit
@@ -382,7 +383,7 @@ begin
   or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(c) x) is distinct from
    array['attestation','conclusion','discovery','event','executionSha','jobs','missionId','requiredTests','runAttempt','runId','status','testedSha','workflow','workflowBlob']
   or c->'workflow'<>'"paperworld-verify.yml"'::jsonb
-  or pg_catalog.jsonb_typeof(c->'discovery') is distinct from 'string' or c->>'discovery' not in ('found','missing','ambiguous')
+  or pg_catalog.jsonb_typeof(c->'discovery') is distinct from 'string' or c->>'discovery' not in ('found','missing','ambiguous','incomplete')
   or pg_catalog.jsonb_typeof(c->'attestation') is distinct from 'string' or c->>'attestation' not in ('verified','invalid','unavailable','not_read')
   or exists(select 1 from unnest(array['runId','runAttempt']) x where pg_catalog.jsonb_typeof(c->x) not in ('null','number')
    or (pg_catalog.jsonb_typeof(c->x)='number' and c->>x !~ '^[1-9][0-9]{0,15}$'))
@@ -436,6 +437,7 @@ begin
  if e->>'state'<>'merged' then v_stage:='pr_unverified'; v_reason:='pr_not_merged';
  elsif e->>'baseRef'<>'main' then v_stage:='pr_unverified'; v_reason:='pr_base_not_main';
  elsif v_merged<f.first_seen_at then v_stage:='pr_unverified'; v_reason:='merged_before_finding';
+ elsif c->>'discovery'='incomplete' then v_stage:='pr_unverified'; v_reason:='ci_incomplete';
  elsif c->>'discovery'='ambiguous' then v_stage:='pr_unverified'; v_reason:='ci_ambiguous';
  elsif c->'runId'='null'::jsonb then v_stage:='pr_unverified'; v_reason:='ci_missing';
  elsif c->>'workflowBlob' is distinct from trusted_blob then v_stage:='pr_unverified'; v_reason:='ci_untrusted_workflow';

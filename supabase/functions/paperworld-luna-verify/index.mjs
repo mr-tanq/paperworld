@@ -62,9 +62,14 @@ function pullFacts(pr,number){
 // "paperworld-verify <the PR's exact head> <mission uuid>". The run's head_sha is the EXECUTION commit and
 // is never compared with the PR head. found (with the mission from the title) | missing | ambiguous.
 const TITLE=/^paperworld-verify ([0-9a-f]{40}) ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+// A list answer is evidence only when it is COMPLETE: GitHub's total_count equals what this one page returned
+// (and fits the page). A match on the first page of a longer or paginated list never proves uniqueness.
+const complete=(list,key,max)=>Array.isArray(list?.[key])&&Number.isSafeInteger(list?.total_count)&&
+ list.total_count===list[key].length&&list.total_count<=max;
 function dispatchedRun(list,headSha){
  const all=Array.isArray(list?.workflow_runs)?list.workflow_runs:null;
  if(!all)throw Error('github_runs_unexpected');
+ if(!complete(list,'workflow_runs',LIMITS.runs))return {state:'incomplete'};
  const hits=all.filter(r=>{const m=TITLE.exec(r?.display_title||'');return m&&m[1]===headSha&&Number.isSafeInteger(r.id)&&r.id>0&&
   r.event==='workflow_dispatch'&&r.head_branch==='main'&&r.path===WORKFLOW_PATH&&r.repository?.full_name===REPO&&
   r.run_attempt===1&&SHA.test(r.head_sha||'')});
@@ -100,7 +105,7 @@ function jobFacts(list,runId){
 const NO_JOBS=Object.freeze({total:0,success:0,failed:0,pending:0,other:0});
 function ciFacts(discovery,run=null,{jobs=NO_JOBS,blob=null,attestation='not_read',requiredTests=[]}={}){
  const found=discovery==='found'&&run;
- return {workflow:WORKFLOW,discovery:found?'found':discovery==='ambiguous'?'ambiguous':'missing',runId:found?run.id:null,
+ return {workflow:WORKFLOW,discovery:found?'found':['ambiguous','incomplete'].includes(discovery)?discovery:'missing',runId:found?run.id:null,
   runAttempt:found?run.runAttempt:null,event:found?str(run.event):null,status:found?str(run.status):null,conclusion:found?str(run.conclusion):null,
   executionSha:found?run.executionSha:null,workflowBlob:found&&SHA.test(blob||'')?blob:null,
   testedSha:found?run.testedSha:null,missionId:found?run.missionId:null,
@@ -135,11 +140,31 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   if(!r?.ok)throw Error('github_http_'+(r?.status||0));
   return r.json();
  }
+ // The download is read as a stream and stopped as soon as it passes the cap: an oversized artifact is never
+ // buffered whole (a declared Content-Length over the cap is refused before reading anything).
+ async function readCapped(res,max){
+  const declared=Number(res.headers?.get?.('content-length'));
+  if(Number.isFinite(declared)&&declared>max)throw Error('artifact_size_denied');
+  const reader=res.body?.getReader?.();
+  if(!reader)throw Error('artifact_download_failed');
+  const parts=[];let n=0;
+  for(;;){
+   const {done,value}=await reader.read();
+   if(done)break;
+   if(!(value instanceof Uint8Array))throw Error('artifact_download_failed');
+   n+=value.byteLength;
+   if(n>max){try{await reader.cancel()}catch(_){}throw Error('artifact_size_denied')}
+   parts.push(value);
+  }
+  const out=new Uint8Array(n);let o=0;for(const p of parts){out.set(p,o);o+=p.byteLength}
+  return out;
+ }
  // The trusted result artifact of one run: exactly one live `paperworld-result` of THAT run, its download
  // redirected (never followed automatically) to a GitHub storage host and fetched WITHOUT the token.
  async function resultArtifact(b,runId){
   const list=await github(b,'/actions/runs/'+runId+'/artifacts?per_page=100');
-  const hits=(Array.isArray(list?.artifacts)?list.artifacts:[]).filter(x=>x?.name==='paperworld-result'&&x.expired!==true&&x.workflow_run?.id===runId);
+  if(!complete(list,'artifacts',100))throw Error('artifact_list_incomplete');
+  const hits=list.artifacts.filter(x=>x?.name==='paperworld-result'&&x.expired!==true&&x.workflow_run?.id===runId);
   if(hits.length!==1||!Number.isSafeInteger(hits[0].id)||hits[0].id<1)throw Error('trusted_artifact_missing');
   b.request();
   const r=await fetcher(API+'/repos/'+REPO+'/actions/artifacts/'+hits[0].id+'/zip',{method:'GET',redirect:'manual',signal:b.timeout(LIMITS.requestMs),
@@ -150,9 +175,7 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   b.request();
   const body=await fetcher(u.toString(),{method:'GET',redirect:'error',signal:b.timeout(LIMITS.requestMs),headers:{}});
   if(!body?.ok)throw Error('artifact_download_failed');
-  const bytes=await body.arrayBuffer();
-  if(bytes.byteLength>LIMITS.artifactBytes)throw Error('artifact_size_denied');
-  return extractTrustedJson(bytes);
+  return extractTrustedJson(await readCapped(body,LIMITS.artifactBytes));
  }
  // The REQUIRED CI under the Task Engine's trusted contract. Missing or ambiguous evidence is reported as such
  // (the database records it as unverified); nothing is ever dispatched to obtain evidence.
@@ -180,7 +203,7 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   }catch(e){
    const c=code(e);
    if(['time_budget_exhausted','request_budget_exhausted'].includes(c))throw e;
-   attestation=/^(github_http_|artifact_redirect|artifact_download|trusted_artifact_missing)/.test(c)?'unavailable':'invalid';
+   attestation=/^(github_http_|artifact_redirect|artifact_download|artifact_list_incomplete|trusted_artifact_missing)/.test(c)?'unavailable':'invalid';
   }
   return ciFacts('found',run,{jobs,blob,attestation,requiredTests});
  }

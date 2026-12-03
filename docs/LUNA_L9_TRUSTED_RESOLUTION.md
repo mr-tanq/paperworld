@@ -85,6 +85,7 @@ Required CI (review #377, point 3) is the pinned `paperworld-verify.yml` only. S
 
 | reason | when |
 |---|---|
+| `ci_incomplete` | the run list was incomplete or paginated (`total_count` ≠ the page returned): one match never proves uniqueness |
 | `ci_ambiguous` | more than one dispatched run for the tested head, or the run changed when re-read (never "the latest") |
 | `ci_missing` | no dispatched run for the tested head (unrelated green check runs are never read and never count; nothing is dispatched) |
 | `ci_untrusted_workflow` | the workflow file's blob **at the execution commit** is not the pinned `5ef7f441…` (the same pin as the V5 Task Engine) |
@@ -118,7 +119,7 @@ History is never rewritten: an earlier `resolved_verified` followed by a regress
 - **Owner only.** `PAPERWORLD_OWNER_ID` must match the verified session. The trigger secret is refused and never sent anywhere. The CORS allow-list contains only `https://mr-tanq.github.io`.
 - **GitHub: GET only, `mr-tanq/concerts` only, no redirects followed.**
   - the PR: its base repository, merged flag, base ref, **exact head**, merge commit and merge time;
-  - (L11.1) the ONE `workflow_dispatch` run of `.github/workflows/paperworld-verify.yml` on `main`, attempt 1, titled for the exact head and a mission (as the Task Engine's `findDispatchedRun`), re-read by id; the jobs of that attempt; the workflow file's blob **at the execution commit**; and, for a successful run, its `paperworld-result` artifact (redirect read manually, GitHub storage hosts only, downloaded without the token) validated by the Task Engine's own `artifact.mjs`. The database pins the blob, checks the mission and judges the run. An incomplete job list or a job of another run never counts;
+  - (L11.1) the ONE `workflow_dispatch` run of `.github/workflows/paperworld-verify.yml` on `main`, attempt 1, titled for the exact head and a mission (as the Task Engine's `findDispatchedRun`), re-read by id; the jobs of that attempt; the workflow file's blob **at the execution commit**; and, for a successful run, its `paperworld-result` artifact (complete artifact list only; redirect read manually; GitHub storage hosts only; downloaded without the token, streamed and cut off at 1 MiB) validated by the Task Engine's own `artifact.mjs`. The database pins the blob, checks the mission and judges the run. An incomplete job list or a job of another run never counts;
   - `compare/<merge>...<inspected commit>`. Only `identical` or `ahead`, with the merge as base and merge base, means "contains".
 - At most 12 GitHub requests (8 before L11.1) and one 25-second deadline. Responses carry codes only.
 - It never merges, deploys, assigns, notifies, uses AI or writes to GitHub.

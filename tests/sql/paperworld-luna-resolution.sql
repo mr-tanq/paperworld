@@ -246,6 +246,7 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; ok json
   ok||jsonb_build_object('ci',t.noci('missing')||'{"testedSha":"1111111111111111111111111111111111111111"}'),
   ok||jsonb_build_object('ci',t.noci('missing')||'{"attestation":"verified"}'),
   ok||jsonb_build_object('ci',t.noci('found')),
+  ok||jsonb_build_object('ci',t.noci('incomplete')||'{"runId":777}'),
   ok||jsonb_build_object('ci',t.ci(t.jobs(3,2,0,0,0))),ok||jsonb_build_object('ci',t.ci(t.jobs(1,2,0,0,-1))),
   ok||jsonb_build_object('ci',t.ci('{"jobs":{"total":"2","success":2,"failed":0,"pending":0,"other":0}}')),
   ok||jsonb_build_object('ci',t.ci('{"jobs":{"total":2,"success":2,"failed":0,"pending":0}}')),
@@ -278,6 +279,7 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; m uuid;
  -- REQUIRED CI = the pinned trusted verifier's run of the EXACT head; nothing else qualifies
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('missing')))='pr_unverified:ci_missing','no trusted run (unrelated green checks are never evidence)';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('ambiguous')))='pr_unverified:ci_ambiguous','several runs for the tested head: never the latest';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('incomplete')))='pr_unverified:ci_incomplete','one match on a paginated list never proves uniqueness';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"workflowBlob":"9999999999999999999999999999999999999999"}')))='pr_unverified:ci_untrusted_workflow','an edited workflow file';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"workflowBlob":null}')))='pr_unverified:ci_untrusted_workflow','workflow file not proven';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"testedSha":"3333333333333333333333333333333333333333"}')))='pr_unverified:ci_not_exact_head';

@@ -262,11 +262,11 @@ const PIPE_SYNC=Object.freeze({first:[6,7],deadline:[10,0]});
 const PIPE_STALE_HOURS=26;
 const PIPE_KIND=Object.freeze({not_started:'Δεν ξεκίνησε ακόμη',running:'Σε εξέλιξη',stored:'Αποθηκεύτηκε',failed:'Το workflow απέτυχε',
  skipped:'Παραλείφθηκε (μεταβλητή GitHub ανενεργή)',rejected:'Απορρίφθηκε στον έλεγχο',error:'Σφάλμα · νέα προσπάθεια',
- not_created:'Το GitHub δεν δημιούργησε το προγραμματισμένο run'});
-// L11.1: a day that ended 'late' while a kind was still not_started means GitHub never CREATED that day's
-// scheduled run (with LUNA_SCHEDULED_REPORTS off it still creates the run and skips its job -> 'skipped').
-// More attempts or a longer window cannot help when no run exists; said plainly instead of a generic delay.
-const notCreated=(d,kind)=>d?.state==='late'&&d[kind]==='not_started';
+ not_observed:'Δεν παρατηρήθηκε run στις προσπάθειες'});
+// L11.1: a day that ended 'late' while a kind was still not_started proves ONLY that no matching scheduled run
+// was observed during that day's ingestion attempts. It does not prove GitHub never created one later (a run
+// created after the window is not looked for). Said exactly that way; the diagnosis script tells the cases apart.
+const notObserved=(d,kind)=>d?.state==='late'&&d[kind]==='not_started';
 const PIPE_DAY=Object.freeze({waiting:'Σε αναμονή',done:'Ολοκληρώθηκε',failed:'Ολοκληρώθηκε με αποτυχία',late:'Καθυστέρηση'});
 // The pipeline's emergency stop: exactly what it does — and what it does NOT — said plainly BEFORE it is pressed.
 // It stops the scheduled automatic INGESTION only (the pipeline's claims are refused; an attempt already running
@@ -295,9 +295,9 @@ function pipelineModel(p,now=new Date()){
   const enabledBeforeToday=Number.isFinite(enabled)&&new Date(enabled).toISOString().slice(0,10)<today;
   if(day?.state==='late')delays.push({tone:'warning',code:'day_late',text:'Σήμερα: οι έλεγχοι δεν ολοκληρώθηκαν ('+(PIPE_ERR[day.last_error]||day.attempts+' προσπάθειες')+').'});
   else if(minutes>=deadline&&enabledBeforeToday&&(!day||day.state==='waiting'))delays.push({tone:'warning',code:'no_attempt',text:'Σήμερα: καμία ολοκληρωμένη προσπάθεια ως τις '+pad(PIPE_SYNC.deadline[0])+':00 UTC.'});
-  if(day)for(const [kind,label] of PIPE_SCHEDULE)if(notCreated(day,kind))delays.push({tone:'fail',code:kind+'_not_created',
-   text:label+': το GitHub δεν δημιούργησε σήμερα το προγραμματισμένο run (ούτε παραλειπόμενο). Δεν οφείλεται στη μεταβλητή LUNA_SCHEDULED_REPORTS· '+
-    'περισσότερες προσπάθειες δεν βοηθούν όταν δεν υπάρχει run. Χειροκίνητος έλεγχος: Data Health ή App Inspector στο GitHub.'});
+  if(day)for(const [kind,label] of PIPE_SCHEDULE)if(notObserved(day,kind))delays.push({tone:'warning',code:kind+'_not_observed',
+   text:label+': σε καμία από τις προσπάθειες συγχρονισμού σήμερα δεν βρέθηκε προγραμματισμένο run. Αυτό δεν αποδεικνύει ότι το GitHub '+
+    'δεν το δημιούργησε αργότερα. Διάγνωση: scripts/luna-schedule-diagnose.cjs· χειροκίνητος έλεγχος: Data Health ή App Inspector στο GitHub.'});
   if(day&&day.state!=='done')for(const [kind,label] of PIPE_SCHEDULE){const k=day[kind];
    if(['failed','skipped','rejected'].includes(k))delays.push({tone:k==='skipped'?'limit':'fail',code:kind+'_'+k,text:label+': '+PIPE_KIND[k]+'.'})}
   // stored is not the same as usable: applied as current, digest-verified and fresh
@@ -309,7 +309,7 @@ function pipelineModel(p,now=new Date()){
  }
  return {state:'ok',mode,enabledAt:s?.enabled_at||null,last,next,delays,today:day,
   days:days.map(d=>({day:d.day,state:d.state,attempts:d.attempts,
-   data_health:notCreated(d,'data_health')?'not_created':d.data_health,app_inspection:notCreated(d,'app_inspection')?'not_created':d.app_inspection,
+   data_health:notObserved(d,'data_health')?'not_observed':d.data_health,app_inspection:notObserved(d,'app_inspection')?'not_observed':d.app_inspection,
    data_health_usable:d.data_health_usable??null,app_inspection_usable:d.app_inspection_usable??null,error:d.last_error||null}))};
 }
 const pad=n=>String(n).padStart(2,'0');
@@ -407,6 +407,7 @@ const STAGES=Object.freeze({
 const STAGE_REASONS=Object.freeze({pr_not_merged:'το PR δεν έχει συγχωνευτεί',pr_base_not_main:'δεν συγχωνεύτηκε στο main',
  merged_before_finding:'συγχωνεύτηκε πριν εμφανιστεί το πρόβλημα',
  ci_missing:'δεν υπάρχει run του έμπιστου ελέγχου (paperworld-verify) για το ακριβές head',
+ ci_incomplete:'η λίστα runs του GitHub ήταν ελλιπής ή σε σελίδες · δεν αποδεικνύεται ότι υπάρχει μόνο ένα run',
  ci_ambiguous:'βρέθηκαν περισσότερα από ένα run του έμπιστου ελέγχου για το ίδιο head · δεν επιλέγεται κανένα',
  ci_untrusted_workflow:'το run δεν εκτελέστηκε από την εγκεκριμένη έκδοση του paperworld-verify',
  ci_untrusted_run:'το run δεν είναι η πρώτη χειροκίνητη (dispatch) εκτέλεση του έμπιστου ελέγχου',

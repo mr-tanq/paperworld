@@ -1855,16 +1855,22 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
 - **The database:** new reasons `ci_untrusted_run`, `ci_unattested` and `ci_mission_unknown`. The new `paperworld_luna_dispatch_mission_v1` requires the owner's Listening Mirror mission with exactly the attested test ids. The ledger keeps a compact CI record (≤512 bytes).
 - **Unchanged:** nothing is dispatched; manual PRs stay candidates; L8 stays planned-only.
 
-**B. The 3 Dec late day.** GitHub created NO scheduled run for either Luna workflow (not even a skipped one). It was the first day the schedules existed. The control `paperworld-v5-unattended.yml` fired 1 of its 4 slots that day, 89 minutes late.
+**B. The 3 Dec late day.** No scheduled run was OBSERVED for either Luna workflow during the attempts, nor listed by GitHub up to 18:13 UTC. This does not prove GitHub never created one later. It was the first day the schedules existed. The control `paperworld-v5-unattended.yml` fired 1 of its 4 slots that day, 89 minutes late.
 - **Ruled out:**
   - the variable: it cannot cause a missing run, and it cannot be read from the session;
   - filters;
   - the Supabase cron and window.
 - **Added:**
-  - the dashboard `not_created` diagnosis;
+  - the dashboard `not_observed` wording;
   - `scripts/luna-schedule-diagnose.cjs` (read-only);
   - regression tests.
 - **Not changed:** window, attempts, cron, dry run, schedules.
 - **Proposed only:** a second cron slot per workflow.
+
+**Review #379:**
+- Run and artifact lists must be complete: `total_count` equal to the page returned, ≤ 100. Otherwise the verifier records `ci_incomplete` or `unavailable`.
+- The artifact download is size-capped while streaming.
+- The dashboard now says "not observed during the attempts".
+- The diagnosis separates `incomplete_evidence`, `absent_at_observation` (with `whole_day_observed`) and `created_after_window`.
 
 **Deploy (owner, after review):** re-apply `sql/paperworld_luna_resolution_v1.sql`, then deploy `paperworld-luna-verify` with `paperworld-task-dispatch/artifact.mjs`. Details: `docs/LUNA_L11_1_RELIABILITY_FIX.md`.
