@@ -107,7 +107,10 @@ test('isolation: no Director path uses the spike; the production registry and pr
  const rm=fs.readFileSync('server/render-matt.cjs','utf8');
  assert.match(rm,/if\(req\.url==='\/skills\/native-spike'\)\{/);
  const {REGISTRY}=require('../server/skills/skill-registry.cjs');
- assert.deepEqual(REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length),['studio-director']);
+ // Assigned: Crow, and Luna since Stage 1 (gated, OFF by default); active by default: Crow only.
+ const {skillsActive}=require('../server/skills/skill-registry.cjs');
+ assert.deepEqual(REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length),['studio-director','listening-director']);
+ assert.deepEqual(REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length&&skillsActive(id,{})),['studio-director']);
  assert.doesNotMatch(fs.readFileSync('render.yaml','utf8'),/PAPERWORLD_NATIVE_SKILLS_SPIKE/,'not switched on in the blueprint');
 });
 test('app button: uses the signed-in session (no token copying) and can only ever ask for the probe',()=>{

@@ -24,9 +24,11 @@ const {AGENTS}=require('../../js/agents.js');
 const PROJECT_OF=Object.freeze(Object.fromEntries(Object.entries(AGENTS).filter(([,a])=>a.role==='director').map(([id,a])=>[id,a.project])));
 const LAYERS=Object.freeze(['identity','project_knowledge','approved_memory','trusted_evidence','skills','permissions','conversation']);
 // Surfaces where a prompt is composed today (see tests/golden/prompt-capture.cjs).
-const SURFACES=Object.freeze(['chat','delegation','matt_summary','idea','thursday-song','weekly-shop','daily-research']);
+const SURFACES=Object.freeze(['chat','delegation','matt_summary','idea','thursday-song','weekly-shop','daily-research',
+ // Luna Intelligence Stage 1: the Developer task planner (Luna and Joey) and Luna's read-only investigation turns.
+ 'task-planning','investigation-scope','investigation-review']);
 const ALL=Object.freeze(Object.keys(PROJECT_OF));
-const MATT='matt';
+const MATT='matt',LUNA='listening-director';
 // Registered sources: layer, who may receive it, on which surfaces, and whether its text is private.
 // `directors` lists the Directors whose OWN prompt may contain it; Matt's summary is listed separately
 // with the Director whose report it summarises (`about`).
@@ -35,10 +37,14 @@ const S=(layer,directors,surfaces,priv=false,about=null)=>Object.freeze({layer,d
 const SOURCES=Object.freeze({
  // identity
  'director-identity':S('identity',ALL,['chat','delegation','idea','thursday-song','weekly-shop','daily-research']),
+ 'planner-identity':S('identity',['listening-director','pokemon-director'],['task-planning']),
+ 'investigator-identity':S('identity',[LUNA],['investigation-scope','investigation-review']),
  'language-policy':S('identity',[...ALL,MATT],['chat','delegation','matt_summary']),
  'matt-identity':S('identity',[MATT],['matt_summary']),
  // permissions and safety constraints
  'director-permissions':S('permissions',ALL,['chat','delegation','idea','thursday-song','weekly-shop']),
+ 'planner-rules':S('permissions',['listening-director','pokemon-director'],['task-planning']),
+ 'investigation-rules':S('permissions',[LUNA],['investigation-review']),
  'director-actions':S('permissions',['studio-director','wellbeing-director'],['chat']),
  'matt-rules':S('permissions',[MATT],['matt_summary']),
  // project knowledge (each Director's own project only)
@@ -47,16 +53,23 @@ const SOURCES=Object.freeze({
  'james-guide':S('project_knowledge',['shop-director'],['chat','weekly-shop','daily-research']),
  'mike-guide':S('project_knowledge',['markets-director'],['chat']),
  'crow-reference-dossier':S('project_knowledge',['studio-director'],['chat','delegation'],true),
+ 'planner-project-context':S('project_knowledge',['listening-director','pokemon-director'],['task-planning'],true),
  // owner-approved memory
  'approved-memory':S('approved_memory',ALL,['chat','delegation','idea','thursday-song'],true),
+ 'planner-memory':S('approved_memory',['listening-director','pokemon-director'],['task-planning'],true),
+ 'investigation-memory':S('approved_memory',[LUNA],['investigation-scope','investigation-review'],true),
  'colleague-notes':S('approved_memory',['listening-director','studio-director','pokemon-director'],['delegation'],true),
  // trusted evidence: existing owner-authenticated reads only (no new retrieval)
  'dave-calendar':S('trusted_evidence',['wellbeing-director'],['chat'],true),
  'mike-portfolio':S('trusted_evidence',['markets-director'],['chat'],true),
  'team-snapshot':S('trusted_evidence',[MATT],['matt_summary'],true),
+ // The read-only investigation's allowlisted repository read (server/listening-repo-reader.cjs, pre-existing).
+ 'repo-evidence':S('trusted_evidence',[LUNA],['investigation-review'],true),
  // skills (Crow's Skills Engine output, its manifest is recorded as-is)
  'crow-context':S('skills',['studio-director'],['chat','delegation','thursday-song']),
  'crow-brief-check':S('skills',['studio-director'],['chat','delegation']),
+ // Luna Skills (L14): selected by server/luna/luna-skills.cjs through the Skills Engine; OFF by default.
+ 'luna-skills':S('skills',[LUNA],['chat','delegation','idea','task-planning','investigation-review']),
  // conversation context and current request
  'reply-language':S('conversation',[...ALL,MATT],['chat','delegation','matt_summary']),
  'task-instructions':S('conversation',ALL,['idea','thursday-song','weekly-shop']),
@@ -64,7 +77,12 @@ const SOURCES=Object.freeze({
  'own-earlier-work':S('conversation',ALL,['idea','thursday-song','weekly-shop'],true),
  'current-request':S('conversation',[...ALL,MATT],['chat','delegation','matt_summary'],true),
  'director-report':S('conversation',[MATT],['matt_summary'],true),
- 'research-request':S('conversation',['shop-director'],['daily-research'],true)
+ 'research-request':S('conversation',['shop-director'],['daily-research'],true),
+ 'planner-instructions':S('conversation',['listening-director','pokemon-director'],['task-planning']),
+ 'planner-request':S('conversation',['listening-director','pokemon-director'],['task-planning'],true),
+ 'investigation-instructions':S('conversation',[LUNA],['investigation-scope','investigation-review']),
+ 'investigation-request':S('conversation',[LUNA],['investigation-scope','investigation-review'],true),
+ 'worker-report':S('conversation',[LUNA],['investigation-review'],true)
 });
 // Private projects: their Director's private context never reaches anyone else.
 const PRIVATE_SOURCES=Object.freeze({'wellbeing-director':['dave-guide','dave-calendar'],'markets-director':['mike-guide','mike-portfolio']});
@@ -106,4 +124,10 @@ function withSkills(composed,crow){
   selected:Object.freeze(crow.manifest.map(m=>Object.freeze({name:m.name,version:m.version,contentSha256:m.contentSha256,source:m.source}))),
   fallbacks:Object.freeze(crow.fallbacks.map(f=>f.name)),denied:Object.freeze(crow.denied.map(d=>d.name+':'+d.reason))})})});
 }
-module.exports=Object.freeze({composeContext,withSkills,part,LAYERS,SURFACES,SOURCES,PRIVATE_SOURCES,MATT});
+// The manifest with Luna's skill selection attached (L14): flag state, the explicit task context, the selected
+// skill (name, version, file sha256, content sha256) and every denial. Recorded even when nothing was selected.
+function withLunaSkills(composed,luna){
+ if(!luna)return composed;
+ return Object.freeze({text:composed.text,manifest:Object.freeze({...composed.manifest,lunaSkills:luna.manifest})});
+}
+module.exports=Object.freeze({composeContext,withSkills,withLunaSkills,part,LAYERS,SURFACES,SOURCES,PRIVATE_SOURCES,MATT});

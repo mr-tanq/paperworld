@@ -145,12 +145,15 @@ test('Render build includes .github/skills (whole repo, no root dir or ignore ru
  assert.ok(!ignored.some(l=>/^\/?\.github|skills/.test(l)),'.github/skills is tracked');
  assert.equal(SKILLS_ROOT,path.join(__dirname,'..','.github','skills'));
  const tracked=require('node:child_process').execSync('git ls-files .github/skills',{encoding:'utf8'}).trim().split('\n').sort();
- assert.deepEqual(tracked,['.github/skills/songwriting/SKILL.md','.github/skills/suno-prompting/SKILL.md']);
+ assert.deepEqual(tracked,['.github/skills/developer-task-planning/SKILL.md','.github/skills/investigation-diagnosis/SKILL.md',
+  '.github/skills/product-improvement/SKILL.md','.github/skills/songwriting/SKILL.md','.github/skills/suno-prompting/SKILL.md']);
 });
 test('the fallback copy and descriptors are identical to the real skills (no silent drift)',()=>{
  const cat=loadCatalog(SKILLS_ROOT);
- assert.deepEqual(cat.errors,[]);assert.deepEqual([...cat.skills.keys()],['songwriting','suno-prompting']);
- for(const [name,skill] of cat.skills){
+ // Crow's skills have a legacy fallback; Luna's skills (Stage 1) deliberately have none (they fail closed).
+ assert.deepEqual(cat.errors,[]);assert.deepEqual([...cat.skills.keys()].filter(n=>Object.hasOwn(fallback.SEGMENTS,n)),['songwriting','suno-prompting']);
+ assert.deepEqual([...cat.skills.keys()].filter(n=>!Object.hasOwn(fallback.SEGMENTS,n)),['developer-task-planning','investigation-diagnosis','product-improvement']);
+ for(const [name,skill] of [...cat.skills].filter(([n])=>Object.hasOwn(fallback.SEGMENTS,n))){
   assert.deepEqual(JSON.parse(JSON.stringify(skillSegments(skill))),JSON.parse(JSON.stringify(fallback.SEGMENTS[name])),name+' text');
   assert.deepEqual(JSON.parse(JSON.stringify(skill.paperworld)),JSON.parse(JSON.stringify(fallback.DESCRIPTORS[name].paperworld)),name+' metadata');
   assert.deepEqual(Object.keys(skillSegments(skill)),[...NEEDED[name]]);

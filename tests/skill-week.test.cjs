@@ -38,9 +38,10 @@ test('Sunday aggregation from ledger facts: this week only, new versions by firs
   'suno-prompting 1.0 was already used before the week, songwriting 1.1 is new; two skills in a run never double the run');
  assert.doesNotMatch(text,/wellbeing|Dave|x 1\.0/,'private Directors never appear');
  assert.equal(skillsWeek(rows.slice(2),'2026-11-22T00:00:00Z'),'Skills της εβδομάδας · Crow: καμία εκτέλεση.');
- // The Directors with skills are exactly the registry's (today: Crow).
- const {REGISTRY}=require('../server/skills/skill-registry.cjs');
- const withSkills=REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length);
+ // The Directors with ACTIVE skills are exactly the registry's (today: Crow; Luna's are gated, OFF by default,
+ // and record no ledger runs).
+ const {REGISTRY,skillsActive}=require('../server/skills/skill-registry.cjs');
+ const withSkills=REGISTRY.directors().filter(id=>Object.keys(REGISTRY.director(id).surfaces).length&&skillsActive(id,{}));
  assert.deepEqual(Object.keys(SKILL_DIRECTORS),withSkills);
  assert.equal(SKILL_DIRECTORS['studio-director'],require('../js/agent-profiles.js').get?.('studio-director')?.name||'Crow');
 });

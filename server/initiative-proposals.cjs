@@ -19,6 +19,7 @@ const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O). Luna's idea prompt still gets her
 // structure-only project knowledge (Luna only), now through the composer.
 const directorContext=require('./director-context/recipes.cjs');
+const {lunaSkills}=require('./luna/luna-skills.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const PREFIX='@paperworld-matt:v1:';
@@ -28,7 +29,9 @@ const DIRECTORS=Object.freeze([
  {id:'studio-director',name:'Ο Crow',memory:'studio',about:'The Lost Wanderer, the owner\'s music project (songs made with Suno)'}]);
 const clean=(s,n)=>String(s||'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
 // L12: composed from its logical layers (same bytes as before; server/director-context/).
-function promptFor(d,notes,past=''){return directorContext.idea({d,notes,past}).text}
+// Luna Skills (OFF by default): Luna's daily idea may take the product-improvement skill.
+function promptFor(d,notes,past=''){return directorContext.idea({d,notes,past,
+ luna:d.id==='listening-director'?lunaSkills('idea',{task:'improve'}):null}).text}
 // Crow's initiative (Thursday): he writes ONE new song for The Lost Wanderer
 // on his own and leaves it in his chat, ready for the Music Studio. Nothing is
 // sent to Suno and no credits are used until the owner presses it there.

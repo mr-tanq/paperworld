@@ -1900,3 +1900,30 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
 - L8, L9.1, Friends, the pipeline and the dry run.
 
 Details: `docs/DIRECTOR_CONTEXT_L12.md`.
+
+## 2026-12-03 — Luna Intelligence Stage 1/3: L13 + L14 (built, OFF by default, not deployed)
+
+**L13: behaviour baselines.**
+- 33 synthetic scenarios and 72 turns over all of Luna's surfaces: chat, Matt delegation, daily idea, Developer task planning and the read-only investigation.
+- They cover Greek, English, ambiguous requests, stale or absent evidence, false execution claims, Friends Edition, owner-approved memory and cross-project isolation.
+- The fixture holds hashes only. The OFF turns were captured on main `2173b8a` and are byte-identical.
+
+**L14: Luna Skills.**
+- Three skills, `investigation-diagnosis`, `developer-task-planning` and `product-improvement` (v1.0), live in `.github/skills/`.
+- They run through the existing loader, registry, policy and router. Code selects them from an explicit task (no model call), and ambiguous cases load nothing.
+- They reach the prompt through the L12 composer's `skills` layer, which is Luna-only.
+
+**Flags:**
+- `PAPERWORLD_LUNA_SKILLS=on` is needed; OFF is the default.
+- `PAPERWORLD_SKILLS_ENGINE=off` also disables Luna Skills.
+
+**With the flag ON:**
+- 11 Luna-only single-block additions, documented with offsets and hashes.
+- The golden cases change only for Luna's two idea cases.
+- Crow and the other Directors are unchanged.
+
+**Autonomy interfaces:** contracts only (outcome, feedback, exception report), not wired in.
+
+**Unchanged:** execution authority, L8 (planned-only), pipeline schedules, the dry run, verification trust, SQL, secrets.
+
+Details: `docs/LUNA_INTELLIGENCE_STAGE1.md`.
