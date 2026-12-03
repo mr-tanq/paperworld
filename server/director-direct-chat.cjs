@@ -16,6 +16,8 @@ const {lunaSkills}=require('./luna/luna-skills.cjs');
 const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
 const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
+// Luna Intelligence Stage 2 (L15/L16): Luna's own turns in the same ledger, with deterministic validators (OFF by default).
+const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
@@ -51,7 +53,7 @@ const DIRECTORS=Object.freeze({
  'markets-director':{name:'Mike',project:'Markets'}
 });
 function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,replyPersistence,fetcher=globalThis.fetch,
- taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,
+ taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,lunaOutcomes=null,
  clock=Date.now,budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostic=()=>{}}={}){
  if(typeof oauth?.getLinkedToken!=='function'||typeof clientFactory!=='function')
@@ -66,6 +68,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
  const used=new Map(),busy=new Set();
  const intake=taskIntake||makeMattTaskIntake({fetcher});
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
+ const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
  // Completion news is delivered by Matt, so the mission lives in the owner's Matt thread.
  const findMattThread=mattThreadLookup||(async ownerId=>{
   const secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY||'';
@@ -96,6 +99,10 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    if(!await identity.ownsThread({ownerId,threadId:data.threadId,agentId,token}))
     return deny(404,'director_thread_not_found');
   }catch(_){return deny(401,'unauthorized')}
+  // L15 (OFF by default): this owner message may react to Luna's previous reply. Only a TENTATIVE hint, correlated
+  // exactly by the database (owner, this thread, the linked reply before this request); never awaited, never a verdict.
+  if(agentId==='listening-director')outcomes.feedback({ownerId,threadId:data.threadId,requestId:data.requestId,
+   text:data.message,before:new Date(clock()).toISOString()}).catch(()=>{});
   if(typeof budgetVerified!=='function'||await budgetVerified({ownerId})!==true)
    return deny(403,'verify_github_zero_overage_budget');
   const githubToken=oauth.getLinkedToken({ownerId});
@@ -105,7 +112,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
   if(used.has(key))return deny(409,'already_submitted');
   if(busy.has(ownerId))return deny(429,'another_request_active');
   used.set(key,clock()+600000);busy.add(ownerId);
-  let client,session,directory,stage='memory_read',run=null;
+  let client,session,directory,stage='memory_read',run=null,lunaRun=null,planRun=null;
   try{
    const approved=await memory.load({token,ownerId,actor:agentId,query:data.message.trim()});
    if(!approved||approved.actor!==agentId||approved.projectId!==
@@ -162,39 +169,67 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const {text:prompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
+   // L15: Luna's own reply turn (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
+   if(luna)lunaRun=outcomes.begin({ownerId,surface:'chat',requestKey:data.requestId,model:priced[0].id,prompt,brief:data.message,luna});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({
     model:priced[0].id,gitHubToken:githubToken,probeMinimal:true
    }));
    run?.watch(session);
+   lunaRun?.watch(session);
    stage='model_reply';
    const reply=await session.sendAndWait({prompt});
    let content=reply?.data?.content;
-   if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});run?.link({persisted:false});return deny(502,'empty_director_reply')}
+   if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});run?.link({persisted:false});
+    lunaRun?.fail('empty_director_reply');lunaRun?.link({persisted:false});return deny(502,'empty_director_reply')}
+   // L15: the reply turn ends here. Settle and close it BEFORE any task-specification turn in the same session, so
+   // its usage is never mixed with the next turn's.
+   if(lunaRun?.enabled){await lunaRun.settle(session);lunaRun.done()}
    // The Director decided to hand the work to the Developer: plan and queue it.
    let taskMission=null,aiTurns=1;
-   if(canDelegate&&content.includes(TASK_MARKER)){
-    content=content.split(TASK_MARKER).join('').trim();
+   const handoff=canDelegate&&content.includes(TASK_MARKER);
+   if(handoff)content=content.split(TASK_MARKER).join('').trim();
+   // L16: what Luna's model actually wrote (before any server-authored sentence is appended); validated in memory only.
+   const lunaText=content;
+   if(handoff){
     stage='task_handoff';
     try{
      const mattThread=await findMattThread(ownerId);
      if(!mattThread)throw Error('matt_thread_missing');
      const ask=data.message.trim();
      const goal=ownerGoal(previous,ask);
-     const spec=await session.sendAndWait({prompt:buildTaskPrompt({message:goal,directorId:agentId,memory:context,
-      luna:agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null})});
+     const specLuna=agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
+     const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna});
+     // L15: Luna's task specification is its own run; its usage is reconciled from the session's totals
+     // BEFORE this turn (mark), so the reply turn above is never counted twice.
+     if(specLuna){
+      planRun=outcomes.begin({ownerId,surface:'task-planning',requestKey:data.requestId,model:priced[0].id,prompt:specPrompt,brief:goal,luna:specLuna});
+      if(planRun.enabled){await planRun.mark(session);planRun.watch(session)}
+     }
+     const spec=await session.sendAndWait({prompt:specPrompt});
      aiTurns=2;
+     if(planRun?.enabled){
+      await planRun.settle(session);
+      if(typeof spec?.data?.content==='string'&&spec.data.content.trim())planRun.done();else planRun.fail('empty_task_spec');
+      planRun.check({facts:lunaFacts.taskSpec(spec?.data?.content)});
+     }
      const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,
       directorId:agentId,message:goal,modelOutput:spec?.data?.content});
      if(task.state!=='queued'&&task.state!=='planned')throw Error('task_not_queued');
      taskMission={id:task.missionId,title:task.title,status:task.state};
+     planRun?.linkRef({id:task.missionId,created:true});
      content+='\n\n'+(task.state==='queued'?'Το ανέθεσα στον Developer: «'+task.title+'». '+
       'Θα το ψάξει, θα το διορθώσει και θα ελεγχθεί. Ο Matt θα σου πει τι βρήκαμε μόλις τελειώσει.':
       'Ετοίμασα την εργασία «'+task.title+'» για τον Developer· θα ξεκινήσει μόλις υπάρξει διαθέσιμο όριο.');
     }catch(_){
+     // A failed hand-off is not a Luna reply failure: only her specification turn, if it did not complete, failed.
+     planRun?.fail('task_handoff');planRun?.linkRef({created:false});
      content+='\n\nΔεν μπόρεσα να το αναθέσω στον Developer αυτή τη στιγμή. Πες το στον Matt και θα το αναλάβει.';
     }
    }
+   // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
+   // only a planned or queued task exists after a successful hand-off).
+   lunaRun?.check({text:lunaText,facts:lunaFacts.reply({executed:taskMission?[taskMission.status==='queued'?'task_queued':'task_planned']:[]})});
    // Crow/Dave tools: strict action lines become structured actions that the
    // owner's own app session executes (never run here, never shown as text).
    const tool=directorActions.extract(agentId,content,{today:require('../js/dave-training-log.js').today(new Date(clock()))});
@@ -211,6 +246,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    }catch(_){persisted=false}
    // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
    run?.link({messageId:data.requestId,persisted});
+   lunaRun?.link({messageId:data.requestId,persisted});
    return {status:200,body:{agentId,content:content.trim().slice(0,6000),
     executed:true,model:priced[0].id,requestId:data.requestId,
     persisted,persistedExcerpt:persisted&&content.trim().length>
@@ -224,6 +260,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    diagnostic(stage);
    run?.finish('failed',{errorCode:stage});
    run?.link({persisted:false});
+   lunaRun?.fail(stage);lunaRun?.link({persisted:false});
    const code=String(error?.message||'');
    try{console.warn('[director-chat] failed at',stage,agentId,/^[a-z_]{3,60}$/.test(code)?code:(error?.name||'Error'))}catch(_){}
    return {status:503,body:{error:'director_chat_unavailable',stage}};

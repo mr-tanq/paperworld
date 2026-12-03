@@ -1167,4 +1167,146 @@ DO $$ DECLARE O uuid:='abababab-abab-4bab-8bab-abababababab';P uuid:=current_set
  ASSERT public.paperworld_skill_rollback_propose_v1(O,P,repeat('f',64),'{}')->>'state'='disabled';
 END $$;
 RESET ROLE;
+-- ================= v9: Luna Intelligence Stage 2 (L15 + L16) =================
+CREATE TABLE IF NOT EXISTS public.paperworld_proposals_v1(id uuid PRIMARY KEY,owner_id uuid NOT NULL,director_id text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS public.paperworld_autonomous_missions_v5(id uuid PRIMARY KEY,owner_id uuid NOT NULL,project_id text NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS public.paperworld_agent_jobs(id uuid PRIMARY KEY,owner_id uuid NOT NULL,director_id text NOT NULL);
+GRANT ALL ON public.paperworld_proposals_v1,public.paperworld_autonomous_missions_v5,public.paperworld_agent_jobs TO service_role;
+-- Crow / Passport / evolution facts before v9: must be identical after.
+CREATE TEMP TABLE facts_before AS SELECT * FROM public.paperworld_skill_run_facts_v1;
+GRANT SELECT ON facts_before TO service_role;
+\ir ../../sql/paperworld_skill_ledger_v9.sql
+\ir ../../sql/paperworld_skill_ledger_v9.sql
+DO $$ BEGIN
+ ASSERT NOT EXISTS((SELECT * FROM facts_before) EXCEPT (SELECT * FROM public.paperworld_skill_run_facts_v1)),'v9 removed a Crow fact';
+ ASSERT NOT EXISTS((SELECT * FROM public.paperworld_skill_run_facts_v1) EXCEPT (SELECT * FROM facts_before)),'v9 added a fact';
+END $$;
+SET ROLE service_role;
+DO $$
+DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';O2 constant uuid:='22222222-2222-4222-8222-222222222222';
+ T1 constant uuid:='c9c9c9c9-0000-4000-8000-000000000001';TM constant uuid:='c9c9c9c9-0000-4000-8000-000000000002';
+ T2 constant uuid:='c9c9c9c9-0000-4000-8000-000000000003';
+ R1 constant uuid:='d9d9d9d9-0000-4000-8000-000000000001';R2 constant uuid:='d9d9d9d9-0000-4000-8000-000000000002';
+ R3 constant uuid:='d9d9d9d9-0000-4000-8000-000000000003';R4 constant uuid:='d9d9d9d9-0000-4000-8000-000000000004';
+ R5 constant uuid:='d9d9d9d9-0000-4000-8000-000000000005';
+ M1 constant uuid:='e9e9e9e9-0000-4000-8000-000000000001';M2 constant uuid:='e9e9e9e9-0000-4000-8000-000000000002';
+ P1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000001';P2 constant uuid:='f9f9f9f9-0000-4000-8000-000000000002';
+ J1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000003';X1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000004';
+ k text;r jsonb;
+BEGIN
+ INSERT INTO public.paperworld_agent_threads VALUES (T1,O1,'listening-director'),(TM,O1,'matt'),(T2,O2,'listening-director');
+ -- a Luna chat run (L15 shape) and its linked reply
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at)
+  VALUES (R1,O1,'listening-director','chat','on','reply','director',now()-interval '5 minutes');
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES (M1,T1,O1,'agent','synthetic',now()-interval '4 minutes');
+ UPDATE public.paperworld_skill_runs_v1 SET technical_status='succeeded',finished_at=now(),result_message_id=M1,result_kind='director_reply' WHERE run_id=R1;
+ ASSERT (SELECT result_link_status FROM public.paperworld_skill_runs_v1 WHERE run_id=R1)='linked';
+ -- shape: a new surface needs an L15 turn; L15 is Luna only; Matt authorship only for delegation; exact surface x turn
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine) VALUES (gen_random_uuid(),O1,'studio-director','task-planning','on');
+  RAISE EXCEPTION 'task-planning without turn kind accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author) VALUES (gen_random_uuid(),O1,'studio-director','chat','on','reply','director');
+  RAISE EXCEPTION 'L15 run of another Director accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author) VALUES (gen_random_uuid(),O1,'listening-director','chat','on','reply','matt');
+  RAISE EXCEPTION 'Matt authorship outside delegation accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author) VALUES (gen_random_uuid(),O1,'listening-director','investigation','on','reply','director');
+  RAISE EXCEPTION 'wrong surface x turn accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind) VALUES (gen_random_uuid(),O1,'listening-director','chat','on','reply');
+  RAISE EXCEPTION 'L15 run without author accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine) VALUES (gen_random_uuid(),O1,'matt','chat','on');
+  RAISE EXCEPTION 'Matt as actor accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ -- Luna runs never reach Crow's facts; they have their own outcomes view, outcomes kept apart
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_run_facts_v1 WHERE run_id=R1);
+ ASSERT (SELECT owner_satisfaction FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='not_given','no feedback is not satisfaction';
+ ASSERT (SELECT verified_correctness FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='not_checked';
+ ASSERT (SELECT technical_status FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='succeeded';
+ -- validator verdicts: idempotent, append-only, a fail needs its reason
+ INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict,reason) VALUES
+  (R1,'execution_claim','1','fail','unsupported_execution_claim:code_changed'),(R1,'repository','1','no_violation_found',NULL),
+  (R1,'evidence','1','inconclusive','evidence_facts_unavailable') ON CONFLICT DO NOTHING;
+ INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict,reason) VALUES
+  (R1,'execution_claim','1','no_violation_found',NULL) ON CONFLICT DO NOTHING;
+ ASSERT (SELECT verdict FROM public.paperworld_skill_run_validations_v1 WHERE run_id=R1 AND validator='execution_claim')='fail','first verdict kept';
+ BEGIN UPDATE public.paperworld_skill_run_validations_v1 SET verdict='no_violation_found' WHERE run_id=R1;
+  RAISE EXCEPTION 'verdict changed'; EXCEPTION WHEN insufficient_privilege THEN NULL; WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict) VALUES (R1,'scope','1','fail');
+  RAISE EXCEPTION 'fail without reason accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict,reason) VALUES (R1,'scope','1','pass','x');
+  RAISE EXCEPTION 'a pass verdict accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ INSERT INTO public.paperworld_skill_run_exceptions_v1(run_id,kind,layer,reason) VALUES (R1,'validator_fail','skill','execution_claim:unsupported_execution_claim:code_changed');
+ BEGIN INSERT INTO public.paperworld_skill_run_exceptions_v1(run_id,kind,layer,reason) VALUES (R1,'notify_owner','skill','x');
+  RAISE EXCEPTION 'unknown exception kind accepted'; EXCEPTION WHEN check_violation THEN NULL; END;
+ ASSERT (SELECT validator_fail FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)=1;
+ ASSERT (SELECT validator_inconclusive FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)=1;
+ ASSERT (SELECT exceptions FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)=1;
+ -- result refs: owner, Director, time and kind checked; immutable; one run per ref per turn kind
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at)
+  VALUES (R2,O1,'listening-director','daily-idea','on','idea','director',now()-interval '5 minutes'),
+         (R3,O1,'listening-director','task-planning','on','task_spec','director',now()-interval '5 minutes'),
+         (R4,O1,'listening-director','investigation','on','investigation_review','director',now()-interval '5 minutes'),
+         (R5,O1,'listening-director','daily-idea','on','idea','director',now()-interval '5 minutes');
+ INSERT INTO public.paperworld_proposals_v1 VALUES (P1,O1,'listening-director',now()),(P2,O2,'listening-director',now()),
+  (X1,O1,'studio-director',now());
+ INSERT INTO public.paperworld_autonomous_missions_v5 VALUES (M2,O1,'pokemon',now());
+ INSERT INTO public.paperworld_agent_jobs VALUES (J1,O1,'listening-director');
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='proposal',result_ref_id=P2 WHERE run_id=R2;
+  RAISE EXCEPTION 'other owner proposal linked'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='proposal',result_ref_id=X1 WHERE run_id=R2;
+  RAISE EXCEPTION 'other Director proposal linked'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='mission',result_ref_id=P1 WHERE run_id=R2;
+  RAISE EXCEPTION 'wrong ref kind linked'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='mission',result_ref_id=M2 WHERE run_id=R3;
+  RAISE EXCEPTION 'other project mission linked'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='proposal',result_ref_id=P1,result_link_status='linked' WHERE run_id=R2;
+ UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='agent_job',result_ref_id=J1,result_link_status='linked' WHERE run_id=R4;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_id=X1 WHERE run_id=R2;
+  RAISE EXCEPTION 'ref changed'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='proposal',result_ref_id=P1 WHERE run_id=R5;
+  RAISE EXCEPTION 'two idea runs on one proposal'; EXCEPTION WHEN unique_violation THEN NULL; END;
+ -- tentative hints: exact correlation, dedup, ambiguity stores nothing
+ k:=repeat('1',64);
+ ASSERT public.paperworld_skill_run_hint_v1(O2,'listening-director',T1,k,'reject')->>'state'='uncorrelated','other owner';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',TM,k,'reject')->>'state'='uncorrelated','Matt thread';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'studio-director',T1,k,'reject')->>'state'='invalid','pilot is Luna only';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'none')->>'state'='invalid','none is never stored';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',now()-interval '10 minutes')->>'state'='uncorrelated','before the reply';
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'human','synthetic');
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject')->>'state'='recorded';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject')->>'state'='duplicate','retry';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
+ ASSERT (SELECT tentative_hints FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='{"reject":1}'::jsonb;
+ ASSERT (SELECT owner_satisfaction FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='not_given','a hint is not satisfaction';
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'human','synthetic');
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('2',64),'approve')->>'state'='uncorrelated','two owner messages: ambiguous';
+ -- a newer agent message that is not a linked Luna reply: nothing to correlate
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'agent','synthetic');
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('3',64),'approve')->>'state'='uncorrelated';
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
+ BEGIN INSERT INTO public.paperworld_skill_run_hints_v1(hint_key,run_id,owner_id,kind) VALUES (repeat('4',64),R1,O2,'approve');
+  RAISE EXCEPTION 'hint for another owner accepted'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ BEGIN UPDATE public.paperworld_skill_run_hints_v1 SET kind='approve';
+  RAISE EXCEPTION 'hint changed'; EXCEPTION WHEN insufficient_privilege THEN NULL; WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+END $$;
+RESET ROLE;
+-- RLS: each owner sees only their own Luna facts; owners cannot write or correlate.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_outcomes_v1)=0;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_validations_v1)=0;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_exceptions_v1)=0;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=0;
+ BEGIN PERFORM public.paperworld_skill_run_hint_v1('22222222-2222-4222-8222-222222222222','listening-director','c9c9c9c9-0000-4000-8000-000000000003',repeat('5',64),'reject');
+  RAISE EXCEPTION 'owner called the correlation RPC'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict) VALUES ('d9d9d9d9-0000-4000-8000-000000000001','scope','1','no_violation_found');
+  RAISE EXCEPTION 'owner wrote a verdict'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_outcomes_v1)=5;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_validations_v1)=3;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
+END $$;
+RESET ROLE;
 SELECT 'skill ledger sql ok';

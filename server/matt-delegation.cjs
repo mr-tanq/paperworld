@@ -15,6 +15,8 @@ const {createApprovedDirectorMemory,formatDirectorMemory,formatConsultMemory}=re
 const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
 const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
+// Luna Intelligence Stage 2 (L15/L16): Luna's own turns in the same ledger (OFF by default). Matt's turns are never Luna's.
+const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O).
 const directorContext=require('./director-context/recipes.cjs');
@@ -92,11 +94,12 @@ function whoToAsk(message){
  return 'Δεν κατάλαβα σε ποιον να το δώσω. Πες μου για ποιο project είναι (Luna, Joey, Crow, James, Dave ή Mike) ή μίλα κατευθείαν μαζί τους από την «Ομάδα».';
 }
 function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence=null,fetcher=globalThis.fetch,
- handoffLedger=null,taskIntake=null,teamSnapshot=null,outcomeLedger=null,
+ handoffLedger=null,taskIntake=null,teamSnapshot=null,outcomeLedger=null,lunaOutcomes=null,
  budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostics=stage=>console.warn('[PAPERWORLD director handoff]',stage),
  now=Date.now}={}){
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
+ const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
  if(!oauth||typeof oauth.getLinkedToken!=='function'||typeof clientFactory!=='function')
   throw Error('Trusted dependencies required');
  const identity=guard||createSupabaseGuard({
@@ -161,7 +164,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
   if(spent.has(key))return deny(409,'already_submitted');
   if(busy.has(ownerId))return deny(429,'another_request_active');
   spent.set(key,now()+600000);busy.add(ownerId);
-  let client,directory,session,stage='client_factory',aiTurns=0,crowRunRef=null;
+  let client,directory,session,stage='client_factory',aiTurns=0,crowRunRef=null,lunaRunRef=null;
   try{
    directory=await fs.mkdtemp(path.join(os.tmpdir(),'paperworld-director-'));
    client=await clientFactory({gitHubToken:githubToken,useLoggedInUser:false,
@@ -276,10 +279,21 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // controller. Ordinary Matt conversations retain their previous behavior.
    if(taskRequested&&await codingIntake.available()){
     stage='task_spec';
-    const specOutput=await turn(route,buildTaskPrompt({
+    const specLuna=route==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
+    const specPrompt=buildTaskPrompt({
      message:data.message,directorId:route,memory:memoryPrompt,
-     luna:route==='listening-director'?lunaSkills('task-planning',{task:'build'}):null
-    }));
+     luna:specLuna
+    });
+    // L15: Luna's task specification is her own run (only when the route is Luna; Joey is not recorded here).
+    const planRun=specLuna?outcomes.begin({ownerId,surface:'task-planning',requestKey:data.requestId,model,prompt:specPrompt,
+     brief:data.message,luna:specLuna}):null;
+    lunaRunRef=planRun;
+    let specOutput;
+    try{specOutput=await turn(route,specPrompt,planRun?.enabled?planRun:null)}
+    catch(e){planRun?.fail(stage);throw e}
+    planRun?.done();
+    // L16: the specification against the existing planner contract. A rejection is a skill-weakness HYPOTHESIS only.
+    planRun?.check({facts:lunaFacts.taskSpec(specOutput)});
     stage='task_plan_queue';
     const task=await codingIntake.submit({
      ownerId,threadId:data.threadId,requestId:data.requestId,
@@ -287,6 +301,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     });
     if(task.state!=='queued'&&task.state!=='planned')
      throw Error('task_intake_not_ready');
+    planRun?.linkRef({id:task.missionId,created:true});
     const who=route==='listening-director'?'Luna':'Joey';
     const message=task.state==='queued'?
      'Το ανέλαβε '+(who==='Luna'?'η Luna':'ο Joey')+' μαζί με τον Developer: «'+task.title+'». '+
@@ -321,9 +336,14 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     dialogue,message:data.message});
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
+   // L15: Luna's report turn (the owner will see MATT's summary of it: result_author 'matt').
+   const lunaRun=luna?outcomes.begin({ownerId,surface:'delegation',requestKey:data.requestId,model,prompt:directorPrompt,brief:data.message,luna}):null;
+   lunaRunRef=lunaRun;
    let report;
-   try{report=await turn(route,directorPrompt,crowRun);crowRun?.finish('succeeded')}
-   catch(e){crowRun?.finish('failed',{errorCode:stage});throw e}
+   try{report=await turn(route,directorPrompt,crowRun||(lunaRun?.enabled?lunaRun:null));crowRun?.finish('succeeded');lunaRun?.done()}
+   catch(e){crowRun?.finish('failed',{errorCode:stage});lunaRun?.fail(stage);throw e}
+   // L16: Luna's report against the server's facts (a delegation executes nothing; no repository evidence is read here).
+   lunaRun?.check({text:report,facts:lunaFacts.report()});
    if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
    stage='matt_report';
    let snapshotText='Current team information is unavailable. Do not guess progress.';
@@ -340,6 +360,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // Ledger: the run's result is the stored message the owner sees (for Crow,
    // Crow's own report saved in Matt's thread under the request id).
    crowRun?.link({messageId:data.requestId,persisted:persisted===true});
+   // L15: for Luna the stored message is Matt's summary (Luna is never credited with Matt's words: result_author 'matt').
+   lunaRun?.link({messageId:data.requestId,persisted:persisted===true});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
    let handoffStored=false;
@@ -357,6 +379,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    diagnostics(stage);
    // A later failure (e.g. Matt's turn or saving) means nothing was stored for this run.
    crowRunRef?.link({persisted:false});
+   // A later failure (Matt's summary, saving, intake) is not Luna's: her run keeps its own technical status.
+   lunaRunRef?.notStored();
    return {status:503,body:{error:'delegation_runtime_unavailable',
     stage,attemptedAiTurns:aiTurns}};
   }finally{
