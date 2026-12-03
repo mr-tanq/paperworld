@@ -17,6 +17,8 @@ const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {forJames,SPEND_CAP_EUR}=require('./james-shop-guide.cjs');
 const research=require('./james-research.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
+// Luna 2.0 L11: Luna's idea prompt gets her structure-only project knowledge (Luna only).
+const {lunaKnowledge}=require('./project-knowledge/luna-knowledge.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const PREFIX='@paperworld-matt:v1:';
@@ -27,6 +29,7 @@ const DIRECTORS=Object.freeze([
 const clean=(s,n)=>String(s||'').replace(/[\u0000-\u001f\u007f]/g,' ').replace(/\s+/g,' ').trim().slice(0,n);
 function promptFor(d,notes,past=''){
  return 'You are '+d.name.replace(/^(Η|Ο) /,'')+', a Director in PAPERWORLD responsible for '+d.about+'. '+
+  (d.id==='listening-director'?lunaKnowledge('idea'):'')+
   'Propose exactly ONE concrete, small, useful next step the owner would likely welcome this week. '+
   'Base it only on the notes below; do not invent facts or claim anything was done. '+
   'Write in Greek. Return ONLY one JSON object: {"title":"<max 80 chars>","why":"<one sentence, max 200 chars>",'+
