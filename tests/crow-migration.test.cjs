@@ -145,7 +145,8 @@ test('Render build includes .github/skills (whole repo, no root dir or ignore ru
  assert.ok(!ignored.some(l=>/^\/?\.github|skills/.test(l)),'.github/skills is tracked');
  assert.equal(SKILLS_ROOT,path.join(__dirname,'..','.github','skills'));
  const tracked=require('node:child_process').execSync('git ls-files .github/skills',{encoding:'utf8'}).trim().split('\n').sort();
- assert.deepEqual(tracked,['.github/skills/songwriting/SKILL.md','.github/skills/suno-prompting/SKILL.md']);
+ assert.deepEqual(tracked,['.github/skills/developer-task-planning/SKILL.md','.github/skills/investigation-diagnosis/SKILL.md',
+  '.github/skills/product-improvement/SKILL.md','.github/skills/songwriting/SKILL.md','.github/skills/suno-prompting/SKILL.md']);
 });
 test('the fallback copy and descriptors are identical to the real skills (no silent drift)',()=>{
  const cat=loadCatalog(SKILLS_ROOT);
