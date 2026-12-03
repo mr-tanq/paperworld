@@ -293,10 +293,12 @@ test('router: an assigned skill that failed to load is reported, not invented',(
 });
 
 // ---------- wired in for Crow only (step 3) ----------
-test('step 3: the production registry assigns skills to Crow only, and only crow-context uses the engine',()=>{
+test('step 3: the production registry assigns skills to Crow and (gated) Luna only, and only their context modules use the engine',()=>{
  for(const id of REGISTRY.directors()){
   const surfaces=Object.keys(REGISTRY.director(id).surfaces);
   if(id==='studio-director')assert.deepEqual(surfaces,['chat','delegation','thursday-song']);
+  // Luna Intelligence Stage 1: Luna's three skills, behind PAPERWORLD_LUNA_SKILLS (OFF by default).
+  else if(id==='listening-director')assert.deepEqual(surfaces,['chat','delegation','daily-idea','task-planning','investigation']);
   else assert.deepEqual(surfaces,[],id);
  }
  const offenders=[];
@@ -305,8 +307,8 @@ test('step 3: the production registry assigns skills to Crow only, and only crow
   // The read-only Skill Passport (V1.1) and Skill Evolution view (V2) may read skills too; they build no prompt.
   if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/skill-(?!passport\.cjs|evolution-view\.cjs)|skills\/frontmatter/.test(fs.readFileSync(p,'utf8')))offenders.push(p)}};
  walk('server');walk('js');
- assert.deepEqual(offenders,[path.join('server','crow','crow-context.cjs')]);
- assert.deepEqual(validate(path.join('.github','skills')),{count:2,problems:[]},'repository skills validate');
+ assert.deepEqual(offenders.sort(),[path.join('server','crow','crow-context.cjs'),path.join('server','luna','luna-skills.cjs')]);
+ assert.deepEqual(validate(path.join('.github','skills')),{count:5,problems:[]},'repository skills validate');
 });
 
 // ---------- step 2 review hardening (regressions) ----------

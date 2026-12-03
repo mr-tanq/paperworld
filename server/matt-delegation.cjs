@@ -18,6 +18,8 @@ const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O).
 const directorContext=require('./director-context/recipes.cjs');
+// Luna Intelligence Stage 1: Luna Skills selector (existing Skills Engine; OFF by default).
+const {lunaSkills}=require('./luna/luna-skills.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
@@ -199,7 +201,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     await session.disconnect();session=null;
     return output;
    }
-   let route,workProposal=null,taskRequested=false,consult=null;
+   // routeAction: Matt's existing routing result (no extra model call); the explicit task context for Luna Skills.
+   let route,workProposal=null,taskRequested=false,consult=null,routeAction=null;
    const routeMethod=data.targetDirector&&data.targetDirector!=='auto'?
     'owner_selected':'ai_semantic';
    if(routeMethod==='owner_selected'){
@@ -223,6 +226,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
       persisted,workProposal:null}};
     }
     route=intent?.director||null;
+    routeAction=intent?.action||null;
     consult=intent?.consult||null;
     taskRequested=intent?.action==='build'&&
      ['listening-director','pokemon-director'].includes(route);
@@ -273,7 +277,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    if(taskRequested&&await codingIntake.available()){
     stage='task_spec';
     const specOutput=await turn(route,buildTaskPrompt({
-     message:data.message,directorId:route,memory:memoryPrompt
+     message:data.message,directorId:route,memory:memoryPrompt,
+     luna:route==='listening-director'?lunaSkills('task-planning',{task:'build'}):null
     }));
     stage='task_plan_queue';
     const task=await codingIntake.submit({
@@ -307,7 +312,10 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const director=CAPABILITIES[route];
    const crow=route==='studio-director'?crowContext('delegation'):null;
    // L12: composed from its logical layers (same bytes as before; server/director-context/).
-   const {text:directorPrompt}=directorContext.delegation({route,director,replyLanguage:data.replyLanguage,crow,
+   // Luna Skills (OFF by default): only an explicit investigate/build routing result selects a skill; an owner-
+   // selected target or an 'answer' route has no explicit task and loads nothing.
+   const luna=route==='listening-director'?lunaSkills('delegation',{task:routeAction===null?undefined:routeAction}):null;
+   const {text:directorPrompt}=directorContext.delegation({route,director,replyLanguage:data.replyLanguage,crow,luna,
     memoryText:formatDirectorMemory(memory),consultText:consultPrompt,
     dossier:route==='studio-director'?buildReferenceDossier(data.message,{memoryText:memory.text}).text:'',
     dialogue,message:data.message});

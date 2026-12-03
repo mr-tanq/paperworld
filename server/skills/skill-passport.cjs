@@ -14,7 +14,7 @@
  *  - no scores, XP, levels or estimates; no note text; no prompt or reply text. */
 const path=require('node:path');
 const {loadCatalog}=require('./skill-loader.cjs');
-const {REGISTRY,DIRECTORS,SURFACES}=require('./skill-registry.cjs');
+const {REGISTRY,DIRECTORS,SURFACES,skillsActive}=require('./skill-registry.cjs');
 const {createSupabaseGuard}=require('../supabase-identity-guard.cjs');
 const SKILLS_ROOT=path.join(__dirname,'..','..','.github','skills');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
@@ -87,9 +87,11 @@ function buildPassport({directorId,window,skills,rows,layers=null,truncated=fals
   rules:{unknownIsNull:true,usagePerSkillIsShared:true,feedbackPerSkillIsAssociated:true,noScores:true}};
 }
 // Static: the Director's skills from our loader + registry.
-function staticSkills({registry,root,directorId}){
+function staticSkills({registry,root,directorId,env=process.env}){
  const d=registry.director(directorId);
  if(!d)return null;
+ // A gated Director (Luna) shows no skills until its switch is on: assigned is not active.
+ if(!skillsActive(directorId,env))return [];
  const names=[...new Set(SURFACES.flatMap(s=>registry.assigned(directorId,s)))];
  if(!names.length)return [];
  const cat=loadCatalog(root);

@@ -29,7 +29,7 @@
 const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
 const {validateOutput,validateCase,BASIS}=require('./output-validators.cjs');
 const {loadCatalog}=require('../skill-loader.cjs');
-const {createCrowContext,skillSegments,contentSha,SKILLS_ROOT}=require('../../crow/crow-context.cjs');
+const {createCrowContext,skillSegments,contentSha,NEEDED,SKILLS_ROOT}=require('../../crow/crow-context.cjs');
 const {validate:privacyScan}=require('../../../scripts/validate-skills.cjs');
 const layout=require('../../crow/prompt-layout.cjs');
 const knowledge=require('../../project-knowledge/lost-wanderer.cjs');
@@ -223,7 +223,8 @@ function settingsFingerprint({model,modelParams,surface,datasetId,datasetSha256,
 function layerHashesFor({skill,root=SKILLS_ROOT}){
  const seg=t=>sha(canon(t));
  const out={frame:seg(layout.FRAME),'knowledge:lost-wanderer':seg(knowledge.SEGMENTS),'owner:crow':seg(owner.SEGMENTS),'safety:crow':seg(safety.SEGMENTS)};
- for(const [name,s] of loadCatalog(root).skills){if(name===skill)continue;const g=skillSegments(s);if(!g)throw Error('settings_skill_layout:'+name);out['skill:'+name]=contentSha(g)}
+ // Crow's composition only: other Directors' skills (Luna) are not layers of Crow's prompt.
+ for(const [name,s] of loadCatalog(root).skills){if(name===skill||!Object.hasOwn(NEEDED,name))continue;const g=skillSegments(s);if(!g)throw Error('settings_skill_layout:'+name);out['skill:'+name]=contentSha(g)}
  return out;
 }
 /* currentSettings({model, modelParams, surface, skill}) -> {settingsSha256, parts}

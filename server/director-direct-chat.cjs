@@ -10,6 +10,8 @@ const {createApprovedDirectorMemory,formatDirectorMemory}=require('./approved-di
 const {loadPortfolio}=require('./mike-markets-guide.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O).
 const directorContext=require('./director-context/recipes.cjs');
+// Luna Intelligence Stage 1: Luna Skills selector (existing Skills Engine; OFF by default).
+const {lunaSkills}=require('./luna/luna-skills.cjs');
 // Skills Engine V1 step 3: Crow's bible + practice, recomposed from layers (same bytes).
 const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
@@ -155,8 +157,10 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
    // L12: the prompt is composed from its logical layers (same bytes as before; see
    // server/director-context/). The composer refuses another Director's context.
+   // Luna Skills (OFF by default): direct chat has no explicit task context today, so nothing is selected (fail safe).
+   const luna=agentId==='listening-director'?lunaSkills('chat'):null;
    const {text:prompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
-    crow,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
+    crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({
@@ -177,7 +181,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      if(!mattThread)throw Error('matt_thread_missing');
      const ask=data.message.trim();
      const goal=ownerGoal(previous,ask);
-     const spec=await session.sendAndWait({prompt:buildTaskPrompt({message:goal,directorId:agentId,memory:context})});
+     const spec=await session.sendAndWait({prompt:buildTaskPrompt({message:goal,directorId:agentId,memory:context,
+      luna:agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null})});
      aiTurns=2;
      const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,
       directorId:agentId,message:goal,modelOutput:spec?.data?.content});

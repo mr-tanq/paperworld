@@ -6,7 +6,9 @@
  * NEVER adds a capability: requirements are checked by the policy. */
 const {AGENTS}=require('../../js/agents.js');
 // Where a prompt is built today (see tests/golden/prompt-capture.cjs).
-const SURFACES=Object.freeze(['chat','delegation','daily-idea','thursday-song','weekly-shop']);
+// Luna Intelligence Stage 1 (L14): 'task-planning' (the Developer task planner) and 'investigation' (Luna's review
+// in the read-only investigation) are Luna-only surfaces.
+const SURFACES=Object.freeze(['chat','delegation','daily-idea','thursday-song','weekly-shop','task-planning','investigation']);
 // Projects whose data never leaves their own Director (owner decision).
 const PRIVATE_PROJECTS=Object.freeze(['wellbeing','markets']);
 const DIRECTORS=Object.freeze(Object.fromEntries(Object.entries(AGENTS)
@@ -50,7 +52,21 @@ function createRegistry(definition){
 // V1 production registry: Crow only (step 3 pilot). Every other Director has
 // no skills and its prompts are untouched. Load order = prompt order.
 const CROW_SKILLS=['songwriting','suno-prompting'];
+// Luna Intelligence Stage 1 (L14): Luna's three skills. Assigning them does nothing on its own: Luna's selector
+// (server/luna/luna-skills.cjs) loads at most ONE, only when PAPERWORLD_LUNA_SKILLS=on (OFF by default) and the
+// engine is not off, and only for an explicit task context. Load order = prompt order.
+const LUNA_SKILLS=['investigation-diagnosis','developer-task-planning','product-improvement'];
 const REGISTRY=createRegistry({
- 'studio-director':{surfaces:{chat:CROW_SKILLS,delegation:CROW_SKILLS,'thursday-song':CROW_SKILLS}}
+ 'studio-director':{surfaces:{chat:CROW_SKILLS,delegation:CROW_SKILLS,'thursday-song':CROW_SKILLS}},
+ 'listening-director':{surfaces:{chat:LUNA_SKILLS,delegation:LUNA_SKILLS,'daily-idea':['product-improvement'],
+  'task-planning':['developer-task-planning'],investigation:['investigation-diagnosis']}}
 });
-module.exports=Object.freeze({createRegistry,REGISTRY,SURFACES,PRIVATE_PROJECTS,DIRECTORS});
+// Activation gates (code, not data): a Director whose assigned skills need an explicit switch before ANY of them
+// is used or shown as active. Luna: PAPERWORLD_LUNA_SKILLS=on (OFF by default), and the global rollback
+// PAPERWORLD_SKILLS_ENGINE=off also turns Luna's skills off. Crow has no gate (its rollback serves the legacy copy).
+const ACTIVATION=Object.freeze({'listening-director':'PAPERWORLD_LUNA_SKILLS'});
+function skillsActive(directorId,env=process.env){
+ if(!Object.hasOwn(ACTIVATION,directorId))return true;
+ return String(env[ACTIVATION[directorId]]||'').toLowerCase()==='on'&&String(env.PAPERWORLD_SKILLS_ENGINE||'').toLowerCase()!=='off';
+}
+module.exports=Object.freeze({createRegistry,REGISTRY,SURFACES,PRIVATE_PROJECTS,DIRECTORS,ACTIVATION,skillsActive});

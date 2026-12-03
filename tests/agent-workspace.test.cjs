@@ -42,5 +42,7 @@ test('real worker chain passes independently reviewable source excerpts to Direc
  const code=fs.readFileSync(require('node:path').join(__dirname,'../server/matt-worker-delegation.cjs'),'utf8');
  assert.match(code,/makeEvidencePacket\(evidence\)/);
  assert.match(code,/formatDirectorEvidence\(verifiedPacket/);
- assert.match(code,/Verify each claimed line/);
+ // Luna Intelligence Stage 1: Luna's review prompt is composed by the shared recipes (same bytes).
+ assert.match(code,/directorContext\.investigationReview\(/);
+ assert.match(fs.readFileSync(require('node:path').join(__dirname,'../server/director-context/recipes.cjs'),'utf8'),/Verify each claimed line/);
 });

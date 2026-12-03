@@ -211,9 +211,11 @@ test('L12: Dave and Mike private context stays in their own chat (never delegati
 // ---------- 5+6. evidence layer, no network / AI ----------
 test('L12: trusted evidence is its own layer with only the pre-existing owner-authenticated reads; no new retrieval',()=>{
  const ev=Object.entries(C.SOURCES).filter(([,s])=>s.layer==='trusted_evidence').map(([k])=>k).sort();
- assert.deepEqual(ev,['dave-calendar','mike-portfolio','team-snapshot']);
+ // + the read-only investigation's allowlisted repository read (pre-existing, Luna Intelligence Stage 1 composes it).
+ assert.deepEqual(ev,['dave-calendar','mike-portfolio','repo-evidence','team-snapshot']);
+ assert.deepEqual([...C.SOURCES['repo-evidence'].directors],['listening-director']);assert.deepEqual([...C.SOURCES['repo-evidence'].surfaces],['investigation-review']);
  for(const k of ev)assert.equal(C.SOURCES[k].private,true);
- // Luna: no evidence part on any surface (L9 evidence is not wired into prompts)
+ // Luna: no evidence part on chat, delegation or idea (L9 evidence is not wired into prompts)
  const luna=[R.directChat({agentId:'listening-director',profile:PROFILES['listening-director'],canDelegate:true,memoryText:formatDirectorMemory(mem()),previous:SYN.history,message:'hi'}),
   R.delegation({route:'listening-director',director:CAPABILITIES['listening-director'],memoryText:formatDirectorMemory(mem()),dialogue:'[]',message:'hi'}),
   R.idea({d:IDEA_DIRECTORS[0],notes:SYN.notes})];
@@ -257,7 +259,8 @@ test('L12: the context manifest is deterministic, sums correctly and carries no 
  // exactly these sources carry owner / user text and are never hashed; every other source is committed code text
  assert.deepEqual(Object.entries(C.SOURCES).filter(([,x])=>x.private).map(([k])=>k).sort(),
   ['approved-memory','colleague-notes','crow-reference-dossier','current-request','dave-calendar','director-report',
-   'mike-portfolio','own-earlier-work','research-request','team-snapshot','thread-history']);
+   'investigation-memory','investigation-request','mike-portfolio','own-earlier-work','planner-memory','planner-project-context',
+   'planner-request','repo-evidence','research-request','team-snapshot','thread-history','worker-report']);
  assert.ok(Object.isFrozen(m)&&Object.isFrozen(m.parts)&&Object.isFrozen(m.parts[0]));
  // the 7 layers of the L12 brief, in this order
  assert.deepEqual([...C.LAYERS],['identity','project_knowledge','approved_memory','trusted_evidence','skills','permissions','conversation']);
@@ -273,6 +276,11 @@ test('L12: every composed surface is exercised and present in its manifest (engi
   for(const d of IDEA_DIRECTORS)seen.add(R.idea({d,notes:''}).manifest.surface);
   seen.add(R.thursdaySong({crow:crowContext('thursday-song'),notes:''}).manifest.surface);
   seen.add(R.weeklyShop({}).manifest.surface);seen.add(R.dailyResearch({request:'r'}).manifest.surface);
+  // Luna Intelligence Stage 1 surfaces
+  const reg={paths:['js/'],testIds:['t'],repo:'r/r'};
+  for(const directorId of ['listening-director','pokemon-director'])seen.add(R.taskPlanning({directorId,reg,message:'mmm'}).manifest.surface);
+  seen.add(R.investigationScope({memoryPrompt:'',message:'m'}).manifest.surface);
+  seen.add(R.investigationReview({memoryPrompt:'',message:'m',files:'f',findings:'x',evidence:'e'}).manifest.surface);
  });
  assert.deepEqual([...seen].sort(),[...C.SURFACES].sort());
  // the builders call the recipes (no second, divergent prompt string left behind)
@@ -286,8 +294,14 @@ test('L12: every composed surface is exercised and present in its manifest (engi
 // ---------- 9. untouched systems ----------
 test('L12: the composer touches no L8 / L9.1 / Friends / pipeline / dry-run code path',()=>{
  const both=read('server/director-context/composer.cjs')+read('server/director-context/recipes.cjs');
- assert.ok(!/finding|task-engine|v5-|friends|dry.?run|supabase|cron|schedule/i.test(both.replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/.*$/gm,'')));
- // the Developer task prompt still gets the plain approved memory (unchanged)
- assert.match(read('server/director-direct-chat.cjs'),/buildTaskPrompt\(\{message:goal,directorId:agentId,memory:context\}\)/);
- assert.match(read('server/matt-delegation.cjs'),/buildTaskPrompt\(\{\s*message:data\.message,directorId:route,memory:memoryPrompt\s*\}\)/);
+ const code=both.replace(/\/\*[\s\S]*?\*\//g,'').replace(/\/\/.*$/gm,'');
+ // Stage 1: the recipes now hold the investigation review, whose parameter is the Worker's `findings`: check
+ // the modules they load instead (an allowlist), plus the L8 / L9 / Friends / pipeline names.
+ assert.deepEqual([...code.matchAll(/require\('([^']+)'\)/g)].map(m=>m[1]).sort(),['../../js/agents.js','../crow-songwriting-guide.cjs',
+  '../dave-coaching-guide.cjs','../director-actions.cjs','../james-shop-guide.cjs','../mike-markets-guide.cjs',
+  '../project-knowledge/luna-knowledge.cjs','./composer.cjs','node:crypto']);
+ assert.ok(!/luna-finding|finding-task|task-engine|task-dispatch|friends-|dry.?run|supabase|cron|schedule/i.test(code));
+ // the Developer task prompt still gets the plain approved memory (unchanged); Luna Skills only for Luna
+ assert.match(read('server/director-direct-chat.cjs'),/buildTaskPrompt\(\{message:goal,directorId:agentId,memory:context,/);
+ assert.match(read('server/matt-delegation.cjs'),/buildTaskPrompt\(\{\s*message:data\.message,directorId:route,memory:memoryPrompt,/);
 });

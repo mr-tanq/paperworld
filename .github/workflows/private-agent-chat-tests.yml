@@ -95,6 +95,14 @@ on:
       - 'server/director-context/**'
       - 'tests/director-context.test.cjs'
       - 'scripts/skills-golden.cjs'
+      # Luna Intelligence Stage 1 (L13 + L14): Luna Skills, behaviour baselines, autonomy contracts.
+      - 'server/luna/**'
+      - 'server/autonomy/**'
+      - 'tests/luna-skills.test.cjs'
+      - 'tests/luna-behavior.test.cjs'
+      - 'tests/autonomy-contracts.test.cjs'
+      - 'tests/fixtures/luna-behavior-baselines.json'
+      - 'scripts/luna-behavior-golden.cjs'
       # Skills Engine V1 step 2: skills, loader/registry/policy/router, validator.
       - '.github/skills/**'
       - 'server/skills/**'
@@ -351,6 +359,9 @@ jobs:
             tests/skills-golden-prompts.test.cjs \
             tests/luna-knowledge.test.cjs \
             tests/director-context.test.cjs \
+            tests/luna-skills.test.cjs \
+            tests/luna-behavior.test.cjs \
+            tests/autonomy-contracts.test.cjs \
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
