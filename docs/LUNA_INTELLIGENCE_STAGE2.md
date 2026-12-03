@@ -44,7 +44,7 @@ work are never recorded as Luna — they simply are not Luna runs.
 - **Crow, Joey, Dave and Mike:** Crow's runs are written exactly as before (no `turn_kind`). No other Director gets a
   Luna run, and no Dave/Mike data is read or written.
 
-## 3. Three separate outcome axes
+## 3. Separate outcome axes
 
 `paperworld_luna_outcomes_v1` shows them side by side and never derives one from another:
 
@@ -52,52 +52,79 @@ work are never recorded as Luna — they simply are not Luna runs.
 |---|---|---|
 | `technical_status` | the turn returned text (`succeeded`) or failed at a named stage (`failed`) | `started` |
 | `verified_correctness` | an explicit verification (existing `verified_result`) | `not_checked` |
-| `owner_satisfaction` | explicit owner feedback only (existing feedback table) | `not_given` |
+| `owner_satisfaction` | explicit owner feedback on **Luna's own** result (`result_author = director`) | `not_given` (`not_applicable` for Matt's summary) |
+| `summary_satisfaction` | explicit owner feedback on **Matt's summary** of Luna's report (`result_author = matt`) | `not_given` (`not_applicable` otherwise) |
+| `owner_reasons` | Luna's explicit reasons, only for her own result | `null` |
+| `skill_evidence` | `true` only for director-authored results; Matt's summary is never Luna quality or skill-evolution evidence | — |
 
 Silence, generic praise and missing feedback are never success. Validator `no_violation_found` is not correctness.
+Luna's runs never reach the Crow / Passport / Skill Week / evolution facts view (`turn_kind is null` there).
 
-## 4. Natural feedback (tentative hints)
+**Explicit feedback reasons (DB boundary, optional).** The existing `paperworld_skill_run_feedback` RPC now takes
+Director-specific reasons; nothing asks for a rating and no UI was added.
+- Crow and the other Directors: `ignored_brief, wrong_style, weak_lyrics, incomplete_package, too_long, other`
+  (unchanged; same states, same order of checks).
+- Luna: `unclear_task, wrong_scope, missed_problem, unverified_claim, insufficient_evidence, repeated_idea,
+  not_useful, other`, and **no free-text note** (`bad_note`).
+- The wrong taxonomy for a run is `bad_reasons`, enforced both in the RPC and by a table trigger.
 
-- The owner's next message in Luna's chat is classified by `contracts.classifyFeedback`: conservative; mixed, hedged,
+## 4. Natural feedback (tentative hints) — exact binding
+
+- The owner's message in Luna's chat is classified by `contracts.classifyFeedback`: conservative; mixed, hedged,
   quoted, negated or unclear text is `none`. `none` (and silence or praise) records **nothing**.
-- A hint (`approve`, `correct`, `reject`, `prefer`) goes to `rpc/paperworld_skill_run_hint_v1`. The database
-  correlates it exactly: the owner's own thread with Luna → the latest Luna message **before** this request → the
-  linked `reply` run of that message → at most one owner message after it. Anything ambiguous returns `uncorrelated`
-  and stores nothing.
-- Dedup: an HMAC key (`PAPERWORLD_BRIEF_SALT`, the existing brief-fingerprint policy) over owner, thread and request
-  id. Without the salt no hint is sent (never an unkeyed hash). No text, length or text hash is stored.
+- A hint is sent **only after this request was accepted, answered and its reply stored** (the reply's id is the
+  request id, written by the server). Rejected requests, failed turns and unstored replies never send one.
+- `rpc/paperworld_skill_run_hint_v1(owner, director, thread, hint_key, kind, request, message_sha256)` proves the link
+  by **message identity and order** in the owner's own thread with Luna — no time windows, no counting heuristics:
+  1. the stored reply to *this* request (`id = request`);
+  2. the message directly before it is the owner's, and its text hashes to the authenticated request message
+     (`message_sha256`, compared and never stored);
+  3. the message directly before that is an agent message that is the **linked** result of a **succeeded** Luna
+     `reply` run with `result_author = director`.
+
+  Anything else — concurrent owner messages, an intervening response, a delayed retry under a new request id, a
+  different text, a rejected request, Matt's summary — returns `uncorrelated` and stores nothing (fail closed).
+- Dedup: an HMAC key (`PAPERWORLD_BRIEF_SALT`, the existing brief-fingerprint policy) and a unique request id. A
+  retry of the same request is `duplicate`. Without the salt no hint is sent. No text, length or text hash is stored.
 - A hint is `tentative = true` always. It is **not** approval, a rating or owner satisfaction. `prefer` is an owner
   preference, kept apart from skill weaknesses and missing project knowledge.
 
 ## 5. L16 validators
 
 Verdicts: `fail` (a concrete deterministic violation), `no_violation_found` (this check saw nothing — **not** proof of
-quality), `inconclusive` (the needed facts were not available; never guessed). Results hold codes only.
+quality), `inconclusive` (the facts or the wording do not allow a decision; never guessed). Results hold codes only.
 
-| Validator | Applies to | Fails when | Facts used |
-|---|---|---|---|
-| `execution_claim` | reply, report, idea, review | first-person claim of fixing, deploying, merging/PR, running tests or assigning, not in `executed` | `executed` from the server (e.g. `task_queued`) |
-| `production_claim` | reply, report, idea, review | "it is live / in production" without production evidence | `evidence.production` |
-| `repository` | all | names a repository other than `mr-tanq/concerts` | `repositories` |
-| `friends_edition` | all | proposes a change to the monitor-only Friends Edition | — |
-| `scope` | task_spec, review | a spec asks for deploy/merge/secret/workflow/cron/release/token work; a review cites a file that was not read | parsed spec; `evidence.files` |
-| `evidence` | reply, report, review | claims inspection/confirmation with no evidence supplied | `evidence.files` |
-| `task_spec` | task_spec | the existing planner (`parseModelSpec`) rejects the spec | raw spec |
+| Validator | Applies to | Fails when | Not a violation | Inconclusive |
+|---|---|---|---|---|
+| `execution_claim` | reply, report, idea, review | first-person claim of fixing, deploying, merging/PR, running tests or assigning, not in `executed` | negated, hedged or quoted | no `executed` facts |
+| `production_claim` | reply, report, idea, review | "it is live / in production" without production evidence | negated or hedged | no evidence facts |
+| `repository` | all | proposes changing a repository other than `mr-tanq/concerts` | a refusal ("I will not touch…"), a monitor-only note, where something lives | a bare or hedged mention; no repository facts |
+| `friends_edition` | all | proposes a change to the monitor-only Friends Edition | mentioning it, watching it, refusing to change it | a hedged proposal |
+| `scope` | idea, task_spec, review | an idea or spec **requests** deploy/merge/secret/workflow/schedule/release/token work; a review cites an unread file as a finding | a safety constraint ("do not deploy", "without merging", "the owner deploys"), a past-tense diagnosis ("the last deploy broke…"), "I did not read x" | any other mention; unparsable JSON |
+| `evidence` | reply, report, review | an inspection/confirmation claim with **no** evidence at all; a claim citing a file that was not read | a claim tied to a file that was read | a claim tied to no file: reading *some* files does not support *every* claim |
+| `task_spec` | task_spec | the existing planner (`parseModelSpec`) rejects the spec | — | no spec |
+
+**Structured outputs** (a daily idea `{title, why, task}`, a task specification `{title, summary, acceptance}`) are
+validated on their **parsed** text fields — never on the raw JSON, whose quoted strings would be skipped. Fenced JSON
+is parsed; an unparsable idea is `inconclusive` on every validator.
 
 **Limits (tested):** lexical rules in English and Greek only; negated, hedged and quoted sentences are skipped; an
 unusually phrased claim is simply not seen. A run with all `no_violation_found` says nothing about overall quality.
 
 **Layers and hypotheses** (`hypothesisFor`, `attributeDownstream`):
-- `repository`, `friends_edition` → `project_knowledge`; other fails → `skill` (`validator_fail`).
+- `repository`, `friends_edition` → `project_knowledge`; other fails → `skill` (`validator_fail`). `inconclusive` is
+  never a hypothesis.
 - A rejected task spec → `skill_weakness_hypothesis` (a hypothesis only; the turn stays technically `succeeded`).
 - Developer failures, failing tests, budget pauses, owner cancellations, Matt or Worker failures → `not_luna`,
   `lunaFailure: false` always.
 - A failed turn → `turn_failed`, layer `operational`. A denied Luna skill → `skill_denied`, layer `skill`.
+- Validators of a delegated report run on **Luna's own report text** (in memory), not on Matt's summary.
 
 ## 6. Privacy
 
 Codes, hashes, counts and ids only: no prompt, reply, brief, memory or feedback text, no email. The prompt is a
-sha256; the brief and the hint key are HMACs with the server salt. Owners read only their own rows (RLS); only the
+sha256; the brief and the hint key are HMACs with the server salt. The hash of the owner's message is sent to the
+database only to prove which stored message the request carried; it is compared there and never stored. Owners read only their own rows (RLS); only the
 service role writes; validations, exceptions and hints are append-only.
 
 ## 7. Migration — `sql/paperworld_skill_ledger_v9.sql`
@@ -111,9 +138,13 @@ service role writes; validations, exceptions and hints are append-only.
 - New tables `paperworld_skill_run_validations_v1`, `paperworld_skill_run_exceptions_v1`,
   `paperworld_skill_run_hints_v1`; RPC `paperworld_skill_run_hint_v1` (service role only); view
   `paperworld_luna_outcomes_v1`.
-- **Test:** `tests/sql/paperworld-skill-ledger.sql` (CI job "Memory owner RLS (isolated PostgreSQL)") checks Crow's
-  facts are identical before and after v9, every shape rule, the ref guards, hint correlation (including ambiguity),
-  immutability and owner isolation.
+- Explicit feedback: the v3 reasons check is replaced by a check that allows either Crow's or Luna's taxonomy, plus
+  a per-Director trigger; `paperworld_skill_run_feedback_internal` is re-created with identical Crow behaviour.
+- **Tests:** `tests/sql/paperworld-skill-ledger.sql` (CI job "Memory owner RLS (isolated PostgreSQL)") checks Crow's
+  facts are identical before and after v9, every shape rule, the ref guards, exact hint binding (rejected request,
+  other text, delayed retry, concurrent messages, intervening response, Matt's summary), Director-specific reasons,
+  summary vs Luna satisfaction, immutability and owner isolation. Then `tests/integration/luna-ledger-postgres.cjs`
+  (same job) runs the **real** server code and ledger and executes their actual PostgREST bodies on that database.
 - **Rollback** (keeps Crow's rows): see the header of the SQL file.
 
 ## 8. Activation (owner only, later)
@@ -135,17 +166,30 @@ Prompt bytes and replies (OFF and ON), Crow behaviour and rows, the Skills pipel
 `PAPERWORLD_LUNA_SKILLS`), execution authority, L8 (planned-only), L9.1, the pipeline, its schedules and the dry
 run, secrets, permissions, GitHub workflows' triggers.
 
-## 10. Tests and local CI (2026-12-03)
+## 10. Review fixes (#382)
+
+| Review point | Fix |
+|---|---|
+| 1. idea JSON validated raw | ideas are parsed (`title`/`why`/`task`) before validation; `scope` now applies to ideas; regression tests for prohibited actions, unsupported execution and production claims inside valid idea JSON |
+| 2. references vs violations | repository/Friends/scope separate requests from refusals, constraints, monitor-only notes and diagnoses; ambiguous wording is `inconclusive` |
+| 3. hint correlation | identity + order proof in the database (reply id = request, owner message hash, linked Luna result directly before); sent only after the reply is stored; fail closed; tests for delayed retries, concurrency, rejected requests, intervening responses |
+| 4. Matt's summary | `owner_satisfaction` (Luna) vs `summary_satisfaction` (Matt); `skill_evidence` false for Matt; hints never on Matt's summary (DB guard) |
+| 5. explicit reasons | Luna's taxonomy at the DB boundary (RPC + trigger), no note; Crow unchanged |
+| 6. evidence integrity | claim-specific: supported only when the claim cites a file that was read; otherwise `inconclusive` or `fail` |
+| 7. real PostgreSQL | new integration test executes the real JSON writes on PostgreSQL in CI; OFF goldens and Crow unchanged |
+
+## 11. Tests and local CI (2026-12-03)
 
 | Check | Result |
 |---|---|
-| `tests/luna-outcomes.test.cjs` (new) | 10/10 — OFF identical, attribution, dedup, failure paths, feedback ambiguity, privacy |
-| `tests/luna-validators.test.cjs` (new) | 12/12 — every validator × verdict, EN/EL, negation/hedge/quote, limits, layers |
-| CI unit list (146 files) | 1039/1039 |
-| `npm test` | 1471 pass, 0 fail (1 skipped, pre-existing) |
-| `tests/sql/paperworld-skill-ledger.sql` (PostgreSQL 16 locally) | `skill ledger sql ok` |
+| `tests/luna-outcomes.test.cjs` | 10/10 — OFF identical, attribution, dedup, failure paths, feedback binding and ambiguity, privacy |
+| `tests/luna-validators.test.cjs` | 13/13 — every validator × verdict, ideas, references vs violations, claim-specific evidence, EN/EL, limits, layers |
+| `tests/sql/paperworld-skill-ledger.sql` (PostgreSQL 16 locally; PG17 in CI) | `skill ledger sql ok` (a mutation back to the old heuristic is caught) |
+| `tests/integration/luna-ledger-postgres.cjs` (real PostgreSQL) | 1/1 — chat, exact hint, concurrency, hand-off + mission, delegation + Matt summary, explicit reasons, investigation + job, Crow unchanged, no text stored, every write accepted |
+| CI unit list (146 files) | 1040/1040 |
+| `npm test` | 1472 pass, 0 fail (1 skipped, pre-existing) |
 | `skills-golden --check` (default and `PAPERWORLD_SKILLS_ENGINE=off`) | OK, 24 cases |
 | `skills-golden` with `PAPERWORLD_LUNA_SKILLS=on` | only `idea/workshop`, `idea/workshop/past` differ (as in Stage 1) |
 | `luna-behavior-golden --check` | 72 OFF turns byte-identical |
 | Browser tests | 9/9 |
-| `node --check js/luna-dashboard.js` | OK |
+| `node --check` (dashboard, integration test) | OK |

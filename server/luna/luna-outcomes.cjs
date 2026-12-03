@@ -22,8 +22,10 @@
  *
  * Natural feedback: the owner's next message in Luna's chat may carry a TENTATIVE hint (contracts.classifyFeedback:
  * conservative, mixed or unclear text is 'none'). 'none', silence and generic praise record nothing. A hint is never
- * approval, a rating or owner satisfaction. The database correlates it exactly (owner, thread, linked result) and
- * dedups it with an HMAC key built from the server salt (PAPERWORLD_BRIEF_SALT, the brief-fingerprint policy).
+ * approval, a rating or owner satisfaction. It is sent only after the request's reply was stored; the database then
+ * proves the link by message identity and order (reply -> this owner message -> Luna's linked result) or stores
+ * nothing, and dedups it with an HMAC key built from the server salt (PAPERWORLD_BRIEF_SALT, the brief-fingerprint
+ * policy). Hints concern only Luna's own chat replies, never Matt's summary of her delegated report.
  * No routine notification: exceptions are only RECORDED for later reviewed reporting. */
 const crypto=require('node:crypto');
 const {ledger:defaultLedger}=require('../skills/outcome-ledger.cjs');
@@ -99,8 +101,9 @@ function createLunaOutcomes({ledger=defaultLedger,env=process.env,warn=(...a)=>c
     exception(kind,layer,reason){exception(kind,layer,reason);flush([])}});
   }catch(_){return NOOP_RUN}
  }
- // The owner's next message in Luna's own chat: a tentative hint, correlated by the database, or nothing.
- async function feedback({ownerId,threadId,requestId,text,before}={}){
+ // The owner's message in Luna's own chat, called only after this request's reply was stored: a tentative hint,
+ // bound by the database to the exact preceding linked result (identity and order), or nothing.
+ async function feedback({ownerId,threadId,requestId,text}={}){
   try{
    if(!on())return 'disabled';
    const kind=classifyFeedback(text);
@@ -108,7 +111,9 @@ function createLunaOutcomes({ledger=defaultLedger,env=process.env,warn=(...a)=>c
    const key=hintKey({salt:env.PAPERWORLD_BRIEF_SALT,ownerId,threadId,requestId});
    if(!key)return 'no_salt';// never an unkeyed fingerprint
    if(typeof ledger.hint!=='function')return 'unavailable';
-   return await ledger.hint({ownerId,directorId:LUNA,threadId,hintKey:key,kind,before});
+   // the hash only proves to the database which stored owner message this request carried; it is not stored
+   const messageSha256=crypto.createHash('sha256').update(String(text).trim(),'utf8').digest('hex');
+   return await ledger.hint({ownerId,directorId:LUNA,threadId,hintKey:key,kind,requestId,messageSha256});
   }catch(_){return 'unavailable'}
  }
  return Object.freeze({begin,feedback,enabled:on});

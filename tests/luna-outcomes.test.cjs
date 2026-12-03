@@ -6,6 +6,7 @@ const crypto=require('node:crypto');
 const {createOutcomeLedger,drainLedgers}=require('../server/skills/outcome-ledger.cjs');
 const {createLunaOutcomes,hintKey,skillContext}=require('../server/luna/luna-outcomes.cjs');
 const {lunaSkills}=require('../server/luna/luna-skills.cjs');
+const {sdk,memoryOf}=require('./helpers/luna-fakes.cjs');
 const OWNER='11111111-1111-4111-8111-111111111111',OTHER='99999999-9999-4999-8999-999999999999';
 const THREAD='22222222-2222-4222-8222-222222222222',MATT_THREAD='44444444-4444-4444-8444-444444444444';
 const REQ='33333333-3333-4333-8333-333333333333',REQ2='55555555-5555-4555-8555-555555555555';
@@ -37,28 +38,6 @@ function network({fail=false,hintState='recorded',routes=()=>undefined}={}){
  };
  return {calls,fetcher};
 }
-// Fake SDK: every model call emits its usage event TWICE plus a checkpoint replay (dedup), and the session reports
-// its cumulative totals (reconciliation). The n-th model call of the whole request has usage id call-n.
-function sdk(replies,{failAt=null}={}){
- const prompts=[];let n=0;
- const factory=async()=>({start:async()=>{},stop:async()=>{},
-  listModels:async()=>[{id:'test-model',billing:{tokenPrices:{inputPrice:1,outputPrice:2,batchSize:1000}}}],
-  createSession:async()=>{
-   const listeners=new Set();let calls=0;
-   return {on(type,fn){if(type!=='assistant.usage')return()=>{};listeners.add(fn);return()=>listeners.delete(fn)},
-    rpc:{usage:{getMetrics:async()=>({modelMetrics:{'test-model':{requests:{count:calls}}},totalNanoAiu:calls*1000})}},
-    sendAndWait:async({prompt})=>{
-     const i=n++;prompts.push(prompt);
-     if(failAt===i)throw Error('synthetic_model_failure');
-     calls++;
-     const ev={type:'assistant.usage',id:'ev-'+i,data:{apiCallId:'call-'+i,model:'test-model',inputTokens:10,outputTokens:5,
-      copilotUsage:{totalNanoAiu:1000}}};
-     for(const fn of [...listeners]){fn(ev);fn(ev);fn({...ev,checkpoint:true})}
-     return {data:{content:replies[Math.min(i,replies.length-1)]}};
-    },disconnect:async()=>{}};
-  }});
- return {factory,prompts};
-}
 function recorder(net,env=ON){
  const ledger=createOutcomeLedger({fetcher:net.fetcher,secret:'sb_secret_SYNTHETIC_TEST_ONLY',env:{},warn:()=>{}});
  return {ledger,outcomes:createLunaOutcomes({ledger,env,warn:()=>{}})};
@@ -81,7 +60,6 @@ function runsOf(calls){
 }
 const lunaRuns=calls=>runsOf(calls).filter(r=>r.row.turn_kind);
 const ledgerCalls=calls=>calls.filter(c=>/paperworld_skill_/.test(c.url));
-const memoryOf=(actor,projectId)=>({actor,projectId,untrustedContent:true,capabilitiesGranted:[],text:'SYNTHETIC NOTE',included:1});
 
 async function chat({net,outcomes,ledger,agentId='listening-director',message='What should we improve next?',reply='Synthetic Luna reply.',
  canDelegate=false,spec=SPEC_OK,requestId=REQ,failAt=null,persist=true}){
@@ -91,7 +69,7 @@ async function chat({net,outcomes,ledger,agentId='listening-director',message='W
   guard:{authenticate:async()=>({ownerId:OWNER}),ownsThread:async()=>true},
   memoryLoader:{load:async a=>memoryOf(a.actor,{'listening-director':'workshop','studio-director':'studio','pokemon-director':'pokemon'}[a.actor])},
   threadRecall:{load:async()=>({text:'',messageCount:0})},
-  replyPersistence:{save:async()=>persist},
+  replyPersistence:{save:async()=>{net.calls.push({url:'local:reply_saved',method:'SAVE'});return persist}},
   taskIntake:{available:async()=>canDelegate,submit:async({requestId:r})=>({state:'planned',missionId:r,title:'Synthetic task'})},
   mattThreadLookup:async()=>MATT_THREAD,fetcher:net.fetcher,outcomeLedger:ledger,lunaOutcomes:outcomes,
   budgetVerified:()=>true,clock:()=>Date.parse('2026-12-01T10:00:00Z'),clientFactory:s.factory});
@@ -359,15 +337,37 @@ test('natural feedback: tentative hints only, exact correlation in the database,
   if(kind===null){assert.equal(hints.length,0,message);continue}
   assert.equal(hints.length,1,message);
   const b=hints[0].body;
-  assert.deepEqual(Object.keys(b).sort(),['p_before','p_director','p_hint_key','p_kind','p_owner','p_thread']);
-  assert.deepEqual([b.p_owner,b.p_director,b.p_thread,b.p_kind],[OWNER,'listening-director',THREAD,kind]);
+  assert.deepEqual(Object.keys(b).sort(),['p_director','p_hint_key','p_kind','p_message_sha256','p_owner','p_request','p_thread']);
+  assert.deepEqual([b.p_owner,b.p_director,b.p_thread,b.p_kind,b.p_request],[OWNER,'listening-director',THREAD,kind,REQ],
+   'bound to THIS request, whose stored reply has the request id');
   assert.equal(b.p_hint_key,hintKey({salt:SALT,ownerId:OWNER,threadId:THREAD,requestId:REQ}));
-  assert.equal(b.p_before,'2026-12-01T10:00:00.000Z','only replies stored BEFORE this request can be correlated');
+  assert.equal(b.p_message_sha256,crypto.createHash('sha256').update(message.trim()).digest('hex'),'proof of which owner message');
   assert.ok(!JSON.stringify(net.calls).includes(message),'no feedback text anywhere');
+  const order=net.calls.map(c=>c.url);
+  assert.ok(order.indexOf('local:reply_saved')>=0&&order.findIndex(u=>u.includes('/rpc/'))>order.indexOf('local:reply_saved'),
+   'sent only after the reply was stored: the database needs it to prove the order');
  }
  // a retried owner message has the same key (the database stores it once); another message another key
  assert.equal(hintKey({salt:SALT,ownerId:OWNER,threadId:THREAD,requestId:REQ}),hintKey({salt:SALT,ownerId:OWNER,threadId:THREAD,requestId:REQ}));
  assert.notEqual(hintKey({salt:SALT,ownerId:OWNER,threadId:THREAD,requestId:REQ}),hintKey({salt:SALT,ownerId:OTHER,threadId:THREAD,requestId:REQ}));
+ // a request that is rejected, fails, or whose reply is not stored: no hint at all (nothing can be proven)
+ for(const o of [{persist:false},{failAt:0}]){
+  const net=network();const rec=recorder(net);
+  await chat({net,...rec,message:'Λάθος',...o});
+  assert.equal(net.calls.filter(c=>c.url.includes('/rpc/')).length,0,JSON.stringify(o));
+ }
+ {
+  const net=network();const rec=recorder(net);
+  const {makeDirectorChat,CONSENT}=require('../server/director-direct-chat.cjs');
+  const api=makeDirectorChat({oauth:{getLinkedToken:()=>'gho_TEST123456789'},guard:{authenticate:async()=>({ownerId:OWNER}),ownsThread:async()=>true},
+   memoryLoader:{load:async a=>memoryOf(a.actor,'workshop')},threadRecall:{load:async()=>({text:'',messageCount:0})},
+   replyPersistence:{save:async()=>true},taskIntake:{available:async()=>false},fetcher:net.fetcher,outcomeLedger:rec.ledger,
+   lunaOutcomes:rec.outcomes,budgetVerified:()=>false,clientFactory:sdk(['x']).factory});
+  const r=await api.handle({headers:HEADERS,body:JSON.stringify({agentId:'listening-director',threadId:THREAD,requestId:REQ,message:'Λάθος',consent:CONSENT})});
+  await settled();
+  assert.equal(r.status,403);
+  assert.equal(net.calls.filter(c=>c.url.includes('/rpc/')).length,0,'a rejected request records nothing');
+ }
  // no salt: never an unkeyed fingerprint, nothing sent
  let net=network();let rec=recorder(net,{PAPERWORLD_LUNA_OUTCOMES:'on'});
  await chat({net,...rec,message:'Λάθος'});
@@ -381,6 +381,8 @@ test('natural feedback: tentative hints only, exact correlation in the database,
  // what the database answers is only passed on; uncorrelated stores nothing (SQL test covers the rules)
  net=network({hintState:'uncorrelated'});rec=recorder(net);
  assert.equal(await rec.outcomes.feedback({ownerId:OWNER,threadId:THREAD,requestId:REQ,text:'Λάθος'}),'uncorrelated');
+ net=network({hintState:'surprise'});rec=recorder(net);
+ assert.equal(await rec.outcomes.feedback({ownerId:OWNER,threadId:THREAD,requestId:REQ,text:'Λάθος'}),'unavailable','unknown answers are not trusted');
  assert.equal(await rec.outcomes.feedback({ownerId:OWNER,threadId:THREAD,requestId:REQ,text:''}),'no_hint','silence');
 });
 

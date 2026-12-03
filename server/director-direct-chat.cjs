@@ -99,10 +99,6 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    if(!await identity.ownsThread({ownerId,threadId:data.threadId,agentId,token}))
     return deny(404,'director_thread_not_found');
   }catch(_){return deny(401,'unauthorized')}
-  // L15 (OFF by default): this owner message may react to Luna's previous reply. Only a TENTATIVE hint, correlated
-  // exactly by the database (owner, this thread, the linked reply before this request); never awaited, never a verdict.
-  if(agentId==='listening-director')outcomes.feedback({ownerId,threadId:data.threadId,requestId:data.requestId,
-   text:data.message,before:new Date(clock()).toISOString()}).catch(()=>{});
   if(typeof budgetVerified!=='function'||await budgetVerified({ownerId})!==true)
    return deny(403,'verify_github_zero_overage_budget');
   const githubToken=oauth.getLinkedToken({ownerId});
@@ -247,6 +243,12 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
    run?.link({messageId:data.requestId,persisted});
    lunaRun?.link({messageId:data.requestId,persisted});
+   // L15 (OFF by default): this owner message may react to Luna's previous reply. Only once this request was
+   // accepted, answered and its reply STORED (its id is the request id) can the database prove the link: that reply
+   // directly follows this owner message, which directly follows Luna's linked result. Only a TENTATIVE hint; never
+   // awaited, never a verdict. Rejected or failed requests never get here.
+   if(agentId==='listening-director'&&persisted)
+    outcomes.feedback({ownerId,threadId:data.threadId,requestId:data.requestId,text:data.message}).catch(()=>{});
    return {status:200,body:{agentId,content:content.trim().slice(0,6000),
     executed:true,model:priced[0].id,requestId:data.requestId,
     persisted,persistedExcerpt:persisted&&content.trim().length>

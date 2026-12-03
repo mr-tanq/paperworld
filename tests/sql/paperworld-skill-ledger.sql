@@ -1183,6 +1183,9 @@ DO $$ BEGIN
  ASSERT NOT EXISTS((SELECT * FROM facts_before) EXCEPT (SELECT * FROM public.paperworld_skill_run_facts_v1)),'v9 removed a Crow fact';
  ASSERT NOT EXISTS((SELECT * FROM public.paperworld_skill_run_facts_v1) EXCEPT (SELECT * FROM facts_before)),'v9 added a fact';
 END $$;
+-- the server's hash of the authenticated request message (compared by the RPC, never stored)
+CREATE SCHEMA test_luna;CREATE FUNCTION test_luna.h(t text) RETURNS text LANGUAGE sql IMMUTABLE AS $$ SELECT encode(sha256(convert_to(btrim(t),'UTF8')),'hex') $$;
+GRANT USAGE ON SCHEMA test_luna TO service_role;
 SET ROLE service_role;
 DO $$
 DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';O2 constant uuid:='22222222-2222-4222-8222-222222222222';
@@ -1194,6 +1197,18 @@ DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';O2 constant uui
  M1 constant uuid:='e9e9e9e9-0000-4000-8000-000000000001';M2 constant uuid:='e9e9e9e9-0000-4000-8000-000000000002';
  P1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000001';P2 constant uuid:='f9f9f9f9-0000-4000-8000-000000000002';
  J1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000003';X1 constant uuid:='f9f9f9f9-0000-4000-8000-000000000004';
+ T3 constant uuid:='c9c9c9c9-0000-4000-8000-000000000004';T4 constant uuid:='c9c9c9c9-0000-4000-8000-000000000005';
+ R6 constant uuid:='d9d9d9d9-0000-4000-8000-000000000006';R7 constant uuid:='d9d9d9d9-0000-4000-8000-000000000007';
+ RD constant uuid:='d9d9d9d9-0000-4000-8000-00000000000d';
+ M3 constant uuid:='e9e9e9e9-0000-4000-8000-000000000003';M4 constant uuid:='e9e9e9e9-0000-4000-8000-000000000004';
+ X2 constant uuid:='e9e9e9e9-0000-4000-8000-0000000000f2';
+ H1 constant uuid:='a9a9a9a9-0000-4000-8000-000000000001';H2 constant uuid:='a9a9a9a9-0000-4000-8000-000000000002';
+ H3 constant uuid:='a9a9a9a9-0000-4000-8000-000000000003';H4 constant uuid:='a9a9a9a9-0000-4000-8000-000000000004';
+ H5 constant uuid:='a9a9a9a9-0000-4000-8000-000000000005';
+ Q0 constant uuid:='b9b9b9b9-0000-4000-8000-000000000000';Q1 constant uuid:='b9b9b9b9-0000-4000-8000-000000000001';
+ Q2 constant uuid:='b9b9b9b9-0000-4000-8000-000000000002';Q3 constant uuid:='b9b9b9b9-0000-4000-8000-000000000003';
+ Q4 constant uuid:='b9b9b9b9-0000-4000-8000-000000000004';Q5 constant uuid:='b9b9b9b9-0000-4000-8000-000000000005';
+ Q6 constant uuid:='b9b9b9b9-0000-4000-8000-000000000006';
  k text;r jsonb;
 BEGIN
  INSERT INTO public.paperworld_agent_threads VALUES (T1,O1,'listening-director'),(TM,O1,'matt'),(T2,O2,'listening-director');
@@ -1264,29 +1279,84 @@ BEGIN
   RAISE EXCEPTION 'ref changed'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
  BEGIN UPDATE public.paperworld_skill_runs_v1 SET result_ref_kind='proposal',result_ref_id=P1 WHERE run_id=R5;
   RAISE EXCEPTION 'two idea runs on one proposal'; EXCEPTION WHEN unique_violation THEN NULL; END;
- -- tentative hints: exact correlation, dedup, ambiguity stores nothing
+ -- tentative hints: exact correlation by message identity and order; anything else stores nothing
+ -- A: R1's reply M1 (4 min ago). The owner's message, then the server's stored reply to that request (id = request).
  k:=repeat('1',64);
- ASSERT public.paperworld_skill_run_hint_v1(O2,'listening-director',T1,k,'reject')->>'state'='uncorrelated','other owner';
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',TM,k,'reject')->>'state'='uncorrelated','Matt thread';
- ASSERT public.paperworld_skill_run_hint_v1(O1,'studio-director',T1,k,'reject')->>'state'='invalid','pilot is Luna only';
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'none')->>'state'='invalid','none is never stored';
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',now()-interval '10 minutes')->>'state'='uncorrelated','before the reply';
- INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'human','synthetic');
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject')->>'state'='recorded';
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject')->>'state'='duplicate','retry';
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES
+  (H1,T1,O1,'human','  Λάθος ',now()-interval '3 minutes'),(Q1,T1,O1,'agent','synthetic',now()-interval '2 minutes');
+ ASSERT public.paperworld_skill_run_hint_v1(O2,'listening-director',T1,k,'reject',Q1,test_luna.h('Λάθος'))->>'state'='uncorrelated','other owner';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',TM,k,'reject',Q1,test_luna.h('Λάθος'))->>'state'='uncorrelated','Matt thread';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'studio-director',T1,k,'reject',Q1,test_luna.h('Λάθος'))->>'state'='invalid','pilot is Luna only';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'none',Q1,test_luna.h('Λάθος'))->>'state'='invalid','none is never stored';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',Q1,'x')->>'state'='invalid';
+ -- a rejected or failed request has no stored reply: nothing to prove
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',Q0,test_luna.h('Λάθος'))->>'state'='uncorrelated','rejected request';
+ -- another text than the authenticated request message
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',Q1,test_luna.h('Σωστό'))->>'state'='uncorrelated','other text';
+ -- the owner message is not the reply's predecessor when the request id is another agent message (M1)
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',M1,test_luna.h('Λάθος'))->>'state'='uncorrelated';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',Q1,test_luna.h('Λάθος'))->>'state'='recorded';
+ ASSERT (SELECT run_id FROM public.paperworld_skill_run_hints_v1 WHERE hint_key=k)=R1,'bound to the preceding linked result';
+ -- delayed retry of the same request (same key, or a new key for the same request): stored once
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,k,'reject',Q1,test_luna.h('Λάθος'))->>'state'='duplicate','retry';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('2',64),'approve',Q1,test_luna.h('Λάθος'))->>'state'='duplicate','same request';
+ -- a delayed retry under a NEW request id, after the first reply: its predecessor is a reply, not the owner message
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES (Q2,T1,O1,'agent','synthetic',now()-interval '1 minute');
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('3',64),'reject',Q2,test_luna.h('Λάθος'))->>'state'='uncorrelated','late retry';
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
  ASSERT (SELECT tentative_hints FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='{"reject":1}'::jsonb;
  ASSERT (SELECT owner_satisfaction FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)='not_given','a hint is not satisfaction';
- INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'human','synthetic');
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('2',64),'approve')->>'state'='uncorrelated','two owner messages: ambiguous';
- -- a newer agent message that is not a linked Luna reply: nothing to correlate
- INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content) VALUES (gen_random_uuid(),T1,O1,'agent','synthetic');
- ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T1,repeat('3',64),'approve')->>'state'='uncorrelated';
+ -- B: concurrent messages. Two owner messages after Luna's reply, then two replies: neither can be bound.
+ INSERT INTO public.paperworld_agent_threads VALUES (T3,O1,'listening-director');
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at)
+  VALUES (R6,O1,'listening-director','chat','on','reply','director',now()-interval '10 minutes');
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES
+  (M3,T3,O1,'agent','synthetic',now()-interval '9 minutes'),(H2,T3,O1,'human','first',now()-interval '8 minutes'),
+  (H3,T3,O1,'human','second',now()-interval '7 minutes'),(Q3,T3,O1,'agent','synthetic',now()-interval '6 minutes'),
+  (Q4,T3,O1,'agent','synthetic',now()-interval '5 minutes');
+ UPDATE public.paperworld_skill_runs_v1 SET technical_status='succeeded',finished_at=now(),result_message_id=M3,result_kind='director_reply' WHERE run_id=R6;
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T3,repeat('4',64),'reject',Q3,test_luna.h('first'))->>'state'='uncorrelated','concurrent: first';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T3,repeat('4',64),'reject',Q3,test_luna.h('second'))->>'state'='uncorrelated','concurrent: second';
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T3,repeat('4',64),'reject',Q4,test_luna.h('second'))->>'state'='uncorrelated','concurrent: later reply';
+ -- C: an intervening response (an agent message that is not a linked Luna reply) between her result and the owner
+ INSERT INTO public.paperworld_agent_threads VALUES (T4,O1,'listening-director');
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at)
+  VALUES (R7,O1,'listening-director','chat','on','reply','director',now()-interval '10 minutes');
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES
+  (M4,T4,O1,'agent','synthetic',now()-interval '9 minutes'),(X2,T4,O1,'agent','synthetic',now()-interval '8 minutes'),
+  (H4,T4,O1,'human','wrong',now()-interval '7 minutes'),(Q5,T4,O1,'agent','synthetic',now()-interval '6 minutes');
+ UPDATE public.paperworld_skill_runs_v1 SET technical_status='succeeded',finished_at=now(),result_message_id=M4,result_kind='director_reply' WHERE run_id=R7;
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T4,repeat('5',64),'reject',Q5,test_luna.h('wrong'))->>'state'='uncorrelated','intervening response';
+ -- an intervening owner message is the same as two owner messages
+ INSERT INTO public.paperworld_agent_messages(id,thread_id,owner_id,role,content,created_at) VALUES
+  (H5,T4,O1,'human','wrong',now()-interval '5 minutes'),(Q6,T4,O1,'agent','synthetic',now()-interval '4 minutes');
+ ASSERT public.paperworld_skill_run_hint_v1(O1,'listening-director',T4,repeat('6',64),'reject',Q6,test_luna.h('wrong'))->>'state'='uncorrelated';
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
- BEGIN INSERT INTO public.paperworld_skill_run_hints_v1(hint_key,run_id,owner_id,kind) VALUES (repeat('4',64),R1,O2,'approve');
+ -- hints never concern another owner's run or Matt's summary
+ BEGIN INSERT INTO public.paperworld_skill_run_hints_v1(hint_key,run_id,owner_id,kind,request_id) VALUES (repeat('7',64),R1,O2,'approve',gen_random_uuid());
   RAISE EXCEPTION 'hint for another owner accepted'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,technical_status)
+  VALUES (RD,O1,'listening-director','delegation','on','report','matt','succeeded');
+ BEGIN INSERT INTO public.paperworld_skill_run_hints_v1(hint_key,run_id,owner_id,kind,request_id) VALUES (repeat('8',64),RD,O1,'approve',gen_random_uuid());
+  RAISE EXCEPTION 'hint on Matt summary accepted'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
  BEGIN UPDATE public.paperworld_skill_run_hints_v1 SET kind='approve';
   RAISE EXCEPTION 'hint changed'; EXCEPTION WHEN insufficient_privilege THEN NULL; WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_run_%' THEN RAISE; END IF; END;
+ -- Matt's summary vs Luna's own report: explicit feedback on a delegated report is summary satisfaction only
+ INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,source) VALUES (RD,O1,'needs_work','{not_useful}','owner');
+ ASSERT (SELECT row(owner_satisfaction,summary_satisfaction,skill_evidence,owner_reasons) FROM public.paperworld_luna_outcomes_v1 WHERE run_id=RD)
+  =row('not_applicable'::text,'needs_work'::text,false,NULL::text[]),'Matt summary is never Luna quality';
+ ASSERT (SELECT row(owner_satisfaction,summary_satisfaction,skill_evidence) FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)
+  =row('not_given'::text,'not_applicable'::text,true);
+ -- Director-specific reasons at the table: Luna's on Luna runs (no note), Crow's taxonomy elsewhere
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,source) VALUES (R1,O1,'needs_work','{weak_lyrics}','owner');
+  RAISE EXCEPTION 'Crow reason on a Luna run'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_feedback_%' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,note,source) VALUES (R1,O1,'needs_work','{}','free text','owner');
+  RAISE EXCEPTION 'note on a Luna run'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_feedback_%' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,source)
+  SELECT run_id,owner_id,'needs_work','{unclear_task}','owner' FROM public.paperworld_skill_runs_v1 WHERE director_id='studio-director' LIMIT 1;
+  RAISE EXCEPTION 'Luna reason on a Crow run'; EXCEPTION WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_feedback_%' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,source) VALUES (R1,O1,'needs_work','{made_up}','owner');
+  RAISE EXCEPTION 'unknown reason'; EXCEPTION WHEN check_violation THEN NULL; WHEN raise_exception THEN IF SQLERRM NOT LIKE 'skill_feedback_%' THEN RAISE; END IF; END;
 END $$;
 RESET ROLE;
 -- RLS: each owner sees only their own Luna facts; owners cannot write or correlate.
@@ -1297,16 +1367,32 @@ DO $$ BEGIN
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_validations_v1)=0;
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_exceptions_v1)=0;
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=0;
- BEGIN PERFORM public.paperworld_skill_run_hint_v1('22222222-2222-4222-8222-222222222222','listening-director','c9c9c9c9-0000-4000-8000-000000000003',repeat('5',64),'reject');
+ BEGIN PERFORM public.paperworld_skill_run_hint_v1('22222222-2222-4222-8222-222222222222','listening-director','c9c9c9c9-0000-4000-8000-000000000003',repeat('5',64),'reject',gen_random_uuid(),repeat('a',64));
   RAISE EXCEPTION 'owner called the correlation RPC'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
  BEGIN INSERT INTO public.paperworld_skill_run_validations_v1(run_id,validator,validator_version,verdict) VALUES ('d9d9d9d9-0000-4000-8000-000000000001','scope','1','no_violation_found');
   RAISE EXCEPTION 'owner wrote a verdict'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
 END $$;
 SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
-DO $$ BEGIN
- ASSERT (SELECT count(*) FROM public.paperworld_luna_outcomes_v1)=5;
+DO $$
+DECLARE R1 constant uuid:='d9d9d9d9-0000-4000-8000-000000000001';crow uuid;
+BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_outcomes_v1)=8;
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_validations_v1)=3;
  ASSERT (SELECT count(*) FROM public.paperworld_skill_run_hints_v1)=1;
+ -- explicit feedback (optional): Luna's reasons on her own linked result; Crow's taxonomy keeps working unchanged
+ ASSERT public.paperworld_skill_run_feedback(R1,'needs_work',array['weak_lyrics'])->>'state'='bad_reasons','Crow reason on Luna';
+ ASSERT public.paperworld_skill_run_feedback(R1,'needs_work',array['unverified_claim'],'free text')->>'state'='bad_note','no note on Luna';
+ ASSERT public.paperworld_skill_run_feedback(R1,'needs_work',array['made_up'])->>'state'='bad_reasons';
+ ASSERT public.paperworld_skill_run_feedback(R1,'needs_work',array['unverified_claim','insufficient_evidence'])->>'state'='needs_work';
+ ASSERT (SELECT row(owner_satisfaction,owner_reasons) FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R1)
+  =row('needs_work'::text,array['unverified_claim','insufficient_evidence']::text[]);
+ SELECT run_id INTO crow FROM public.paperworld_skill_runs_v1 WHERE director_id='studio-director' AND result_link_status='linked'
+  AND technical_status<>'started' ORDER BY started_at LIMIT 1;
+ ASSERT crow IS NOT NULL,'a linked Crow run exists in this fixture';
+ ASSERT public.paperworld_skill_run_feedback(crow,'needs_work',array['unclear_task'])->>'state'='bad_reasons','Luna reason on Crow';
+ ASSERT public.paperworld_skill_run_feedback(crow,'needs_work',array['too_long'],'synthetic note')->>'state'='needs_work','Crow unchanged';
+ ASSERT public.paperworld_skill_run_feedback('00000000-0000-4000-8000-000000000000','needs_work',array['unclear_task'])->>'state'='bad_reasons',
+  'Luna reasons on an unknown run: bad_reasons, as v3 answered for any unknown reason';
 END $$;
 RESET ROLE;
 SELECT 'skill ledger sql ok';

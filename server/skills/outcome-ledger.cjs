@@ -294,23 +294,29 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
    return Object.freeze({runId,enabled:true,watch,mark,settle,finish,link,linkRef,record,get usage(){return [...usage.values()]}});
   }catch(_){note('start_failed');return NOOP}
  }
- // L15: a TENTATIVE hint from the owner's next message (never a verdict, never approval). The DATABASE correlates it
- // exactly: the owner's own thread with that Director, whose LATEST agent message is the linked result of one of that
- // Director's runs, with at most one owner message after it. Otherwise nothing is stored. Dedup by an HMAC key.
- // Never throws; returns a state code.
- async function hint({ownerId,directorId,threadId,hintKey,kind,before}={}){
-  try{
-   if(!enabled)return 'disabled';
-   if(!UUID.test(ownerId||'')||!UUID.test(threadId||'')||typeof directorId!=='string'||!/^[0-9a-f]{64}$/.test(hintKey||'')||
-    !['approve','correct','reject','prefer'].includes(kind)||(before!==undefined&&!/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.test(before)))return 'invalid';
-   const r=await fetcher(BASE+'/rest/v1/rpc/paperworld_skill_run_hint_v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeoutMs),
-    headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),Accept:'application/json','Content-Type':'application/json'},
-    body:JSON.stringify({p_owner:ownerId,p_director:directorId,p_thread:threadId,p_hint_key:hintKey,p_kind:kind,
-     ...(before?{p_before:before}:{})})});
-   if(!r?.ok){note('hint_ledger_http_'+(r?.status||0));return 'unavailable'}
-   const out=await r.json().catch(()=>null);
-   return ['recorded','duplicate','uncorrelated'].includes(out?.state)?out.state:'unavailable';
-  }catch(_){note('hint_unreachable');return 'unavailable'}
+ // L15: a TENTATIVE hint from the owner's next message (never a verdict, never approval). The DATABASE proves the
+ // link by message identity and order: the stored reply to this request (id = requestId) directly follows the owner's
+ // message (its text hash = messageSha256, compared there and never stored), which directly follows the linked
+ // result of one of that Director's chat-reply runs. Otherwise nothing is stored. Dedup by an HMAC key and by
+ // request id. Never throws; returns a state code.
+ function hint({ownerId,directorId,threadId,hintKey,kind,requestId,messageSha256}={}){
+  const p=(async()=>{
+   try{
+    if(!enabled)return 'disabled';
+    if(!UUID.test(ownerId||'')||!UUID.test(threadId||'')||!UUID.test(requestId||'')||typeof directorId!=='string'||
+     !/^[0-9a-f]{64}$/.test(hintKey||'')||!/^[0-9a-f]{64}$/.test(messageSha256||'')||
+     !['approve','correct','reject','prefer'].includes(kind))return 'invalid';
+    const r=await fetcher(BASE+'/rest/v1/rpc/paperworld_skill_run_hint_v1',{method:'POST',redirect:'error',signal:AbortSignal.timeout(timeoutMs),
+     headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),Accept:'application/json','Content-Type':'application/json'},
+     body:JSON.stringify({p_owner:ownerId,p_director:directorId,p_thread:threadId,p_hint_key:hintKey,p_kind:kind,
+      p_request:requestId,p_message_sha256:messageSha256})});
+    if(!r?.ok){note('hint_ledger_http_'+(r?.status||0));return 'unavailable'}
+    const out=await r.json().catch(()=>null);
+    return ['recorded','duplicate','uncorrelated','invalid'].includes(out?.state)?out.state:'unavailable';
+   }catch(_){note('hint_unreachable');return 'unavailable'}
+  })();
+  PENDING.add(p);p.finally(()=>PENDING.delete(p));
+  return p;
  }
  return Object.freeze({start,hint,enabled});
 }
