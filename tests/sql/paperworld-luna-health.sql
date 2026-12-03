@@ -14,6 +14,11 @@ GRANT USAGE ON SCHEMA auth TO authenticated,service_role; GRANT EXECUTE ON FUNCT
 -- The migration is additive and can be applied twice.
 \ir ../../sql/paperworld_luna_health_v1.sql
 \ir ../../sql/paperworld_luna_health_v1.sql
+-- L9: the same test, with the trusted-resolution guard installed (psql -v with_l9=1). Legitimate
+-- ingestion must behave exactly the same.
+\if :{?with_l9}
+\ir luna-l9-stack.sql
+\endif
 
 -- Synthetic builders.
 CREATE SCHEMA t;
@@ -163,7 +168,8 @@ DO $$ DECLARE n timestamptz:=now()-interval '3 hours'; r jsonb; m jsonb; k text;
  ASSERT (SELECT count(*) FROM public.paperworld_luna_inspections_v1)=0,'nothing stored by rejected reports';
  -- every SECURITY DEFINER function runs with an EMPTY search_path
  ASSERT (SELECT bool_and(proconfig=array['search_path=""']) FROM pg_proc WHERE proname LIKE 'paperworld_luna_%' AND prosecdef),'empty search_path';
- ASSERT (SELECT count(*) FROM pg_proc WHERE proname LIKE 'paperworld_luna_%' AND prosecdef)=4;
+ ASSERT (SELECT count(*) FROM pg_proc WHERE proname IN ('paperworld_luna_begin_ingest_v1','paperworld_luna_retain_v1','paperworld_luna_ingest_v1',
+  'paperworld_luna_set_finding_status_v1') AND prosecdef)=4;
 END $$;
 
 -- 2. A failure opens a finding; unknown results (not_tested, blocked, inspector_error) open nothing.
@@ -474,4 +480,12 @@ DO $$ DECLARE n timestamptz:=now()-interval '5 minutes'; res jsonb; BEGIN
  BEGIN UPDATE public.paperworld_luna_inspections_v1 SET event='push' WHERE run_id=7001; RAISE EXCEPTION 'event must be checked';
  EXCEPTION WHEN check_violation THEN NULL; END;
 END $$;
+\if :{?with_l9}
+-- With L9 installed, every legitimate resolution above was accepted: nothing refused, every transition kept.
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_resolution_refusals_v1)=0,'L9 refused a legitimate L4 resolution';
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_finding_transitions_v1 WHERE to_status='resolved')=5,'resolved transitions kept';
+END $$;
+SELECT 'Luna L4 storage SQL OK (with L9 guard)';
+\endif
 SELECT 'Luna L4 storage SQL OK';

@@ -263,7 +263,16 @@ const PIPE_STALE_HOURS=26;
 const PIPE_KIND=Object.freeze({not_started:'Δεν ξεκίνησε ακόμη',running:'Σε εξέλιξη',stored:'Αποθηκεύτηκε',failed:'Το workflow απέτυχε',
  skipped:'Παραλείφθηκε (μεταβλητή GitHub ανενεργή)',rejected:'Απορρίφθηκε στον έλεγχο',error:'Σφάλμα · νέα προσπάθεια'});
 const PIPE_DAY=Object.freeze({waiting:'Σε αναμονή',done:'Ολοκληρώθηκε',failed:'Ολοκληρώθηκε με αποτυχία',late:'Καθυστέρηση'});
-const PIPE_ERR=Object.freeze({cancelled:'ακυρώθηκε (απενεργοποίηση ή kill)',attempts_exhausted:'εξαντλήθηκαν οι προσπάθειες',
+// The pipeline's emergency stop: exactly what it does — and what it does NOT — said plainly BEFORE it is pressed.
+// It stops the scheduled automatic INGESTION only (the pipeline's claims are refused; an attempt already running
+// records nothing). The GitHub scheduled workflows, the manual sync and the separate monitoring dry run go on.
+const EMERGENCY=Object.freeze({label:'Διακοπή έκτακτης ανάγκης',confirm:'Πάτα ξανά για οριστική διακοπή',
+ warning:'Προειδοποίηση: σταματά αμέσως ΜΟΝΟ τον προγραμματισμένο αυτόματο συγχρονισμό (εισαγωγή) των reports της Luna· μια προσπάθεια που τρέχει ήδη δεν καταγράφεται. '+
+  'ΔΕΝ σταματά: τους προγραμματισμένους ελέγχους στο GitHub (ρυθμίζονται χωριστά, μεταβλητή LUNA_SCHEDULED_REPORTS), τον χειροκίνητο «Συγχρονισμό αποτελεσμάτων» '+
+  'ούτε το ξεχωριστό dry run παρακολούθησης (έχει δικό του διακόπτη). Δεν αναιρείται από εδώ: η επανενεργοποίηση χρειάζεται ξεχωριστή έγκριση. Χρησιμοποίησέ το μόνο σε έκτακτη ανάγκη.',
+ armed:'Είσαι σίγουρος; Το δεύτερο πάτημα σταματά οριστικά τον αυτόματο συγχρονισμό.',
+ done:'Ο αυτόματος συγχρονισμός σταμάτησε (διακοπή έκτακτης ανάγκης). Οι έλεγχοι στο GitHub, ο χειροκίνητος συγχρονισμός και το dry run δεν επηρεάζονται.'});
+const PIPE_ERR=Object.freeze({cancelled:'ακυρώθηκε (απενεργοποίηση ή διακοπή έκτακτης ανάγκης του συγχρονισμού)',attempts_exhausted:'εξαντλήθηκαν οι προσπάθειες',
  window_expired:'έληξε το παράθυρο 10:00 UTC',day_ended:'η ημέρα τελείωσε χωρίς ολοκλήρωση',stored_record_mismatch:'η αποθηκευμένη εγγραφή δεν ταίριαξε'});
 function nextUtc(now,h,m){const t=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate(),h,m));if(t<=now)t.setUTCDate(t.getUTCDate()+1);return t.toISOString()}
 function pipelineModel(p,now=new Date()){
@@ -373,6 +382,85 @@ function reconcileModel(r,findingId){
   return {state:'created',label:RECONCILE.created,task:r.task};
  if(r&&r.state==='none')return {state:'not_created',label:RECONCILE.not_created};
  return {state:'unknown',label:RECONCILE.unknown};
+}
+// ---------- L9: trusted verification (finding -> task -> PR -> merge -> production -> resolution) ----------
+// Only the database decides a stage, and only a newer trusted Luna report resolves a finding. These
+// helpers shape what the owner sees; a merged PR or green CI is never shown as "fixed".
+const STAGES=Object.freeze({
+ pr_unverified:['limit','Το PR δεν είναι επαληθευμένο'],
+ merged_verified:['limit','Συγχωνεύτηκε στο main με έμπιστο CI στο ακριβές head · δεν έχει αποδειχθεί ότι έφτασε κάπου'],
+ source_verified:['warning','Στον κώδικα (checkout του repository, ΟΧΙ παραγωγή): περιέχει το merge · το πρόβλημα ΔΕΝ έχει αποδειχθεί λυμένο'],
+ deployed_verified:['warning','Στην παραγωγή: η έκδοση που έλεγξε η Luna περιέχει το merge · το πρόβλημα ΔΕΝ έχει αποδειχθεί λυμένο'],
+ resolved_verified:['ok','Λύθηκε: νεότερο έμπιστο report το έλεγξε επιτυχώς · το PR το παρήγαγε η ίδια η εργασία'],
+ resolved_candidate:['ok','Λύθηκε από νεότερο έμπιστο report · το PR είναι υποψήφιο (το συνέδεσε ο ιδιοκτήτης), όχι απόδειξη ότι το έλυσε'],
+ resolved_unattributed:['none','Λύθηκε, αλλά όχι αποδεδειγμένα από αυτό το PR'],
+ regressed:['fail','Επανεμφανίστηκε μετά το merge']});
+const STAGE_REASONS=Object.freeze({pr_not_merged:'το PR δεν έχει συγχωνευτεί',pr_base_not_main:'δεν συγχωνεύτηκε στο main',
+ merged_before_finding:'συγχωνεύτηκε πριν εμφανιστεί το πρόβλημα',
+ ci_missing:'δεν υπάρχει run του έμπιστου ελέγχου (paperworld-verify) στο ακριβές head',
+ ci_untrusted_workflow:'ο έλεγχος στο head δεν είναι η εγκεκριμένη έκδοση του paperworld-verify',
+ ci_not_exact_head:'ο έλεγχος δεν έτρεξε στο ακριβές head του PR',
+ ci_failed:'ο έμπιστος έλεγχος απέτυχε στο ακριβές head',ci_pending:'ο έμπιστος έλεγχος δεν έχει τελειώσει στο ακριβές head',
+ ci_unknown:'άγνωστο ή παραλειμμένο αποτέλεσμα του έμπιστου ελέγχου',
+ deploy_not_proven:'κανένα νεότερο έμπιστο report δεν έλεγξε έκδοση παραγωγής που περιέχει το merge',
+ source_not_proven:'κανένα νεότερο έμπιστο report δεν έλεγξε checkout που περιέχει το merge',
+ still_failing_after_merge:'το νεότερο έμπιστο report βλέπει ακόμη το πρόβλημα',awaiting_trusted_check:'αναμονή για νεότερο έμπιστο έλεγχο του ίδιου προβλήματος',
+ resolved_by_newer_trusted_report:'το έκλεισε νεότερο έμπιστο report με πλήρη κάλυψη στην παραγωγή',
+ resolved_by_newer_report_on_source:'το έκλεισε νεότερο έμπιστο report στον κώδικα (checkout, όχι παραγωγή)',
+ resolved_before_merge:'είχε λυθεί πριν από το merge',
+ resolving_report_not_proven:'το report που το έκλεισε δεν αποδεικνύει ότι περιείχε το merge',problem_seen_again_after_merge:'το πρόβλημα ξαναφάνηκε μετά το merge'});
+const ATTRIBUTION=Object.freeze({owner_linked:'υποψήφιο: το συνέδεσε ο ιδιοκτήτης',task_produced:'το παρήγαγε η εργασία (επαληθευμένο head)'});
+const REFUSAL_REASONS=Object.freeze({no_report:'χωρίς report',report_mismatch:'report άλλου είδους',report_not_current:'όχι το τρέχον report',
+ report_unverified:'report χωρίς επαληθευμένο artifact',report_not_newer:'όχι νεότερο report',identity_changed:'άλλαξε η ταυτότητα του προβλήματος',
+ check_not_tested:'ο έλεγχος δεν έγινε',check_not_healthy:'ο έλεγχος δεν πέρασε',check_not_trusted:'ο έλεγχος δεν είναι έμπιστος',
+ deployment_unverified:'μη επαληθευμένη έκδοση στην παραγωγή',partial_coverage:'ελλιπής κάλυψη'});
+const VERIFY_MSG=Object.freeze({session:'Χρειάζεται ξανά σύνδεση.',owner_changed:'Άλλαξε ο λογαριασμός. Τίποτα δεν καταγράφηκε.',
+ network:'Η σύνδεση διακόπηκε. Δες το ιστορικό πριν ξαναδοκιμάσεις.',rate_limited:'Πολλές επαληθεύσεις. Δοκίμασε ξανά σε λίγο.',
+ forbidden:'Μόνο ο ιδιοκτήτης μπορεί να επαληθεύσει.',not_found:'Το PR δεν βρέθηκε στο mr-tanq/concerts.',
+ unavailable:'Η επαλήθευση δεν είναι διαθέσιμη. Τίποτα δεν άλλαξε στο εύρημα.',
+ luna_friends_monitor_only:'Friends Edition: μόνο παρακολούθηση.',luna_no_task:'Το εύρημα δεν έχει εργασία Developer.',
+ luna_task_cancelled:'Η εργασία ακυρώθηκε.',luna_finding_not_found:'Το εύρημα δεν βρέθηκε.',luna_finding_not_task_shaped:'Το εύρημα δεν αφορά μία εφαρμογή.',
+ luna_evidence_stale:'Τα reports άλλαξαν στο μεταξύ. Δοκίμασε ξανά.',refused:'Η βάση αρνήθηκε την καταγραφή.'});
+const SHA7=v=>typeof v==='string'&&/^[0-9a-f]{40}$/.test(v)?v.slice(0,7):'—';
+function stageView(v){const [tone,label]=STAGES[v.stage];return {stage:v.stage,tone,label,reason:STAGE_REASONS[v.reason]||v.reason,
+ attribution:v.attribution==='task_produced'?'task_produced':'owner_linked'}}
+// Strict reading of the owner's chain. Anything unexpected is "unavailable", never a guess.
+function chainModel(c,findingId){
+ const bad={state:'unavailable',label:'Η αλυσίδα επαλήθευσης δεν φορτώθηκε. Δεν σημαίνει ότι το πρόβλημα λύθηκε.'};
+ if(!c||typeof c!=='object'||c.state==='error'||c.finding?.id!==findingId||!Array.isArray(c.tasks)||!Array.isArray(c.verifications)||
+  !Array.isArray(c.transitions)||!Array.isArray(c.refusals))return bad;
+ const ver=c.verifications.filter(v=>v&&Object.hasOwn(STAGES,v.stage)&&Number.isSafeInteger(v.prNumber)&&Object.hasOwn(ATTRIBUTION,v.attribution)&&
+  [null,undefined,'deployed_commit','source_checkout'].includes(v.evidenceKind));
+ if(ver.length!==c.verifications.length)return bad;
+ const latest=ver[0]||null,status=c.finding.status;
+ const task=c.tasks[0]||null;
+ // the steps describe the LATEST verification; older ones stay in the history below
+ const merged=latest&&latest.stage!=='pr_unverified'?latest:null;
+ // where the merge was proven: a DEPLOYED commit (App Inspector) or only a source CHECKOUT (Data Health) — never confused
+ const proven=latest&&latest.evidenceKind?latest:null;
+ const source=proven?proven.evidenceKind==='source_checkout':c.finding.kind==='data_health';
+ const resolvedStage=['resolved_verified','resolved_candidate'];
+ const steps=[
+  {key:'finding',done:true,label:'Εύρημα από επαληθευμένο report'},
+  {key:'task',done:!!task,label:task?'Εργασία Developer: '+(TASK_STATUS[task.status]||task.status):'Χωρίς εργασία Developer'},
+  {key:'pr',done:latest?.attribution==='task_produced',
+   label:latest?'PR #'+latest.prNumber+' · head '+SHA7(latest.prHeadSha)+' · '+ATTRIBUTION[latest.attribution]:'Κανένα PR συνδεδεμένο'},
+  {key:'merge',done:!!merged,label:merged?'Merge '+SHA7(merged.mergeCommitSha)+' στο main · έμπιστος έλεγχος (paperworld-verify) πράσινος στο ακριβές head':'Χωρίς επαληθευμένο merge'},
+  source?{key:'source',done:!!proven,label:proven?'Κώδικας (checkout, όχι παραγωγή): '+SHA7(proven.evidenceSha)+' περιέχει το merge':'Δεν έχει αποδειχθεί στον κώδικα'}
+   :{key:'deploy',done:!!proven,label:proven?'Παραγωγή: '+SHA7(proven.evidenceSha)+' περιέχει το merge':'Δεν έχει αποδειχθεί στην παραγωγή'},
+  {key:'resolved',done:status==='resolved'&&latest?.stage==='resolved_verified',
+   label:status==='resolved'?(latest?.stage==='resolved_verified'?'Λύθηκε από νεότερο έμπιστο report · PR της εργασίας':
+    latest?.stage==='resolved_candidate'?'Λύθηκε από νεότερο έμπιστο report · το PR είναι μόνο υποψήφιο':'Λύθηκε (χωρίς απόδειξη ότι το έλυσε αυτό το PR)'):'Ανοιχτό: μόνο νεότερο έμπιστο report μπορεί να το κλείσει'}];
+ // a regression after a verified resolution is called out, whatever the latest record says
+ const regressed=status!=='resolved'&&ver.some(v=>resolvedStage.includes(v.stage))||latest?.stage==='regressed';
+ return {state:'ok',steps,latest:latest?{...stageView(latest),prNumber:latest.prNumber,at:latest.recordedAt}:null,regressed,
+  history:ver.map(v=>({...stageView(v),prNumber:v.prNumber,at:v.recordedAt})),
+  refusals:c.refusals.slice(0,10).map(r=>({label:REFUSAL_REASONS[r?.reason]||String(r?.reason||''),at:r?.createdAt}))};
+}
+function verifyModel(r){
+ if(r&&r.state==='recorded'&&Object.hasOwn(STAGES,r.stage)){const v=stageView(r);return {state:'recorded',tone:v.tone,label:'Καταγράφηκε: '+v.label+' — '+v.reason+'.'}}
+ if(r&&r.state==='refused')return {state:'refused',label:VERIFY_MSG[r.code]||VERIFY_MSG.refused};
+ return {state:r?.state&&VERIFY_MSG[r.state]?r.state:'unavailable',label:VERIFY_MSG[r?.state]||VERIFY_MSG.unavailable};
 }
 const SYNC_KEY='paperworld-luna-sync-at-v1';
 function mount(host,ui){
@@ -513,6 +601,46 @@ function mount(host,ui){
   catch(_){if(same())status.textContent='Η αλλαγή δεν επιβεβαιώθηκε. Ανανέωσε την προβολή.'}
   finally{busy=false;if(same())void load()}
  }
+ // L9: the verification chain of a finding with a Developer task, and the owner's PR verification.
+ async function paintChain(f,box){
+  if(typeof ui.lunaFindingChain!=='function')return;
+  box.querySelector('.pw-luna-chain-body')?.remove();
+  const body=el('div','pw-luna-chain-body');box.append(body);body.append(el('p','pw-section-hint','Φόρτωση…'));
+  let c=null;try{c=await ui.lunaFindingChain(owner,f.id)}catch(_){c=null}
+  if(!same()||!body.isConnected)return;
+  const v=chainModel(c,f.id);body.replaceChildren();body.dataset.state=v.state;
+  if(v.state!=='ok'){body.append(el('p','pw-empty',v.label));return}
+  body.append(el('p','pw-section-hint','Ένα πράσινο CI ή μια ολοκληρωμένη εργασία δεν κλείνουν το εύρημα. Το κλείνει μόνο νεότερο έμπιστο report της Luna που έλεγξε επιτυχώς το ίδιο πρόβλημα με πλήρη κάλυψη.'));
+  if(v.regressed){const r=el('p','pw-luna-chain-regressed');r.dataset.lunaChainRegressed='';r.append(chip('fail','Επανεμφανίστηκε'),doc.createTextNode(' Το πρόβλημα ξαναφάνηκε αφού το είχε κλείσει έμπιστο report.'));body.append(r)}
+  const ol=el('ol','pw-luna-chain-steps');
+  for(const s of v.steps){const li=el('li','');li.dataset.step=s.key;li.dataset.done=String(s.done);li.append(chip(s.done?'ok':'none',s.done?'✓':'—'),doc.createTextNode(' '+s.label));ol.append(li)}
+  body.append(ol);
+  if(v.latest){const l=el('p','pw-luna-chain-latest');l.dataset.stage=v.latest.stage;
+   l.append(chip(v.latest.tone,'PR #'+v.latest.prNumber),doc.createTextNode(' '+v.latest.label+' — '+v.latest.reason+' · '+when(v.latest.at)));body.append(l)}
+  if(v.history.length>1||v.refusals.length){const h=el('details','pw-dave-details');h.append(el('summary','','Ιστορικό επαληθεύσεων · '+v.history.length));
+   for(const x of v.history)h.append(el('div','pw-luna-line',when(x.at)+' · PR #'+x.prNumber+' · '+x.label));
+   for(const x of v.refusals)h.append(el('div','pw-luna-line',when(x.at)+' · Απορρίφθηκε κλείσιμο: '+x.label));
+   body.append(h)}
+  if(typeof ui.lunaVerifyFix==='function'&&f.repo==='concerts'){
+   const row=el('div','pw-luna-actions');const input=el('input','pw-luna-pr-input');input.type='number';input.min='1';input.inputMode='numeric';
+   input.placeholder='Αριθμός PR';input.setAttribute('aria-label','Αριθμός PR');input.dataset.lunaPr='';
+   const go=btn('Επαλήθευση',()=>void verifyFix(f,input,go,box));go.dataset.lunaVerify='';
+   row.append(input,go);body.append(row);
+  }
+ }
+ async function verifyFix(f,input,button,box){
+  const n=Number(input.value);
+  if(!Number.isSafeInteger(n)||n<1){status.textContent='Γράψε τον αριθμό του PR.';return}
+  if(!same()||busy)return;busy=true;button.disabled=true;status.textContent='Επαλήθευση PR #'+n+'…';
+  let r=null;try{r=await ui.lunaVerifyFix(owner,f.id,n)}catch(_){r=null}
+  busy=false;if(!same())return;button.disabled=false;
+  const v=verifyModel(r);status.textContent=v.label;
+  await paintChain(f,box);if(same())status.textContent=v.label;
+ }
+ function chainBox(f){
+  const d=el('details','pw-dave-details pw-luna-chain');d.dataset.lunaChain='';d.append(el('summary','','Επαλήθευση διόρθωσης'));
+  d.addEventListener('toggle',()=>{if(d.open)void paintChain(f,d)});return d;
+ }
  function findingCard(f,withActions){
   const x=el('article','pw-dave-point pw-luna-finding');x.dataset.status=f.status;x.dataset.severity=f.state;
   const head=el('div','pw-luna-app-head');head.append(el('h4','',f.label),chip(f.status==='resolved'?'ok':f.state,f.status==='resolved'?STATUS.resolved:SEVERITY[f.state]));x.append(head);
@@ -537,6 +665,7 @@ function mount(host,ui){
    }
    x.append(acts);
   }
+  if(tasks.has(f.id)&&typeof ui.lunaFindingChain==='function')x.append(chainBox(f));
   return x;
  }
  function paintFindings(m){
@@ -645,7 +774,7 @@ function mount(host,ui){
  let pipeKillArmed=false;
  async function pipelineKill(button){
   if(!same()||busy||typeof ui.lunaPipelineControl!=='function')return;busy=true;button.disabled=true;status.textContent='Αποθήκευση…';
-  try{await ui.lunaPipelineControl(owner,'kill');if(same())status.textContent='Οι αυτόματοι έλεγχοι σταμάτησαν (kill switch).'}
+  try{await ui.lunaPipelineControl(owner,'kill');if(same())status.textContent=EMERGENCY.done}
   catch(_){if(same())status.textContent='Η αλλαγή δεν επιβεβαιώθηκε. Ανανέωσε την προβολή.'}
   finally{busy=false;pipeKillArmed=false;if(same())void load()}
  }
@@ -656,7 +785,7 @@ function mount(host,ui){
   b.classList.add('pw-luna-pipeline');b.dataset.mode=v.state==='ok'?v.mode:'unavailable';
   if(v.state!=='ok'){b.append(el('p','pw-empty','Οι αυτόματοι έλεγχοι δεν είναι εγκατεστημένοι ή δεν φορτώθηκαν. Δεν εμφανίζεται καμία κατάσταση.'));return}
   const head=el('div','pw-luna-actions');
-  head.append(chip(v.mode==='on'?'ok':v.mode==='killed'?'fail':'none',v.mode==='on'?'Ενεργοί':v.mode==='killed'?'Kill switch ενεργό':'Ανενεργοί'));
+  head.append(chip(v.mode==='on'?'ok':v.mode==='killed'?'fail':'none',v.mode==='on'?'Ενεργοί':v.mode==='killed'?'Διακοπή έκτακτης ανάγκης ενεργή':'Ανενεργοί'));
   if(v.today)head.append(chip(v.today.state==='done'?'ok':v.today.state==='waiting'?'limit':'warning','Σήμερα: '+(PIPE_DAY[v.today.state]||v.today.state)));
   b.append(head);
   const list=el('div','pw-luna-list');list.dataset.lunaPipelineLast='';
@@ -671,9 +800,10 @@ function mount(host,ui){
   if(v.mode==='on'&&!v.delays.length)dl.append(el('p','pw-section-hint','Καμία καθυστέρηση.'));
   for(const d of v.delays){const r=el('div','pw-luna-line');r.dataset.delay=d.code;r.append(chip(d.tone),el('span','',' '+d.text));dl.append(r)}
   b.append(dl);
-  if(v.mode!=='killed'){const acts=el('div','pw-luna-actions');
-   const k=btn('Kill switch αυτόματων ελέγχων',()=>{if(!pipeKillArmed){pipeKillArmed=true;k.textContent='Πάτα ξανά για διακοπή';return}void pipelineKill(k)});
-   k.dataset.lunaPipeline='kill';acts.append(k);b.append(acts)}
+  if(v.mode!=='killed'){const box=el('div','pw-luna-emergency'),acts=el('div','pw-luna-actions');
+   const warn=el('p','pw-luna-emergency-warning',EMERGENCY.warning);warn.dataset.lunaPipelineWarning='';
+   const k=btn(EMERGENCY.label,()=>{if(!pipeKillArmed){pipeKillArmed=true;k.textContent=EMERGENCY.confirm;warn.textContent=EMERGENCY.armed;return}void pipelineKill(k)},'pw-btn-secondary pw-luna-danger');
+   k.dataset.lunaPipeline='kill';k.setAttribute('aria-describedby','pw-luna-emergency-warning');warn.id='pw-luna-emergency-warning';acts.append(k);box.append(warn,acts);b.append(box)}
   const hist=el('details','pw-dave-details');hist.append(el('summary','','Τελευταίες ημέρες · '+v.days.length));
   if(!v.days.length)hist.append(el('p','pw-empty','Καμία ακόμη.'));
   const kindText=(k,u)=>(PIPE_KIND[k]||k)+(k==='stored'?(u===true?' · χρησιμοποιήσιμο':' · όχι χρησιμοποιήσιμο'):'');
@@ -719,5 +849,5 @@ function mount(host,ui){
  paintSync();void load();
  return Object.freeze({reload:()=>load(),model:()=>last});
 }
-return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,monitorModel,pipelineModel,taskOffer,tasksByFinding,taskPreviewModel,taskCreateModel,reconcileModel,when,mount});
+return Object.freeze({APPS,VIEWS,TONES,GAPS,currentInspection,parseCheckId,checkLabel,tone,model,verifiedVersion,versionNow,evidenceLines,syncSummary,syncDetails,monitorModel,pipelineModel,taskOffer,tasksByFinding,taskPreviewModel,taskCreateModel,reconcileModel,chainModel,verifyModel,STAGES,ATTRIBUTION,EMERGENCY,when,mount});
 });

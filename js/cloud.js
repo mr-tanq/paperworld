@@ -340,6 +340,35 @@
     const r=lunaTaskError(e);return r.code==='unavailable'?{state:'uncertain'}:r;
    }
   }
+  // Luna L9: the finding's chain (task -> PR -> merge -> deployed commit -> resolution), read only.
+  const LUNA_STAGES=new Set(['pr_unverified','merged_verified','source_verified','deployed_verified','resolved_verified','resolved_candidate','resolved_unattributed','regressed']);
+  async function lunaFindingChain(owner,id){
+   if(!owner||!LUNA_UUID.test(id||''))throw Error('Invalid request');
+   try{return await daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_finding_chain_v1',{method:'POST',data:{p_finding:id}})}
+   catch(e){if(e?.message==='Owner changed')throw e;return lunaTaskError(e)}
+  }
+  // Luna L9: the owner asks the verifier to check ONE pull request for ONE finding. The server reads
+  // GitHub (GET only) and the database records a stage; it never resolves a finding. Owner-bound, never retried.
+  async function lunaVerifyFix(owner,id,prNumber){
+   if(!owner||!LUNA_UUID.test(id||'')||!Number.isSafeInteger(prNumber)||prNumber<1||prNumber>100000000)throw Error('Invalid request');
+   try{await ensureAuth()}catch(_){return {state:'session'}}
+   if(ownerId()!==owner)return {state:'owner_changed'};
+   let r;
+   try{r=await fetcher(BASE+'/functions/v1/paperworld-luna-verify',{method:'POST',redirect:'error',
+    headers:{apikey:KEY,Authorization:'Bearer '+session.access_token,'Content-Type':'application/json'},
+    body:JSON.stringify({action:'verify',findingId:id.toLowerCase(),prNumber})})}
+   catch(_){return {state:'network'}}
+   const d=await r.json().catch(()=>null);
+   if(r.status===429)return {state:'rate_limited'};
+   if(r.status===401)return {state:'session'};
+   if(r.status===403)return {state:'forbidden'};
+   if(r.status===404)return {state:'not_found'};
+   if(r.status===409)return {state:'refused',code:lunaCode(d?.error)||'refused'};
+   if(!r.ok||!d||d.state!=='recorded'||!LUNA_STAGES.has(d.stage))return {state:'unavailable'};
+   return {state:'recorded',stage:d.stage,reason:lunaCode(d.reason)||'unknown',
+    attribution:d.attribution==='task_produced'?'task_produced':'owner_linked',
+    evidenceKind:['deployed_commit','source_checkout'].includes(d.evidenceKind)?d.evidenceKind:null};
+  }
   // Luna L6: the owner's monitoring status (read-only) and the SAFETY controls only.
   // Activation approvals (dry run / live) are deliberately not callable from the app.
   async function lunaMonitor(){
@@ -1422,7 +1451,7 @@
    }
   }
   return {BASE,identity,ownerId,signedIn,login,signup,signout,list,add,update,remove,listDaveTraining,getDaveTraining,saveDaveTraining,updateDaveFollowup,daveCalendarDetails,listDaveStrength,saveDaveStrength,
-   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaFindingTasks,lunaFindingTaskFor,lunaTaskPreview,lunaCreateTask,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
+   listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaFindingTasks,lunaFindingTaskFor,lunaTaskPreview,lunaCreateTask,lunaFindingChain,lunaVerifyFix,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
    previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,
