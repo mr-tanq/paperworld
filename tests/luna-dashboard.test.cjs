@@ -509,51 +509,87 @@ test('L8 client: owner-bound preview/create RPCs, digest required, errors mapped
 
 // ---------- L9: trusted verification chain ----------
 const F9='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-const V9=(stage,reason,o={})=>({id:1,missionId:'m',stage,reason,findingStatus:'open',prNumber:17,prState:'merged',prHeadSha:'1'.repeat(40),
- mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',ci:{total:1,success:1,pending:0,failed:0},deployedSha:null,recordedAt:'2030-05-10T11:00:00Z',...o});
-const chain9=(status,verifications)=>({finding:{id:F9,status,repo:'concerts'},tasks:[{missionId:'m',status:'planned'}],verifications,transitions:[],refusals:[]});
+const V9=(stage,reason,o={})=>({id:1,missionId:'m',stage,reason,findingStatus:'open',attribution:'owner_linked',prNumber:17,prState:'merged',prHeadSha:'1'.repeat(40),
+ mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',evidenceKind:null,evidenceSha:null,evidenceAt:null,resolutionAt:null,recordedAt:'2030-05-10T11:00:00Z',...o});
+const DEP={evidenceKind:'deployed_commit',evidenceSha:'3'.repeat(40),evidenceAt:'2030-05-10T10:30:00Z'};
+const SRC={evidenceKind:'source_checkout',evidenceSha:'4'.repeat(40),evidenceAt:'2030-05-10T10:30:00Z'};
+const chain9=(status,verifications,kind='app_inspection')=>({finding:{id:F9,status,kind,repo:'concerts'},tasks:[{missionId:'m',status:'planned'}],verifications,transitions:[],refusals:[]});
 const done9=m=>Object.fromEntries(m.steps.map(s=>[s.key,s.done]));
-test('L9 chain: a merge with green CI, or a deployment, is never shown as fixed',()=>{
+test('L9 chain: a merge with trusted CI, or a deployment, is never shown as fixed',()=>{
  let m=L.chainModel(chain9('open',[V9('merged_verified','deploy_not_proven')]),F9);
- assert.deepEqual(done9(m),{finding:true,task:true,pr:true,merge:true,deploy:false,resolved:false});
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:true,deploy:false,resolved:false});
  assert.equal(m.latest.tone,'limit');assert.match(m.latest.label,/δεν έχει αποδειχθεί/);
- m=L.chainModel(chain9('open',[V9('deployed_verified','still_failing_after_deploy',{deployedSha:'3'.repeat(40)})]),F9);
- assert.deepEqual(done9(m),{finding:true,task:true,pr:true,merge:true,deploy:true,resolved:false});
- assert.match(m.latest.label,/ΔΕΝ έχει αποδειχθεί λυμένο/);
+ assert.match(m.steps[3].label,/paperworld-verify/);
+ m=L.chainModel(chain9('open',[V9('deployed_verified','still_failing_after_merge',DEP)]),F9);
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:true,deploy:true,resolved:false});
+ assert.match(m.latest.label,/ΔΕΝ έχει αποδειχθεί λυμένο/);assert.match(m.steps[4].label,/^Παραγωγή: 3333333 περιέχει/);
  m=L.chainModel(chain9('open',[V9('pr_unverified','ci_failed',{mergeCommitSha:null})]),F9);
- assert.equal(done9(m).merge,false);assert.equal(m.latest.reason,'το CI απέτυχε στο ακριβές head');
+ assert.equal(done9(m).merge,false);assert.equal(m.latest.reason,'ο έμπιστος έλεγχος απέτυχε στο ακριβές head');
+ for(const r of ['ci_missing','ci_untrusted_workflow','ci_not_exact_head','ci_pending','ci_unknown'])
+  assert.doesNotMatch(L.chainModel(chain9('open',[V9('pr_unverified',r)]),F9).latest.reason,/^ci_/,r);
  m=L.chainModel(chain9('open',[]),F9);
  assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:false,deploy:false,resolved:false});assert.equal(m.latest,null);
 });
-test('L9 chain: only a verified resolution is shown as resolved by the PR; regressions are called out',()=>{
- let m=L.chainModel(chain9('resolved',[V9('resolved_verified','resolved_by_newer_trusted_report',{deployedSha:'3'.repeat(40)})]),F9);
- assert.equal(done9(m).resolved,true);assert.equal(m.latest.tone,'ok');assert.equal(m.regressed,false);
+test('L9 chain: a Data Health checkout is the SOURCE, never labelled as production',()=>{
+ let m=L.chainModel(chain9('open',[V9('source_verified','still_failing_after_merge',SRC)],'data_health'),F9);
+ assert.deepEqual(done9(m),{finding:true,task:true,pr:false,merge:true,source:true,resolved:false});
+ assert.match(m.steps[4].label,/^Κώδικας \(checkout, όχι παραγωγή\): 4444444/);
+ assert.match(m.latest.label,/ΟΧΙ παραγωγή/);
+ for(const x of [m.latest.label,...m.steps.map(s=>s.label)])assert.doesNotMatch(x,/^Στην παραγωγή|^Παραγωγή:/);
+ m=L.chainModel(chain9('open',[V9('merged_verified','source_not_proven')],'data_health'),F9);
+ assert.equal(m.steps[4].key,'source');assert.equal(m.steps[4].label,'Δεν έχει αποδειχθεί στον κώδικα');
+ assert.match(m.latest.reason,/checkout/);
+ m=L.chainModel(chain9('resolved',[V9('resolved_candidate','resolved_by_newer_report_on_source',SRC)],'data_health'),F9);
+ assert.match(m.latest.reason,/checkout, όχι παραγωγή/);assert.equal(done9(m).resolved,false);
+ assert.equal(L.chainModel(chain9('open',[V9('source_verified','x',{evidenceKind:'production'})]),F9).state,'unavailable');
+});
+test('L9 chain: an owner-linked PR is a candidate; only a task-produced PR is shown as resolved by the PR; regressions are called out',()=>{
+ let m=L.chainModel(chain9('resolved',[V9('resolved_candidate','resolved_by_newer_trusted_report',DEP)]),F9);
+ assert.equal(done9(m).resolved,false);assert.equal(done9(m).pr,false);
+ assert.match(m.steps[2].label,/υποψήφιο: το συνέδεσε ο ιδιοκτήτης/);assert.match(m.steps.at(-1).label,/μόνο υποψήφιο/);
+ assert.match(m.latest.label,/υποψήφιο/);assert.equal(m.latest.attribution,'owner_linked');
+ m=L.chainModel(chain9('resolved',[V9('resolved_verified','resolved_by_newer_trusted_report',{...DEP,attribution:'task_produced'})]),F9);
+ assert.equal(done9(m).resolved,true);assert.equal(done9(m).pr,true);assert.equal(m.latest.tone,'ok');assert.equal(m.regressed,false);
+ assert.match(m.steps[2].label,/το παρήγαγε η εργασία/);
  m=L.chainModel(chain9('resolved',[V9('resolved_unattributed','resolved_before_merge')]),F9);
  assert.equal(done9(m).resolved,false);assert.match(m.steps.at(-1).label,/χωρίς απόδειξη/);
  // resolved earlier, open again now: a regression, even if the latest record is older-style
- m=L.chainModel(chain9('regressed',[V9('merged_verified','deploy_not_proven',{id:2}),V9('resolved_verified','resolved_by_newer_trusted_report')]),F9);
- assert.equal(m.regressed,true);assert.equal(done9(m).resolved,false);assert.equal(m.history.length,2);
+ for(const st of ['resolved_verified','resolved_candidate']){
+  m=L.chainModel(chain9('regressed',[V9('merged_verified','deploy_not_proven',{id:2}),V9(st,'resolved_by_newer_trusted_report',{...DEP,attribution:st==='resolved_verified'?'task_produced':'owner_linked'})]),F9);
+  assert.equal(m.regressed,true,st);assert.equal(done9(m).resolved,false);assert.equal(m.history.length,2);
+ }
  m=L.chainModel(chain9('regressed',[V9('regressed','problem_seen_again_after_merge')]),F9);
  assert.equal(m.regressed,true);assert.equal(m.latest.tone,'fail');
 });
 test('L9 chain: anything unexpected is unavailable, never a guess',()=>{
  for(const c of [null,{state:'error',code:'luna_finding_not_found'},{...chain9('open',[]),finding:{id:'other'}},
-  {...chain9('open',[]),verifications:null},chain9('open',[V9('fixed','x')]),chain9('open',[V9('merged_verified','x',{prNumber:'17'})])]){
+  {...chain9('open',[]),verifications:null},chain9('open',[V9('fixed','x')]),chain9('open',[V9('merged_verified','x',{prNumber:'17'})]),
+  chain9('open',[V9('merged_verified','x',{attribution:'trusted'})]),chain9('open',[V9('merged_verified','x',{attribution:undefined})])]){
   const m=L.chainModel(c,F9);assert.equal(m.state,'unavailable');assert.match(m.label,/Δεν σημαίνει ότι το πρόβλημα λύθηκε/);
  }
 });
 test('L9 verify model: every answer is shown honestly; nothing claims a fix',()=>{
  assert.match(L.verifyModel({state:'recorded',stage:'merged_verified',reason:'deploy_not_proven'}).label,/^Καταγράφηκε: Συγχωνεύτηκε.*δεν έχει αποδειχθεί/);
+ assert.match(L.verifyModel({state:'recorded',stage:'resolved_candidate',reason:'resolved_by_newer_trusted_report'}).label,/υποψήφιο/);
+ assert.match(L.verifyModel({state:'recorded',stage:'source_verified',reason:'still_failing_after_merge'}).label,/ΟΧΙ παραγωγή/);
  assert.equal(L.verifyModel({state:'recorded',stage:'invented'}).state,'unavailable');
  assert.match(L.verifyModel({state:'refused',code:'luna_friends_monitor_only'}).label,/Friends Edition/);
  assert.match(L.verifyModel({state:'network'}).label,/Δες το ιστορικό/);
  assert.match(L.verifyModel(null).label,/Τίποτα δεν άλλαξε/);
  for(const s of ['session','owner_changed','rate_limited','forbidden','not_found'])assert.equal(L.verifyModel({state:s}).state,s);
 });
-test('L9 emergency stop: named plainly, with a warning, two presses',()=>{
+test('L9 emergency stop: named plainly; the warning says exactly what it stops and what it does NOT',()=>{
  assert.equal(L.EMERGENCY.label,'Διακοπή έκτακτης ανάγκης');
- assert.match(L.EMERGENCY.warning,/^Προειδοποίηση: σταματά αμέσως ΟΛΟΥΣ τους αυτόματους ελέγχους/);
- assert.match(L.EMERGENCY.warning,/ξεχωριστή έγκριση/);
+ const w=L.EMERGENCY.warning;
+ assert.match(w,/^Προειδοποίηση: σταματά αμέσως ΜΟΝΟ τον προγραμματισμένο αυτόματο συγχρονισμό \(εισαγωγή\) των reports/);
+ assert.match(w,/ΔΕΝ σταματά: τους προγραμματισμένους ελέγχους στο GitHub.*LUNA_SCHEDULED_REPORTS/);
+ assert.match(w,/χειροκίνητο «Συγχρονισμό αποτελεσμάτων»/);
+ assert.match(w,/ξεχωριστό dry run παρακολούθησης/);
+ assert.match(w,/ξεχωριστή έγκριση/);
+ // the old, inaccurate claim is gone everywhere
+ for(const x of Object.values(L.EMERGENCY))assert.doesNotMatch(x,/ΟΛΟΥΣ|αυτόματους ελέγχους/);
+ assert.match(L.EMERGENCY.armed,/αυτόματο συγχρονισμό/);
+ assert.match(L.EMERGENCY.done,/δεν επηρεάζονται/);
  assert.match(L.EMERGENCY.confirm,/Πάτα ξανά/);
 });
 test('L9 client: chain is an owner RPC; verification goes to the verifier function only, bound to the owner, never retried',async()=>{
@@ -562,10 +598,10 @@ test('L9 client: chain is an owner RPC; verification goes to the verifier functi
  assert.equal(r.finding.id,F9);
  assert.equal(JSON.parse(calls.at(-1).opts.body).p_finding,F9);
  await assert.rejects(c.lunaFindingChain(OWNER,'x'),/Invalid/);
- const answers=[[200,{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'}],[429,{}],[401,{}],[403,{}],[404,{}],
+ const answers=[[200,{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_merge',attribution:'owner_linked',evidenceKind:'deployed_commit'}],[429,{}],[401,{}],[403,{}],[404,{}],
   [409,{error:'luna_no_task'}],[409,{error:'<b>'}],[503,{}],[200,{state:'recorded',stage:'resolved'}]];
  const v=client(()=>answers.shift());
- assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'});
+ assert.deepEqual(await v.c.lunaVerifyFix(OWNER,F9,17),{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_merge',attribution:'owner_linked',evidenceKind:'deployed_commit'});
  const call=v.calls.at(-1);
  assert.match(call.url,/\/functions\/v1\/paperworld-luna-verify$/);
  assert.deepEqual(JSON.parse(call.opts.body),{action:'verify',findingId:F9,prNumber:17});

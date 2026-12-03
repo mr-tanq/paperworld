@@ -1,7 +1,7 @@
 'use strict';
 // Luna 2.0, L9: the paperworld-luna-verify Edge Function. Synthetic GitHub and database (no network, no AI).
 // Proves: owner only; the database is asked first; GitHub GET only and mr-tanq/concerts only; the exact
-// PR head and its check runs; ancestry of the merge in the inspected commit; facts are passed as-is to
+// PR head and the REQUIRED CI (the pinned trusted verifier's run of that exact head, never unrelated checks); ancestry of the merge in the inspected commit; facts are passed as-is to
 // the database, which decides; nothing is ever written to GitHub; Luna findings are never resolved here.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const load=()=>import('../supabase/functions/paperworld-luna-verify/index.mjs');
@@ -12,7 +12,10 @@ const env=(o={})=>k=>({PAPERWORLD_OWNER_ID:OWNER,SUPABASE_SECRET_KEYS:JSON.strin
  GITHUB_COPILOT_USER_TOKEN:'g'.repeat(40),PAPERWORLD_DISPATCH_TRIGGER_SECRET:SECRET,...o})[k];
 const pr=(o={})=>({number:42,state:'closed',merged:true,merged_at:'2026-12-02T10:00:00Z',merge_commit_sha:MERGE,
  head:{sha:HEAD},base:{ref:'main',repo:{full_name:'mr-tanq/concerts'}},...o});
-const runs=(list)=>({total_count:list.length,check_runs:list.map(([status,conclusion,sha=HEAD])=>({head_sha:sha,status,conclusion}))});
+const RUN=777,BLOB='5ef7f441cd5d4efc71ab715d7616360d8f78d1b9',WF='.github/workflows/paperworld-verify.yml';
+const run=(o={})=>({id:RUN,head_sha:HEAD,event:'pull_request',path:WF,status:'completed',conclusion:'success',repository:{full_name:'mr-tanq/concerts'},...o});
+const jobs=(list,runId=RUN)=>({total_count:list.length,jobs:list.map(([status,conclusion,id=runId])=>({run_id:id,status,conclusion}))});
+const RUNS_URL='/actions/workflows/paperworld-verify.yml/runs?event=pull_request&head_sha='+HEAD+'&per_page=30';
 function world(o={}){
  const calls=[],rpc=[];
  const fetcher=async(url,init={})=>{
@@ -31,7 +34,10 @@ function world(o={}){
    return j(200,{state:'recorded',id:1,stage:'deployed_verified',reason:'awaiting_trusted_check',findingStatus:'open'});
   }
   if(url===GH+'/pulls/42')return o.pr===404?j(404,{}):j(200,o.pr||pr());
-  if(url===GH+'/commits/'+HEAD+'/check-runs?per_page=100')return j(200,o.checks||runs([['completed','success'],['completed','skipped']]));
+  if(url.includes('/check-runs'))return j(200,{total_count:1,check_runs:[{head_sha:HEAD,status:'completed',conclusion:'success'}]});
+  if(url===GH+RUNS_URL)return j(200,{total_count:1,workflow_runs:o.runs||[run()]});
+  if(url===GH+'/actions/runs/'+RUN+'/jobs?per_page=100')return j(200,o.jobs||jobs([['completed','success'],['completed','success']]));
+  if(url===GH+'/contents/'+WF+'?ref='+HEAD)return j(200,o.file||{type:'file',path:WF,sha:BLOB});
   if(url===GH+'/compare/'+MERGE+'...'+DEPLOYED)return j(200,o.compare||{status:'ahead',base_commit:{sha:MERGE},merge_base_commit:{sha:MERGE}});
   return j(599,{});
  };
@@ -47,33 +53,52 @@ async function call(o={},body=OK,r={}){
  return {res,status:res.status,body:await res.json().catch(()=>null),...w};
 }
 
-test('L9 verify: a merged PR with green CI on the exact head; the inspected commit contains the merge',async()=>{
+const CI={workflow:'paperworld-verify.yml',workflowBlob:BLOB,runId:RUN,runHeadSha:HEAD,event:'pull_request',status:'completed',conclusion:'success',
+ jobs:{total:2,success:2,failed:0,pending:0,other:0}};
+test('L9 verify: a merged PR with the trusted CI run on the exact head; the inspected commit contains the merge',async()=>{
  const r=await call();
  assert.equal(r.status,200);
  assert.equal(r.body.stage,'deployed_verified');
  assert.equal(r.res.headers.get('access-control-allow-origin'),'https://mr-tanq.github.io');
  const rec=r.rpc.find(x=>x.record).record;
  assert.deepEqual(rec,{p_owner:OWNER,p_finding:FINDING,p_evidence:{prNumber:42,state:'merged',baseRef:'main',headSha:HEAD,
-  mergeCommitSha:MERGE,mergedAt:'2026-12-02T10:00:00.000Z',ci:{total:2,success:1,pending:0,failed:0},
+  mergeCommitSha:MERGE,mergedAt:'2026-12-02T10:00:00.000Z',ci:CI,
   reports:[{inspectionId:INSP,sha:DEPLOYED,containsMerge:true}]}});
  // the database is asked FIRST, then GitHub (GET only, mr-tanq/concerts only, no redirects), then the database records
  assert.deepEqual(r.calls.map(c=>c.url.replace(SB,'SB').replace(GH,'GH')),['SB/auth/v1/user','SB/rest/v1/rpc/paperworld_luna_begin_verification_v1',
-  'GH/pulls/42','GH/commits/'+HEAD+'/check-runs?per_page=100','GH/compare/'+MERGE+'...'+DEPLOYED,'SB/rest/v1/rpc/paperworld_luna_record_verification_v1']);
+  'GH/pulls/42','GH'+RUNS_URL,'GH/actions/runs/'+RUN+'/jobs?per_page=100','GH/contents/'+WF+'?ref='+HEAD,'GH/compare/'+MERGE+'...'+DEPLOYED,'SB/rest/v1/rpc/paperworld_luna_record_verification_v1']);
  assert.ok(r.calls.filter(c=>c.url.startsWith('https://api.github.com')).every(c=>c.method==='GET'&&c.redirect==='error'));
+ assert.ok(!r.calls.some(c=>c.url.includes('/check-runs')),'unrelated check runs are never read');
 });
 
-test('L9 verify: CI facts are counted on the EXACT head only; incomplete lists never count as success',async()=>{
- const {ciFacts}=await load();
- assert.deepEqual(ciFacts(runs([['completed','success'],['in_progress',null],['completed','failure']]),HEAD),{total:3,success:1,pending:1,failed:1});
- assert.deepEqual(ciFacts(runs([['completed','success','9'.repeat(40)]]),HEAD),{total:1,success:0,pending:0,failed:1},'a run of another commit is not CI of this head');
- assert.deepEqual(ciFacts(runs([['completed','neutral'],['completed','skipped']]),HEAD),{total:2,success:0,pending:0,failed:0});
- assert.deepEqual(ciFacts({total_count:150,check_runs:runs(Array(100).fill(['completed','success'])).check_runs},HEAD),{total:150,success:0,pending:150,failed:0});
- assert.deepEqual(ciFacts({total_count:0,check_runs:[]},HEAD),{total:0,success:0,pending:0,failed:0});
- for(const c of ['cancelled','timed_out','action_required','startup_failure','stale',undefined])
-  assert.equal(ciFacts(runs([['completed',c]]),HEAD).failed,1,String(c));
- assert.throws(()=>ciFacts({},HEAD),/github_checks_unexpected/);
- const r=await call({checks:runs([['completed','success'],['queued',null]])});
- assert.deepEqual(r.rpc.find(x=>x.record).record.p_evidence.ci,{total:2,success:1,pending:1,failed:0});
+test('L9 verify: the required CI is the pinned trusted workflow run of the EXACT head; nothing else counts',async()=>{
+ const {trustedRun,jobFacts,ciFacts}=await load();
+ // only runs of the trusted workflow file in mr-tanq/concerts; the exact head's pull_request run first, latest id wins
+ assert.equal(trustedRun({workflow_runs:[run({id:5}),run({id:9}),run({id:12,head_sha:'9'.repeat(40)})]},HEAD).id,9);
+ assert.equal(trustedRun({workflow_runs:[run({path:'.github/workflows/other.yml'}),run({repository:{full_name:'x/fork'}})]},HEAD),null,'another workflow or a fork is never the verifier');
+ assert.equal(trustedRun({workflow_runs:[run({id:3,event:'push'})]},HEAD).event,'push','not exact: passed on, the database refuses it');
+ assert.equal(trustedRun({workflow_runs:[]},HEAD),null);
+ assert.throws(()=>trustedRun({},HEAD),/github_runs_unexpected/);
+ // jobs: neutral / skipped / null / unknown are `other`; a job of another run or an incomplete list never counts
+ assert.deepEqual(jobFacts(jobs([['completed','success'],['in_progress',null],['completed','failure'],['completed','skipped'],['completed','neutral'],['completed',null],['completed','weird']]),RUN),
+  {total:7,success:1,failed:1,pending:1,other:4});
+ assert.deepEqual(jobFacts(jobs([['completed','success',RUN+1]]),RUN),{total:1,success:0,failed:0,pending:0,other:1});
+ assert.deepEqual(jobFacts({total_count:3,jobs:jobs([['completed','success']]).jobs},RUN),{total:3,success:0,failed:0,pending:0,other:3});
+ for(const c of ['cancelled','timed_out','action_required','startup_failure','stale'])assert.equal(jobFacts(jobs([['completed',c]]),RUN).failed,1,c);
+ assert.throws(()=>jobFacts({},RUN),/github_jobs_unexpected/);
+ assert.deepEqual(ciFacts(null),{workflow:'paperworld-verify.yml',workflowBlob:null,runId:null,runHeadSha:null,event:null,status:null,conclusion:null,
+  jobs:{total:0,success:0,failed:0,pending:0,other:0}});
+ // no trusted run: CI is missing (unrelated green checks are never asked); jobs and the file are not fetched
+ const none=await call({runs:[run({path:'.github/workflows/lint.yml'})]});
+ assert.deepEqual(none.rpc.find(x=>x.record).record.p_evidence.ci,ciFacts(null));
+ assert.ok(!none.calls.some(c=>c.url.includes('/jobs')||c.url.includes('/contents/')||c.url.includes('/check-runs')));
+ // the workflow file at the head is passed as its blob; a non-file answer is no blob
+ const edited=await call({file:{type:'file',path:WF,sha:'a'.repeat(40)}});
+ assert.equal(edited.rpc.find(x=>x.record).record.p_evidence.ci.workflowBlob,'a'.repeat(40));
+ const odd=await call({file:{type:'dir',path:WF,sha:BLOB}});
+ assert.equal(odd.rpc.find(x=>x.record).record.p_evidence.ci.workflowBlob,null);
+ const pending=await call({runs:[run({status:'in_progress',conclusion:null})],jobs:jobs([['completed','success'],['queued',null]])});
+ assert.deepEqual(pending.rpc.find(x=>x.record).record.p_evidence.ci,{...CI,status:'in_progress',conclusion:null,jobs:{total:2,success:1,failed:0,pending:1,other:0}});
 });
 
 test('L9 verify: ancestry — only identical/ahead with the merge as base proves the deployed commit contains it',async()=>{

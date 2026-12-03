@@ -11,8 +11,11 @@
  *    Listening Mirror only (Friends Edition stays monitor-only), it has an L8 task, and WHICH trusted
  *    reports (and the commit each inspected) may serve as production evidence — all before GitHub;
  *  - GitHub, GET only, mr-tanq/concerts only: the pull request (merged? into main? its EXACT head and
- *    merge commit), the check runs of that exact head, and for each offered report whether its inspected
- *    commit contains the merge commit (compare API: identical or ahead, with the merge as merge base);
+ *    merge commit); the REQUIRED CI = the project's trusted verifier only: the latest pull_request run of
+ *    `.github/workflows/paperworld-verify.yml` for that exact head, its jobs, and the workflow file's blob
+ *    at that head (the database pins the blob). Unrelated check runs are never read and never count;
+ *    and for each offered report whether its commit contains the merge commit (compare API: identical
+ *    or ahead, with the merge as merge base);
  *  - the database then re-derives everything it holds and RECORDS a stage in the append-only ledger
  *    (paperworld_luna_record_verification_v1). It never resolves a finding: only a newer trusted Luna
  *    report can, through the normal ingestion and the L9 resolution guard;
@@ -21,11 +24,12 @@
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLIC_KEY='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
 const API='https://api.github.com',REPO='mr-tanq/concerts';
-const LIMITS=Object.freeze({budgetMs:25000,requestMs:8000,githubRequests:8,checkRuns:100,reports:2});
+const LIMITS=Object.freeze({budgetMs:25000,requestMs:8000,githubRequests:8,runs:30,jobs:100,reports:2});
+const WORKFLOW='paperworld-verify.yml',WORKFLOW_PATH='.github/workflows/'+WORKFLOW;
 const ORIGINS=new Set(['https://mr-tanq.github.io']);
 const SHA=/^[0-9a-f]{40}$/,UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?Z$/.test(v)&&Number.isFinite(Date.parse(v));
-// check run conclusions: success counts; neutral / skipped count as neither; everything else fails
+// job / run conclusions: success counts; these fail; anything else (neutral, skipped, null, unknown) is `other`
 const FAILED=new Set(['failure','cancelled','timed_out','action_required','startup_failure','stale']);
 const cors=origin=>ORIGINS.has(origin)?{'access-control-allow-origin':origin,'vary':'origin',
  'access-control-allow-headers':'authorization, content-type, apikey','access-control-allow-methods':'POST, OPTIONS'}:{};
@@ -42,20 +46,40 @@ function pullFacts(pr,number){
  return {state:merged?'merged':pr.state,baseRef:pr.base.ref.slice(0,100),headSha:pr.head.sha,
   mergeCommitSha:merged?pr.merge_commit_sha:null,mergedAt:merged?new Date(Date.parse(pr.merged_at)).toISOString():null};
 }
-// CI on the EXACT head commit. A list that is not complete, or a run of another commit, is never success.
-function ciFacts(list,headSha){
- const runs=Array.isArray(list?.check_runs)?list.check_runs:null;
+// The trusted verifier's run for this PR: only runs of the pinned workflow file in mr-tanq/concerts.
+// Prefers the latest pull_request run of the EXACT head; otherwise the latest such run of anything else
+// (the database then refuses it as not the exact head). null when there is none.
+function trustedRun(list,headSha){
+ const all=Array.isArray(list?.workflow_runs)?list.workflow_runs:null;
+ if(!all)throw Error('github_runs_unexpected');
+ const ok=all.filter(r=>Number.isSafeInteger(r?.id)&&r.id>0&&r.path===WORKFLOW_PATH&&r.repository?.full_name===REPO&&SHA.test(r.head_sha||''));
+ const exact=ok.filter(r=>r.head_sha===headSha&&r.event==='pull_request');
+ const pick=(exact.length?exact:ok).sort((a,b)=>b.id-a.id)[0];
+ return pick||null;
+}
+const str=v=>typeof v==='string'?v.slice(0,60):null;
+// Every job of that run. An incomplete list or a job of another run is never success.
+function jobFacts(list,runId){
+ const jobs=Array.isArray(list?.jobs)?list.jobs:null;
  const total=Number.isSafeInteger(list?.total_count)?list.total_count:-1;
- if(!runs||total<0)throw Error('github_checks_unexpected');
- const ci={total:Math.min(total,9999),success:0,pending:0,failed:0};
- if(runs.length!==total||total>LIMITS.checkRuns){ci.pending=ci.total;return ci}
- for(const r of runs){
-  if(r?.head_sha!==headSha){ci.failed++;continue}
-  if(r.status!=='completed'){ci.pending++;continue}
-  if(r.conclusion==='success')ci.success++;
-  else if(FAILED.has(r.conclusion)||typeof r.conclusion!=='string')ci.failed++;
+ if(!jobs||total<0)throw Error('github_jobs_unexpected');
+ const j={total:Math.min(total,9999),success:0,failed:0,pending:0,other:0};
+ if(jobs.length!==total||total>LIMITS.jobs){j.other=j.total;return j}
+ for(const x of jobs){
+  if(x?.run_id!==runId)j.other++;
+  else if(x.status!=='completed')j.pending++;
+  else if(x.conclusion==='success')j.success++;
+  else if(FAILED.has(x.conclusion))j.failed++;
+  else j.other++;
  }
- return ci;
+ return j;
+}
+// The CI evidence exactly as the ledger takes it.
+function ciFacts(run,jobs,blob){
+ if(!run)return {workflow:WORKFLOW,workflowBlob:null,runId:null,runHeadSha:null,event:null,status:null,conclusion:null,
+  jobs:{total:0,success:0,failed:0,pending:0,other:0}};
+ return {workflow:WORKFLOW,workflowBlob:SHA.test(blob||'')?blob:null,runId:run.id,runHeadSha:run.head_sha,
+  event:str(run.event),status:str(run.status),conclusion:str(run.conclusion),jobs};
 }
 // Does `sha` (what a trusted report inspected) contain `merge`? Only identical/ahead with the merge as base.
 function contains(cmp,merge){
@@ -107,7 +131,13 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   if(scope?.findingId!==findingId||scope?.repository!==REPO||!Array.isArray(scope.reports)||scope.reports.length>LIMITS.reports||
    !scope.reports.every(x=>UUID.test(x?.inspectionId||'')&&SHA.test(x?.sha||'')))throw Error('scope_unexpected');
   const pr=pullFacts(await github(b,'/pulls/'+prNumber),prNumber);
-  const ci=ciFacts(await github(b,'/commits/'+pr.headSha+'/check-runs?per_page='+LIMITS.checkRuns),pr.headSha);
+  const run=trustedRun(await github(b,'/actions/workflows/'+WORKFLOW+'/runs?event=pull_request&head_sha='+pr.headSha+'&per_page='+LIMITS.runs),pr.headSha);
+  let ci=ciFacts(null);
+  if(run){
+   const jobs=jobFacts(await github(b,'/actions/runs/'+run.id+'/jobs?per_page='+LIMITS.jobs),run.id);
+   const file=await github(b,'/contents/'+WORKFLOW_PATH+'?ref='+pr.headSha);
+   ci=ciFacts(run,jobs,file?.type==='file'&&file?.path===WORKFLOW_PATH?file.sha:null);
+  }
   const reports=[];
   if(pr.state==='merged'){
    for(const x of scope.reports){
@@ -119,6 +149,8 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
   const rec=await rpc(b,'paperworld_luna_record_verification_v1',{p_owner:owner,p_finding:findingId,p_evidence:evidence});
   if(rec?.state!=='recorded'||typeof rec.stage!=='string'||typeof rec.reason!=='string')throw Error('record_unexpected');
   return {state:'recorded',stage:rec.stage,reason:rec.reason,findingStatus:rec.findingStatus,
+   attribution:rec.attribution==='task_produced'?'task_produced':'owner_linked',
+   evidenceKind:['deployed_commit','source_checkout'].includes(rec.evidenceKind)?rec.evidenceKind:null,
    pr:{number:prNumber,state:pr.state,headSha:pr.headSha,mergeCommitSha:pr.mergeCommitSha},ci};
  }
  async function sameSecret(a,c){
@@ -155,5 +187,5 @@ function createLunaVerify({environment,fetcher=fetch,clock=Date.now}={}){
  }
  return Object.freeze({handle,verify});
 }
-export {createLunaVerify,LIMITS,pullFacts,ciFacts,contains};
+export {createLunaVerify,LIMITS,pullFacts,trustedRun,jobFacts,ciFacts,contains};
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function')Deno.serve(createLunaVerify({environment:k=>Deno.env.get(k)}).handle);

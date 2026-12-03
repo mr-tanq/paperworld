@@ -1,9 +1,9 @@
 -- PAPERWORLD Luna 2.0, L9 — Trusted Verification & Finding Resolution.
--- Additive and idempotent. Nothing existing is dropped; the L4 ingestion, the L8 task guard, the
--- pipeline, the monitor / dry-run tables, cron and the controller are NOT changed.
+-- Additive and idempotent. Nothing existing is dropped; the L4 ingestion (and its retention), the L8
+-- task guard, the pipeline, the monitor / dry-run tables, cron and the controller are NOT changed.
 --
 -- The chain:  finding -> V5 mission (L8, planned only) -> pull request -> verified merge commit
---             -> trusted production report (deployed commit contains the merge) -> resolution.
+--             -> a newer trusted report whose inspected commit contains the merge -> resolution.
 --
 -- Rules (enforced HERE, not only in the Edge Function or the dashboard):
 --   * a finding is resolved ONLY by a NEWER TRUSTED REPORT that checked the SAME problem successfully,
@@ -22,19 +22,35 @@
 --     created as resolved, and a resolved finding can only come back as `regressed`.
 --   * a Developer's success, a completed mission, a merged PR or green CI NEVER resolve anything.
 --     They are recorded in an append-only verification ledger, next to what the database itself
---     proves (the task link, the trusted report, the commit it inspected, the resolving transition):
---       pr_unverified       the PR is not merged into main, or CI on its EXACT head is missing,
---                           pending or failed, or it was merged before the problem was first seen
---       merged_verified     merged into main with green CI on the exact head; not yet proven deployed
---       deployed_verified   a newer trusted report inspected a commit that CONTAINS the merge,
---                           but the problem is not (yet) proven fixed by it
---       resolved_verified   the finding was resolved by a newer trusted report whose inspected
---                           commit contains the merge
---       resolved_unattributed  the finding is resolved, but not by a report that proves this merge
---       regressed           the problem was seen again after the merge
---   * GitHub facts (merge, base, exact head, check runs, ancestry) come from the owner-only
---     verifier Edge Function (GET only). The database re-derives everything it holds itself and
---     refuses evidence that no longer matches its own records.
+--     proves (the task link, the trusted report, the commit it inspected, the resolving transition).
+--   * WHAT a report proves is named exactly (evidence kind):
+--       deployed_commit   App Inspector: the LIVE app's deployed commit (deployment.concerts = pass);
+--       source_checkout   Data Health: a repository CHECKOUT. It proves the source, never production.
+--   * WHO produced the PR is named exactly (attribution):
+--       task_produced     the V5 task itself recorded this PR and verified its exact head (its own
+--                         await_agent + trusted verify steps) — impossible today: L8 tasks never run;
+--       owner_linked      the owner linked a PR number by hand: a CANDIDATE, never proof that the PR
+--                         addressed this finding.
+--   * CI is the project's TRUSTED verifier only: the pinned `paperworld-verify.yml` (blob checked at the
+--     PR's exact head), a pull_request run of that exact head, completed, conclusion success, and every
+--     one of its jobs success. Unrelated successful checks never count; a missing run, a pending or
+--     unknown conclusion, a skipped / neutral job or another workflow version never qualify.
+--   * Stages:
+--       pr_unverified          not merged into main, merged before the problem was first seen, or the
+--                              trusted CI on the exact head is missing / pending / failed / unknown
+--       merged_verified        merged with trusted CI; no newer trusted report proves a commit containing it
+--       source_verified        Data Health: a newer report's proven CHECKOUT contains the merge (not production)
+--       deployed_verified      App Inspector: a newer report inspected a DEPLOYED commit containing the merge
+--       resolved_verified      resolved by a newer trusted report containing the merge, task-produced PR
+--       resolved_candidate     the same, but for an owner-linked candidate PR (attribution not proven)
+--       resolved_unattributed  resolved, but not by a report that proves this merge
+--       regressed              the problem was seen again after the merge
+--   * the ledger is evidence, kept by value: it has NO foreign keys to reports, so L4 retention (120 days
+--     or the storage budget) deletes old reports freely while the ledger keeps the ids, commits and times
+--     it recorded. Rows are never updated. A ledger row goes only with its finding (L4 keeps resolved
+--     findings 365 days), exactly like the finding's own transitions.
+--   * GitHub facts come from the owner-only verifier Edge Function (GET only). The database re-derives
+--     everything it holds itself and refuses evidence that no longer matches its own records.
 --   * L8 tasks stay planned-only; the execution guards are untouched. Friends Edition stays
 --     monitor-only (its findings cannot be linked to a PR). No AI, no notification, no assignment.
 --   * SECURITY DEFINER functions run with an EMPTY search_path; every reference is fully qualified.
@@ -144,33 +160,48 @@ drop trigger if exists paperworld_luna_resolution_transition_guard_v1 on public.
 create trigger paperworld_luna_resolution_transition_guard_v1 before insert on public.paperworld_luna_finding_transitions_v1
  for each row execute function public.paperworld_luna_resolution_transition_guard_v1();
 
--- ---------- the verification ledger (append-only; owner-readable) ----------
+-- ---------- the verification ledger (append-only; owner-readable; evidence kept by value) ----------
 create table if not exists public.paperworld_luna_finding_verifications_v1(
  id bigint generated always as identity primary key,
  owner_id uuid not null references auth.users(id) on delete cascade,
  finding_id uuid not null references public.paperworld_luna_findings_v1(id) on delete cascade,
- mission_id uuid not null,                         -- kept even if the mission row is ever removed (history)
- stage text not null check(stage in ('pr_unverified','merged_verified','deployed_verified','resolved_verified','resolved_unattributed','regressed')),
+ mission_id uuid not null,                         -- by value: history outlives any mission row
+ stage text not null check(stage in ('pr_unverified','merged_verified','source_verified','deployed_verified',
+  'resolved_verified','resolved_candidate','resolved_unattributed','regressed')),
  reason text not null check(reason ~ '^[a-z][a-z0-9_]{0,60}$'),
  finding_status text not null check(finding_status in ('open','acknowledged','in_progress','resolved','regressed')),
+ attribution text not null check(attribution in ('owner_linked','task_produced')),
  repository text not null check(repository='mr-tanq/concerts'),
  pr_number int not null check(pr_number between 1 and 100000000),
  pr_state text not null check(pr_state in ('open','closed','merged')),
  pr_head_sha text not null check(pr_head_sha ~ '^[0-9a-f]{40}$'),
  merge_commit_sha text check(merge_commit_sha ~ '^[0-9a-f]{40}$'),
  merged_at timestamptz,
- ci jsonb not null check(jsonb_typeof(ci)='object' and octet_length(ci::text)<=256),
- deploy_inspection_id uuid references public.paperworld_luna_inspections_v1(id) on delete set null,
- deployed_sha text check(deployed_sha ~ '^[0-9a-f]{40}$'),
- resolution_inspection_id uuid references public.paperworld_luna_inspections_v1(id) on delete set null,
+ ci jsonb not null check(jsonb_typeof(ci)='object' and octet_length(ci::text)<=512),
+ -- the report that proves where the merge is (by value; NO foreign key, so retention never touches it)
+ evidence_kind text check(evidence_kind in ('deployed_commit','source_checkout')),
+ evidence_inspection_id uuid,
+ evidence_generated_at timestamptz,
+ evidence_sha text check(evidence_sha ~ '^[0-9a-f]{40}$'),
+ -- the report that resolved the finding (by value)
+ resolution_inspection_id uuid,
+ resolution_generated_at timestamptz,
  recorded_at timestamptz not null default now(),
  check((pr_state='merged')=(merge_commit_sha is not null and merged_at is not null)),
  check(stage='pr_unverified' or pr_state='merged'),
- check(stage not in ('deployed_verified','resolved_verified') or (deploy_inspection_id is not null and deployed_sha is not null)),
- check(stage<>'resolved_verified' or resolution_inspection_id is not null)
+ check((evidence_kind is null)=(evidence_inspection_id is null) and (evidence_kind is null)=(evidence_sha is null)
+  and (evidence_kind is null)=(evidence_generated_at is null)),
+ check((resolution_inspection_id is null)=(resolution_generated_at is null)),
+ check(stage<>'deployed_verified' or evidence_kind='deployed_commit'),
+ check(stage<>'source_verified' or evidence_kind='source_checkout'),
+ check(stage not in ('resolved_verified','resolved_candidate') or (evidence_kind is not null and resolution_inspection_id=evidence_inspection_id)),
+ check(stage<>'resolved_verified' or attribution='task_produced'),
+ check(stage<>'resolved_candidate' or attribution='owner_linked'),
+ check(stage in ('source_verified','deployed_verified','resolved_verified','resolved_candidate') or evidence_kind is null)
 );
 create index if not exists paperworld_luna_finding_verifications_v1_finding on public.paperworld_luna_finding_verifications_v1(owner_id,finding_id,id desc);
 
+-- Never updated, never truncated. (Deletion only follows the finding itself, by cascade.)
 create or replace function public.paperworld_luna_verification_append_only_v1() returns trigger
 language plpgsql set search_path='' as $$
 begin raise exception 'luna_verification_append_only' using errcode='42501'; end $$;
@@ -202,27 +233,43 @@ alter table public.paperworld_luna_verify_gate_v1 enable row level security;
 revoke all on public.paperworld_luna_verify_gate_v1 from public,anon,authenticated,service_role;
 
 -- ---------- what the database itself knows (internal; never granted) ----------
--- The commit a trusted report inspected for Listening Mirror, or null when that report proves none:
---   app_inspection: the deployment is fully verified (deployment.concerts = pass) and inspectedSha is set;
---   data_health:    the concerts checkout is proven.
-create or replace function public.paperworld_luna_report_commit_v1(p_inspection uuid,p_owner uuid,p_kind text)
-returns text language sql stable security definer set search_path='' as $$
+-- What a trusted report proves for Listening Mirror, or null when it proves nothing:
+--   app_inspection: the LIVE deployed commit (deployment.concerts = pass, inspectedSha)  -> deployed_commit
+--   data_health:    a proven repository CHECKOUT of concerts                             -> source_checkout
+create or replace function public.paperworld_luna_report_evidence_v1(p_inspection uuid,p_owner uuid,p_kind text)
+returns jsonb language sql stable security definer set search_path='' as $$
  select case
   when i.kind='app_inspection' and exists(select 1 from public.paperworld_luna_checks_v1 c where c.inspection_id=i.id and c.check_id='deployment.concerts' and c.status='pass')
-   and coalesce(i.sources->'concerts'->>'inspectedSha','') ~ '^[0-9a-f]{40}$' then i.sources->'concerts'->>'inspectedSha'
+   and coalesce(i.sources->'concerts'->>'inspectedSha','') ~ '^[0-9a-f]{40}$'
+   then pg_catalog.jsonb_build_object('inspectionId',i.id,'sha',i.sources->'concerts'->>'inspectedSha','kind','deployed_commit','generatedAt',i.generated_at)
   when i.kind='data_health' and i.sources->'concerts'->'proven'='true'::jsonb
-   and coalesce(i.sources->'concerts'->>'sha','') ~ '^[0-9a-f]{40}$' then i.sources->'concerts'->>'sha'
+   and coalesce(i.sources->'concerts'->>'sha','') ~ '^[0-9a-f]{40}$'
+   then pg_catalog.jsonb_build_object('inspectionId',i.id,'sha',i.sources->'concerts'->>'sha','kind','source_checkout','generatedAt',i.generated_at)
  end
  from public.paperworld_luna_inspections_v1 i
  where i.id=p_inspection and i.owner_id=p_owner and i.kind=p_kind and i.applied and i.artifact_digest_verified
 $$;
-revoke all on function public.paperworld_luna_report_commit_v1(uuid,uuid,text) from public,anon,authenticated,service_role;
+revoke all on function public.paperworld_luna_report_evidence_v1(uuid,uuid,text) from public,anon,authenticated,service_role;
+drop function if exists public.paperworld_luna_report_commit_v1(uuid,uuid,text);
+
+-- Did the V5 task ITSELF produce this PR and verify its exact head? Only its own succeeded steps count:
+-- await_agent recorded the PR number, and the trusted verify step recorded that exact head.
+-- (L8 tasks never run, so today every PR is an owner-linked candidate.)
+create or replace function public.paperworld_luna_pr_attribution_v1(p_owner uuid,p_mission uuid,p_pr int,p_head text)
+returns text language sql stable security definer set search_path='' as $$
+ select case when exists(select 1 from public.paperworld_autonomous_steps_v5 a where a.mission_id=p_mission and a.owner_id=p_owner
+    and a.capability='await_agent' and a.state='succeeded' and a.output->'prNumber'=pg_catalog.to_jsonb(p_pr))
+  and exists(select 1 from public.paperworld_autonomous_steps_v5 v where v.mission_id=p_mission and v.owner_id=p_owner
+    and v.capability='verify' and v.state='succeeded' and v.output->>'verification'='trusted' and v.output->>'headSha'=p_head)
+ then 'task_produced' else 'owner_linked' end
+$$;
+revoke all on function public.paperworld_luna_pr_attribution_v1(uuid,uuid,int,text) from public,anon,authenticated,service_role;
 
 -- The finding's task (L8) and the reports a verifier must compare against. Raises a luna_* code when
 -- the finding cannot be verified at all.
 create or replace function public.paperworld_luna_verification_scope_v1(p_owner uuid,p_finding uuid)
 returns jsonb language plpgsql stable security definer set search_path='' as $$
-declare f record; l record; m record; v_cur uuid; v_res uuid; v_out jsonb:='[]'::jsonb; v_sha text;
+declare f record; l record; m record; v_cur uuid; v_res uuid; v_out jsonb:='[]'::jsonb; v_ev jsonb; v_id uuid;
 begin
  select x.* into f from public.paperworld_luna_findings_v1 x where x.id=p_finding and x.owner_id=p_owner;
  if not found then raise exception 'luna_finding_not_found' using errcode='22023'; end if;
@@ -239,11 +286,10 @@ begin
   select t.inspection_id into v_res from public.paperworld_luna_finding_transitions_v1 t
    where t.finding_id=f.id and t.to_status='resolved' order by t.id desc limit 1;
  end if;
- foreach v_cur in array array_remove(array[v_cur,v_res],null) loop
-  v_sha:=public.paperworld_luna_report_commit_v1(v_cur,p_owner,f.kind);
-  if v_sha is not null and not v_out @> pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('inspectionId',v_cur)) then
-   v_out:=v_out||pg_catalog.jsonb_build_array(pg_catalog.jsonb_build_object('inspectionId',v_cur,'sha',v_sha,
-    'generatedAt',(select i.generated_at from public.paperworld_luna_inspections_v1 i where i.id=v_cur)));
+ foreach v_id in array pg_catalog.array_remove(array[v_cur,v_res],null) loop
+  v_ev:=public.paperworld_luna_report_evidence_v1(v_id,p_owner,f.kind);
+  if v_ev is not null and not exists(select 1 from pg_catalog.jsonb_array_elements(v_out) q where q->>'inspectionId'=v_id::text) then
+   v_out:=v_out||pg_catalog.jsonb_build_array(v_ev);
   end if;
  end loop;
  return pg_catalog.jsonb_build_object('findingId',f.id,'kind',f.kind,'repo',f.repo,'status',f.status,'missionId',m.id,
@@ -276,14 +322,19 @@ grant execute on function public.paperworld_luna_begin_verification_v1(uuid,uuid
 -- ---------- step 2 (service role): record what was proven. NEVER resolves anything. ----------
 -- p_evidence (exact keys, from GitHub, GET only):
 --  {"prNumber":n,"state":"open|closed|merged","baseRef":"main","headSha":sha,"mergeCommitSha":sha|null,"mergedAt":iso|null,
---   "ci":{"total":n,"success":n,"pending":n,"failed":n},
---   "reports":[{"inspectionId":uuid,"sha":sha,"containsMerge":bool}]}   -- the reports the scope returned
+--   "ci":{"workflow":"paperworld-verify.yml","workflowBlob":sha|null,"runId":n|null,"runHeadSha":sha|null,"event":text|null,
+--         "status":text|null,"conclusion":text|null,"jobs":{"total":n,"success":n,"failed":n,"pending":n,"other":n}},
+--   "reports":[{"inspectionId":uuid,"sha":sha,"containsMerge":bool}]}   -- only the reports the scope returned
 create or replace function public.paperworld_luna_record_verification_v1(p_owner uuid,p_finding uuid,p_evidence jsonb)
 returns jsonb language plpgsql security definer set search_path='' as $$
 declare
  bad constant text:='22023';
- s jsonb; f record; e jsonb; v_merged timestamptz; v_state text; v_stage text; v_reason text; v_ci jsonb; r jsonb;
- v_trusted jsonb:='{}'::jsonb; v_cur uuid; v_cur_gen timestamptz; v_res uuid; v_dep uuid; v_dep_sha text; v_row record; k text;
+ -- the trusted verifier of mr-tanq/concerts, pinned exactly like the V5 Task Engine pins it (projects.mjs)
+ trusted_blob constant text:='5ef7f441cd5d4efc71ab715d7616360d8f78d1b9';
+ failed_conclusions constant text[]:=array['failure','cancelled','timed_out','action_required','startup_failure','stale'];
+ s jsonb; f record; e jsonb; c jsonb; j jsonb; v_merged timestamptz; v_stage text; v_reason text; r jsonb; k text;
+ v_trusted jsonb:='{}'::jsonb; v_cur uuid; v_cur_gen timestamptz; v_res uuid; v_res_gen timestamptz; v_ev jsonb; v_row record;
+ v_attr text; v_res_insp uuid; v_res_at timestamptz;
 begin
  if p_owner is null then raise exception 'luna_owner_unknown' using errcode=bad; end if;
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('paperworld-luna-verify:'||p_owner::text,0));
@@ -299,11 +350,23 @@ begin
   or pg_catalog.jsonb_typeof(e->'state') is distinct from 'string' or e->>'state' not in ('open','closed','merged')
   or pg_catalog.jsonb_typeof(e->'baseRef') is distinct from 'string' or pg_catalog.length(e->>'baseRef')>100
   or pg_catalog.jsonb_typeof(e->'headSha') is distinct from 'string' or e->>'headSha' !~ '^[0-9a-f]{40}$'
-  or pg_catalog.jsonb_typeof(e->'ci') is distinct from 'object'
-  or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(e->'ci') x) is distinct from array['failed','pending','success','total']
-  or exists(select 1 from pg_catalog.jsonb_each(e->'ci') c where pg_catalog.jsonb_typeof(c.value)<>'number' or c.value::text !~ '^(0|[1-9][0-9]{0,3})$')
-  or ((e->'ci'->>'success')::int+(e->'ci'->>'pending')::int+(e->'ci'->>'failed')::int)>(e->'ci'->>'total')::int
   or pg_catalog.jsonb_typeof(e->'reports') is distinct from 'array' or pg_catalog.jsonb_array_length(e->'reports')>2 then
+  raise exception 'luna_evidence_shape' using errcode=bad; end if;
+ c:=e->'ci';
+ if pg_catalog.jsonb_typeof(c) is distinct from 'object'
+  or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(c) x) is distinct from array['conclusion','event','jobs','runHeadSha','runId','status','workflow','workflowBlob']
+  or c->'workflow'<>'"paperworld-verify.yml"'::jsonb
+  or pg_catalog.jsonb_typeof(c->'runId') not in ('null','number') or (pg_catalog.jsonb_typeof(c->'runId')='number' and c->>'runId' !~ '^[1-9][0-9]{0,15}$')
+  or exists(select 1 from unnest(array['workflowBlob','runHeadSha','event','status','conclusion']) x
+   where pg_catalog.jsonb_typeof(c->x) not in ('null','string') or pg_catalog.length(c->>x)>60)
+  or (c->>'workflowBlob' is not null and c->>'workflowBlob' !~ '^[0-9a-f]{40}$') or (c->>'runHeadSha' is not null and c->>'runHeadSha' !~ '^[0-9a-f]{40}$')
+  or ((c->>'runId' is null) <> (c->>'runHeadSha' is null)) then
+  raise exception 'luna_evidence_shape' using errcode=bad; end if;
+ j:=c->'jobs';
+ if pg_catalog.jsonb_typeof(j) is distinct from 'object'
+  or (select pg_catalog.array_agg(x order by x) from pg_catalog.jsonb_object_keys(j) x) is distinct from array['failed','other','pending','success','total']
+  or exists(select 1 from pg_catalog.jsonb_each(j) q where pg_catalog.jsonb_typeof(q.value)<>'number' or q.value::text !~ '^(0|[1-9][0-9]{0,3})$')
+  or (j->>'success')::int+(j->>'failed')::int+(j->>'pending')::int+(j->>'other')::int<>(j->>'total')::int then
   raise exception 'luna_evidence_shape' using errcode=bad; end if;
  if e->>'state'='merged' then
   if pg_catalog.jsonb_typeof(e->'mergeCommitSha') is distinct from 'string' or e->>'mergeCommitSha' !~ '^[0-9a-f]{40}$'
@@ -322,49 +385,64 @@ begin
   -- the report must be one the database itself offered, with the commit the database itself knows
   if not exists(select 1 from pg_catalog.jsonb_array_elements(s->'reports') q where q->>'inspectionId'=r->>'inspectionId' and q->>'sha'=r->>'sha') then
    raise exception 'luna_evidence_stale' using errcode=bad; end if;
-  if (r->'containsMerge')='true'::jsonb then v_trusted:=v_trusted||pg_catalog.jsonb_build_object(r->>'inspectionId',r->>'sha'); end if;
+  if (r->'containsMerge')='true'::jsonb then
+   v_trusted:=v_trusted||pg_catalog.jsonb_build_object(r->>'inspectionId',(select q from pg_catalog.jsonb_array_elements(s->'reports') q where q->>'inspectionId'=r->>'inspectionId'));
+  end if;
  end loop;
  select x.* into f from public.paperworld_luna_findings_v1 x where x.id=p_finding and x.owner_id=p_owner;
- v_ci:=e->'ci';
+ -- who produced this PR: decided HERE from the task's own records, never from the caller
+ v_attr:=public.paperworld_luna_pr_attribution_v1(p_owner,(s->>'missionId')::uuid,(e->>'prNumber')::int,e->>'headSha');
 
- -- 2. Pull request and CI on the EXACT head (necessary, never sufficient).
+ -- 2. Pull request and TRUSTED CI on the EXACT head (necessary, never sufficient).
  if e->>'state'<>'merged' then v_stage:='pr_unverified'; v_reason:='pr_not_merged';
  elsif e->>'baseRef'<>'main' then v_stage:='pr_unverified'; v_reason:='pr_base_not_main';
  elsif v_merged<f.first_seen_at then v_stage:='pr_unverified'; v_reason:='merged_before_finding';
- elsif (v_ci->>'total')::int=0 or (v_ci->>'success')::int=0 then v_stage:='pr_unverified'; v_reason:='ci_missing';
- elsif (v_ci->>'failed')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_failed';
- elsif (v_ci->>'pending')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_pending';
+ elsif c->'runId'='null'::jsonb then v_stage:='pr_unverified'; v_reason:='ci_missing';
+ elsif c->>'workflowBlob' is distinct from trusted_blob then v_stage:='pr_unverified'; v_reason:='ci_untrusted_workflow';
+ elsif c->>'runHeadSha'<>e->>'headSha' or c->>'event' is distinct from 'pull_request' then v_stage:='pr_unverified'; v_reason:='ci_not_exact_head';
+ elsif c->>'conclusion'=any(failed_conclusions) or (j->>'failed')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_failed';
+ elsif c->>'status' is distinct from 'completed' or (j->>'pending')::int>0 then v_stage:='pr_unverified'; v_reason:='ci_pending';
+ elsif c->>'conclusion' is distinct from 'success' or (j->>'other')::int>0 or (j->>'total')::int=0 then v_stage:='pr_unverified'; v_reason:='ci_unknown';
  end if;
 
- -- 3. Production: only a trusted report NEWER than the merge whose inspected commit contains it.
+ -- 3. Where the merge is: only a trusted report NEWER than the merge whose inspected commit contains it.
  if v_stage is null then
   select w.inspection_id,w.generated_at into v_cur,v_cur_gen from public.paperworld_luna_watermarks_v1 w where w.owner_id=p_owner and w.kind=f.kind;
   if f.status='resolved' then
    select t.inspection_id into v_res from public.paperworld_luna_finding_transitions_v1 t
     where t.finding_id=f.id and t.to_status='resolved' order by t.id desc limit 1;
-   if v_res is not null and v_trusted ? v_res::text
-    and (select i.generated_at from public.paperworld_luna_inspections_v1 i where i.id=v_res)>v_merged then
-    v_stage:='resolved_verified'; v_reason:='resolved_by_newer_trusted_report'; v_dep:=v_res; v_dep_sha:=v_trusted->>v_res::text;
+   v_res_gen:=(select i.generated_at from public.paperworld_luna_inspections_v1 i where i.id=v_res);
+   v_res_insp:=v_res; v_res_at:=v_res_gen;
+   if v_res is not null and v_trusted ? v_res::text and v_res_gen>v_merged then
+    v_ev:=v_trusted->v_res::text;
+    v_stage:=case v_attr when 'task_produced' then 'resolved_verified' else 'resolved_candidate' end;
+    v_reason:=case v_ev->>'kind' when 'deployed_commit' then 'resolved_by_newer_trusted_report' else 'resolved_by_newer_report_on_source' end;
    else
     v_stage:='resolved_unattributed';
     v_reason:=case when f.resolved_at<=v_merged then 'resolved_before_merge' else 'resolving_report_not_proven' end;
+    if v_res is null or v_res_gen is null then v_res_insp:=null; v_res_at:=null; end if;
    end if;
   elsif exists(select 1 from public.paperworld_luna_finding_transitions_v1 t where t.finding_id=f.id and t.to_status='regressed' and t.observed_at>v_merged) then
    v_stage:='regressed'; v_reason:='problem_seen_again_after_merge';
   elsif v_cur is not null and v_trusted ? v_cur::text and v_cur_gen>v_merged then
-   v_stage:='deployed_verified'; v_dep:=v_cur; v_dep_sha:=v_trusted->>v_cur::text;
-   v_reason:=case when f.last_seen_at>=v_cur_gen then 'still_failing_after_deploy' else 'awaiting_trusted_check' end;
+   v_ev:=v_trusted->v_cur::text;
+   v_stage:=case v_ev->>'kind' when 'deployed_commit' then 'deployed_verified' else 'source_verified' end;
+   v_reason:=case when f.last_seen_at>=v_cur_gen then 'still_failing_after_merge' else 'awaiting_trusted_check' end;
   else
-   v_stage:='merged_verified'; v_reason:='deploy_not_proven';
+   v_stage:='merged_verified'; v_reason:=case f.kind when 'app_inspection' then 'deploy_not_proven' else 'source_not_proven' end;
   end if;
  end if;
 
- insert into public.paperworld_luna_finding_verifications_v1(owner_id,finding_id,mission_id,stage,reason,finding_status,repository,pr_number,pr_state,
-  pr_head_sha,merge_commit_sha,merged_at,ci,deploy_inspection_id,deployed_sha,resolution_inspection_id)
- values(p_owner,f.id,(s->>'missionId')::uuid,v_stage,v_reason,f.status,'mr-tanq/concerts',(e->>'prNumber')::int,e->>'state',e->>'headSha',
-  case when e->>'state'='merged' then e->>'mergeCommitSha' end,v_merged,v_ci,v_dep,v_dep_sha,case when v_stage='resolved_verified' then v_res end)
+ insert into public.paperworld_luna_finding_verifications_v1(owner_id,finding_id,mission_id,stage,reason,finding_status,attribution,repository,
+  pr_number,pr_state,pr_head_sha,merge_commit_sha,merged_at,ci,evidence_kind,evidence_inspection_id,evidence_generated_at,evidence_sha,
+  resolution_inspection_id,resolution_generated_at)
+ values(p_owner,f.id,(s->>'missionId')::uuid,v_stage,v_reason,f.status,v_attr,'mr-tanq/concerts',(e->>'prNumber')::int,e->>'state',e->>'headSha',
+  case when e->>'state'='merged' then e->>'mergeCommitSha' end,v_merged,c,v_ev->>'kind',(v_ev->>'inspectionId')::uuid,(v_ev->>'generatedAt')::timestamptz,v_ev->>'sha',
+  case when v_stage in ('resolved_verified','resolved_candidate','resolved_unattributed') then v_res_insp end,
+  case when v_stage in ('resolved_verified','resolved_candidate','resolved_unattributed') then v_res_at end)
  returning * into v_row;
- return pg_catalog.jsonb_build_object('state','recorded','id',v_row.id,'stage',v_row.stage,'reason',v_row.reason,'findingStatus',v_row.finding_status);
+ return pg_catalog.jsonb_build_object('state','recorded','id',v_row.id,'stage',v_row.stage,'reason',v_row.reason,
+  'findingStatus',v_row.finding_status,'attribution',v_row.attribution,'evidenceKind',v_row.evidence_kind);
 end $$;
 revoke all on function public.paperworld_luna_record_verification_v1(uuid,uuid,jsonb) from public,anon,authenticated;
 grant execute on function public.paperworld_luna_record_verification_v1(uuid,uuid,jsonb) to service_role;
@@ -386,7 +464,8 @@ begin
    where k.owner_id=v_owner and k.finding_id=f.id),
   'verifications',(select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('id',v.id,'missionId',v.mission_id,'stage',v.stage,
     'reason',v.reason,'findingStatus',v.finding_status,'prNumber',v.pr_number,'prState',v.pr_state,'prHeadSha',v.pr_head_sha,
-    'mergeCommitSha',v.merge_commit_sha,'mergedAt',v.merged_at,'ci',v.ci,'deployedSha',v.deployed_sha,'recordedAt',v.recorded_at) order by v.id desc),'[]'::jsonb)
+    'mergeCommitSha',v.merge_commit_sha,'mergedAt',v.merged_at,'attribution',v.attribution,'evidenceKind',v.evidence_kind,
+    'evidenceSha',v.evidence_sha,'evidenceAt',v.evidence_generated_at,'resolutionAt',v.resolution_generated_at,'recordedAt',v.recorded_at) order by v.id desc),'[]'::jsonb)
    from (select * from public.paperworld_luna_finding_verifications_v1 x where x.owner_id=v_owner and x.finding_id=f.id order by x.id desc limit 20) v),
   'transitions',(select coalesce(pg_catalog.jsonb_agg(pg_catalog.jsonb_build_object('from',t.from_status,'to',t.to_status,'cause',t.cause,
     'observedAt',t.observed_at) order by t.id desc),'[]'::jsonb)

@@ -1809,3 +1809,10 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
   - Read-only production check: every stored inspection is digest-verified.
 - Unchanged: L8 planned-only and its guards; Friends Edition monitor-only; no L7 ingestion. The pipeline, dry run, cron, secrets and controller are untouched.
 - Activation: merge → apply the migration → deploy `paperworld-luna-verify` with `verify_jwt=false` (separate approval) → publish the app.
+- Review #377 fixes (2026-12-03):
+  1. **Retention conflict.** The ledger's `on delete set null` references to reports plus its append-only trigger made L4 retention fail (reproduced: `luna_verification_append_only`). Retention runs inside every ingestion, so this would have stopped ingestion. Fix: there are now no foreign keys to reports; evidence is kept by value (`evidence_*`, `resolution_*`). A real retention regression test covers 120 days, the storage budget, a direct delete, the 365-day finding cascade, and ingestion and verification afterwards.
+  2. **Source vs deployed.** `evidence_kind` is `deployed_commit` (App Inspector) or `source_checkout` (Data Health). The new stage `source_verified` is for data; `deployed_verified` is app-only and enforced by a table check. The dashboard never calls a checkout «παραγωγή».
+  3. **Attribution and CI.**
+     - `owner_linked` (a candidate; stage `resolved_candidate`) vs `task_produced` (the mission's own succeeded await_agent + trusted verify steps for this PR and head; stage `resolved_verified`).
+     - Required CI is the pinned `paperworld-verify.yml` run of the exact head only: blob pin, pull_request event, all jobs. It has reasons for missing / untrusted workflow / not exact head / failed / pending / unknown. Unrelated check runs are never read.
+  4. **Emergency stop wording.** It stops ONLY the scheduled automatic ingestion. It does NOT stop the GitHub scheduled workflows (`LUNA_SCHEDULED_REPORTS`), the manual «Συγχρονισμός αποτελεσμάτων» or the monitoring dry run.

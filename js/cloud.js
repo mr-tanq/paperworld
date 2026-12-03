@@ -341,7 +341,7 @@
    }
   }
   // Luna L9: the finding's chain (task -> PR -> merge -> deployed commit -> resolution), read only.
-  const LUNA_STAGES=new Set(['pr_unverified','merged_verified','deployed_verified','resolved_verified','resolved_unattributed','regressed']);
+  const LUNA_STAGES=new Set(['pr_unverified','merged_verified','source_verified','deployed_verified','resolved_verified','resolved_candidate','resolved_unattributed','regressed']);
   async function lunaFindingChain(owner,id){
    if(!owner||!LUNA_UUID.test(id||''))throw Error('Invalid request');
    try{return await daveOwnerWrite(owner,'/rest/v1/rpc/paperworld_luna_finding_chain_v1',{method:'POST',data:{p_finding:id}})}
@@ -365,7 +365,9 @@
    if(r.status===404)return {state:'not_found'};
    if(r.status===409)return {state:'refused',code:lunaCode(d?.error)||'refused'};
    if(!r.ok||!d||d.state!=='recorded'||!LUNA_STAGES.has(d.stage))return {state:'unavailable'};
-   return {state:'recorded',stage:d.stage,reason:lunaCode(d.reason)||'unknown'};
+   return {state:'recorded',stage:d.stage,reason:lunaCode(d.reason)||'unknown',
+    attribution:d.attribution==='task_produced'?'task_produced':'owner_linked',
+    evidenceKind:['deployed_commit','source_checkout'].includes(d.evidenceKind)?d.evidenceKind:null};
   }
   // Luna L6: the owner's monitoring status (read-only) and the SAFETY controls only.
   // Activation approvals (dry run / live) are deliberately not callable from the app.

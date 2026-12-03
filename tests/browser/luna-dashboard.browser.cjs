@@ -267,12 +267,13 @@ async function finish(page,errors,outside,label){
    // L9: the pipeline's stop is called what it is, with a plain warning BEFORE it is pressed
    const kill=card.locator('[data-luna-pipeline="kill"]');
    assert.equal((await kill.textContent()).trim(),'Διακοπή έκτακτης ανάγκης');
-   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/^Προειδοποίηση: σταματά αμέσως ΟΛΟΥΣ τους αυτόματους ελέγχους.*ξεχωριστή έγκριση.*έκτακτη ανάγκη/);
+   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/^Προειδοποίηση: σταματά αμέσως ΜΟΝΟ τον προγραμματισμένο αυτόματο συγχρονισμό.*ΔΕΝ σταματά: τους προγραμματισμένους ελέγχους στο GitHub.*«Συγχρονισμό αποτελεσμάτων».*dry run παρακολούθησης.*ξεχωριστή έγκριση.*έκτακτη ανάγκη/);
+   assert.doesNotMatch(await card.textContent(),/ΟΛΟΥΣ τους αυτόματους ελέγχους/,'the inaccurate claim is gone');
    assert.equal(await card.getByText(/kill switch/i).count(),0,label+': no unexplained "kill switch" wording');
    await kill.click();
    assert.equal(await page.evaluate(()=>window.__calls.pipeline.length),0,label+': the emergency stop needs a second press');
    assert.equal((await kill.textContent()).trim(),'Πάτα ξανά για οριστική διακοπή');
-   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/Είσαι σίγουρος/);
+   assert.match(await card.locator('[data-luna-pipeline-warning]').textContent(),/Είσαι σίγουρος; Το δεύτερο πάτημα σταματά οριστικά τον αυτόματο συγχρονισμό/);
    await kill.click();
    await page.waitForFunction(()=>window.__calls.pipeline.length===1);
    assert.deepEqual(await page.evaluate(()=>window.__calls.pipeline[0]),['synthetic-owner','kill']);
@@ -393,13 +394,15 @@ async function finish(page,errors,outside,label){
    const data=populated();
    const reg=data.findings.find(f=>f.status==='regressed');
    const V=(stage,reason,id,o={})=>({id,missionId:'m-reg',stage,reason,findingStatus:'regressed',prNumber:17,prState:'merged',prHeadSha:'1'.repeat(40),
-    mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',ci:{total:3,success:3,pending:0,failed:0},deployedSha:null,recordedAt:'2030-05-10T11:0'+id+':00Z',...o});
+    mergeCommitSha:'2'.repeat(40),mergedAt:'2030-05-10T10:00:00Z',attribution:'owner_linked',evidenceKind:null,evidenceSha:null,evidenceAt:null,resolutionAt:null,
+    recordedAt:'2030-05-10T11:0'+id+':00Z',...o});
+   const DEP={evidenceKind:'deployed_commit',evidenceSha:'3'.repeat(40),evidenceAt:'2030-05-10T10:30:00Z'};
    const base={finding:{id:reg.id,kind:reg.kind,repo:'concerts',checkId:reg.check_id,reason:reg.reason,status:'regressed'},
     tasks:[{missionId:'m-reg',status:'planned',createdAt:'2030-05-09T10:00:00Z'}],transitions:[],refusals:[{reason:'report_unverified',createdAt:'2030-05-10T12:00:00Z'}]};
-   const chainA={...base,verifications:[V('merged_verified','deploy_not_proven',2),V('resolved_verified','resolved_by_newer_trusted_report',1,{deployedSha:'3'.repeat(40)})]};
-   const chainB={...base,verifications:[V('deployed_verified','still_failing_after_deploy',3,{deployedSha:'3'.repeat(40)}),...chainA.verifications]};
+   const chainA={...base,verifications:[V('merged_verified','deploy_not_proven',2),V('resolved_candidate','resolved_by_newer_trusted_report',1,DEP)]};
+   const chainB={...base,verifications:[V('deployed_verified','still_failing_after_merge',3,DEP),...chainA.verifications]};
    const {page,center,errors,outside}=await open(browser,context,data,{l8:{links:[{findingId:reg.id,missionId:'m-reg',status:'planned'}],previews:[],creates:[]},
-    l9:{chains:[chainA,chainB],verifies:[{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_deploy'}]}});
+    l9:{chains:[chainA,chainB],verifies:[{state:'recorded',stage:'deployed_verified',reason:'still_failing_after_merge',attribution:'owner_linked',evidenceKind:'deployed_commit'}]}});
    const card=center.locator('.pw-luna-group[data-status="regressed"] .pw-luna-finding').first();await card.waitFor();
    const box=card.locator('[data-luna-chain]');
    await box.locator('summary').click();
@@ -409,6 +412,9 @@ async function finish(page,errors,outside,label){
    assert.equal(await body.locator('li[data-step="deploy"]').getAttribute('data-done'),'false',label+': a merge is not shown as deployed');
    assert.equal(await body.locator('li[data-step="resolved"]').getAttribute('data-done'),'false',label+': a merge with green CI is not shown as fixed');
    await body.locator('[data-luna-chain-regressed]').waitFor();
+   // a hand-linked PR is a candidate, never proof
+   assert.equal(await body.locator('li[data-step="pr"]').getAttribute('data-done'),'false',label+': an owner-linked PR is not proven');
+   assert.match(await body.locator('li[data-step="pr"]').textContent(),/υποψήφιο: το συνέδεσε ο ιδιοκτήτης/);
    assert.equal(await body.locator('.pw-luna-chain-latest').getAttribute('data-stage'),'merged_verified');
    // the owner verifies a PR: an empty number asks nothing
    await body.locator('[data-luna-verify]').click();
