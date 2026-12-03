@@ -24,25 +24,30 @@ test('outcome record fails closed on anything unexpected',()=>{
   assert.throws(()=>C.outcomeRecord({...ok,...patch}),{code});
 });
 
-test('natural feedback is classified by code; the text is never stored; mixed or unclear is none',()=>{
- const cases={'Τέλειο, ευχαριστώ!':'approve','Perfect, thanks':'approve','Λάθος, δεν είναι αυτό':'reject',
+test('natural feedback is tentative; politeness, mixed and unclear text are not approval',()=>{
+ const cases={'Τέλειο, ευχαριστώ!':'none','Perfect, thanks':'none','Thanks':'none','Great':'none','Ωραίο':'none',
+  'I approve this result':'approve','Εγκρίνω το αποτέλεσμα':'approve','Λάθος':'reject','Not what I asked for':'reject',
   'Actually it should be the Tonight tab':'correct','From now on keep it shorter':'prefer','ok':'none','':'none',
-  'Great, but actually it should be shorter':'none'};
- for(const [t,k] of Object.entries(cases))assert.equal(C.classifyFeedback(t),k,t);
- const f=C.feedbackSignal({directorId:'listening-director',outcomeAt:AT,at:AT,text:'Perfect, thanks — private detail'});
- assert.equal(f.kind,'approve');
- assert.ok(!JSON.stringify(f).includes('private detail'));
- assert.match(f.sha256,/^[0-9a-f]{64}$/);
+  'Great, but actually it should be shorter':'none','I do not approve this result':'none',
+  'Maybe I approve this result':'none','He said "I approve this result"':'none','«Λάθος»':'none',
+  'I approve this result, but it is wrong':'none','Please never do that, but thanks':'none'};
+ for(const [text,kind] of Object.entries(cases))assert.equal(C.classifyFeedback(text),kind,text);
+ const f=C.feedbackSignal({directorId:'listening-director',outcomeAt:AT,at:AT,text:'Next time omit PRIVATE_DETAIL'});
+ assert.equal(f.kind,'prefer');assert.equal(f.tentative,true);
+ assert.deepEqual(Object.keys(f).sort(),['at','directorId','kind','outcomeAt','tentative','version']);
+ assert.ok(!JSON.stringify(f).includes('PRIVATE_DETAIL'));
+ assert.deepEqual(C.shouldReport({feedback:f}),[]);
 });
 
-test('exception-based reporting: only failures, denials and negative feedback reach the owner',()=>{
+test('exception-based reporting: failures and denials, never tentative feedback alone',()=>{
  const base={directorId:'listening-director',surface:'chat',at:AT};
  assert.deepEqual(C.shouldReport({outcome:C.outcomeRecord({...base,outcome:'answered'})}),[]);
  assert.deepEqual(C.shouldReport({outcome:C.outcomeRecord({...base,outcome:'failed'})}),['turn_failed']);
  const denied={version:'luna-skills/v1',status:'denied',selected:[]};
  assert.deepEqual(C.shouldReport({outcome:C.outcomeRecord({...base,outcome:'answered',skills:denied})}),['skill_denied']);
  const fb=C.feedbackSignal({directorId:'listening-director',outcomeAt:AT,at:AT,text:'Λάθος'});
- assert.deepEqual(C.shouldReport({feedback:fb}),['negative_feedback']);
+ assert.equal(fb.tentative,true);
+ assert.deepEqual(C.shouldReport({feedback:fb}),[]);
  assert.equal(C.exceptionReport({directorId:'listening-director',kind:'turn_failed',at:AT,refs:[H]}).kind,'turn_failed');
  assert.throws(()=>C.exceptionReport({directorId:'listening-director',kind:'deploy',at:AT}),{code:'report_kind'});
  assert.throws(()=>C.exceptionReport({directorId:'listening-director',kind:'turn_failed',at:AT,refs:['free text!']}),{code:'report_refs'});
