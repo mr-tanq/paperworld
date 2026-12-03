@@ -6,12 +6,10 @@
  *   outcomeRecord(...)   what one Director turn used and how it ended: hashes and names only (from the L12 context
  *                        manifest and the Luna Skills manifest), never prompt text, user text or private data.
  *   feedbackSignal(...)  the owner's natural conversational feedback, classified by CODE into a closed set of kinds.
- *                        The free text is never stored: only its kind, length and sha256.
+ *                        A tentative signal only, never a quality verdict. No text or text fingerprint is kept.
  *   exceptionReport(...) / shouldReport(...)   exception-based reporting: the owner hears only about what needs them
- *                        (failures, denials, safety events, negative feedback), never about routine success.
+ *                        (operational failures or denials), never about routine success or raw feedback.
  * Every builder validates strictly and throws a coded Error on anything unexpected (fail closed). */
-const crypto=require('node:crypto');
-const sha=s=>crypto.createHash('sha256').update(String(s),'utf8').digest('hex');
 const HEX64=/^[0-9a-f]{64}$/;
 const ID=/^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
@@ -47,15 +45,20 @@ function outcomeRecord({directorId,surface,outcome,at,context=null,skills=null}=
  return Object.freeze({version:'outcome/v1',directorId,surface,outcome,at,context:ctx,skills:sk});
 }
 
-// Natural conversational feedback -> a closed kind, by code (no model). Ambiguous or mixed text is 'none'.
+// Conservative lexical hints, NOT a determination of satisfaction, success, failure, or consent.
+// Politeness, generic praise, silence, quotes, and mixed signals are not approval.
+// Stage 2 must establish explicit correlation and evidence before using a hint in any evaluation.
 const CUES=Object.freeze({
- approve:[/\b(great|perfect|exactly|thanks|thank you|well done|good job|love it)\b/i,/(τέλειο|ωραίο|μπράβο|ευχαριστώ|ακριβώς)/i],
- reject:[/\b(wrong|not what i asked|useless|no,? that's not)\b/i,/(λάθος|άχρηστο|δεν είναι αυτό)/i],
- correct:[/\b(actually|instead|should be|you missed|not quite)\b/i,/(στην πραγματικότητα|αντί για|έπρεπε|ξέχασες)/i],
- prefer:[/\b(i prefer|next time|from now on|please always|please never)\b/i,/(προτιμώ|την επόμενη φορά|από εδώ και πέρα|πάντα να|ποτέ να)/i]});
+ approve:[/^(i approve (this|the) (result|answer)|εγκρίνω (αυτό το|το) αποτέλεσμα)[.!]?$/iu],
+ reject:[/^(wrong|not what i asked( for)?|useless|no,? that's not what i asked( for)?|λάθος|άχρηστο|δεν είναι αυτό)[.!]?$/iu],
+ correct:[/^(actually\b.*\b(should be|instead)\b|you missed\b|should be\b|instead of\b)/i,/^(αντί για|έπρεπε|ξέχασες)(\s|$)/iu],
+ prefer:[/^(i prefer|next time|from now on|please always|please never)\b/i,/^(προτιμώ|την επόμενη φορά|από εδώ και πέρα|πάντα να|ποτέ να)(\s|$)/iu]});
 function classifyFeedback(text){
- if(typeof text!=='string'||!text.trim())return 'none';
- const hits=Object.keys(CUES).filter(k=>CUES[k].some(r=>r.test(text)));
+ if(typeof text!=='string'||!text.trim()||text.length>2000)return 'none';
+ const t=text.trim();
+ // Quotations, uncertainty, and conjunctions may change meaning.
+ if(/[\r\n"“”«»`]|(?:\bbut\b|\bhowever\b|\bmaybe\b|\bnot sure\b|αλλά|όμως|ίσως|δεν είμαι σίγουρ)/iu.test(t))return 'none';
+ const hits=Object.keys(CUES).filter(k=>CUES[k].some(r=>r.test(t)));
  return hits.length===1?hits[0]:'none';
 }
 function feedbackSignal({directorId,outcomeAt,text,at}={}){
@@ -64,17 +67,17 @@ function feedbackSignal({directorId,outcomeAt,text,at}={}){
  need(ISO.test(at||''),'feedback_time');
  need(typeof text==='string','feedback_text');
  return Object.freeze({version:'feedback/v1',directorId,outcomeAt,at,kind:classifyFeedback(text),
-  length:text.length,sha256:sha(text)});// the text itself is never kept
+  tentative:true});// never keep raw text, a text hash, or its length
 }
 
-// Exception-based reporting: only what needs the owner.
-function shouldReport({outcome=null,feedback=null}={}){
+// Only operational exceptions are reportable here. Natural-language hints alone never notify
+// the owner, rate a turn, grant permission, or contribute to a skill evolution proposal.
+function shouldReport({outcome=null}={}){
  const kinds=[];
  if(outcome){
   if(outcome.outcome==='failed')kinds.push('turn_failed');
   if(outcome.skills&&outcome.skills.status==='denied')kinds.push('skill_denied');
  }
- if(feedback&&(feedback.kind==='reject'||feedback.kind==='correct'))kinds.push('negative_feedback');
  return Object.freeze(kinds);
 }
 function exceptionReport({directorId,kind,at,refs=[]}={}){
