@@ -1947,3 +1947,27 @@ Details: `docs/LUNA_INTELLIGENCE_STAGE1.md`.
 A real-PostgreSQL integration test runs the real server code's ledger writes in CI.
 
 Details: `docs/LUNA_INTELLIGENCE_STAGE2.md`.
+
+## 2026-12-03 — Luna Intelligence Stage 3/3: L17 Skills Evolution (built, OFF by default, not deployed)
+
+**Luna joins the existing V2 Skill Evolution pipeline.** The same Signal Analyzer, Proposal Engine, Submission, Evaluation, Version Monitor, Rollback and Passport are used; there is no parallel engine. The Crow-only pilot becomes a reviewed per-Director registry (`server/skills/evolution-registry.cjs`). Crow's output is byte-identical. Dave and Mike are excluded.
+
+**Evidence adapter** (`server/luna/luna-evidence.cjs`) reads the trusted L15/L16 records through the v10 view.
+- Technical success, validator findings, verified correctness and explicit owner satisfaction stay separate.
+- `no_violation_found` is never a pass, and lexical findings are never a proven weakness.
+- Tentative hints are never ratings. Natural feedback is not used until semantic linkage is proven.
+- Matt's summaries, ambiguous result links, and operational or not-Luna failures are excluded.
+- The V2 thresholds are unchanged.
+- Categories: skill weakness, owner preference, missing knowledge, one-off, unknown.
+
+**Gates (all OFF):**
+- `PAPERWORLD_LUNA_EVOLUTION` controls the read-only view.
+- Proposals also need `PAPERWORLD_SKILL_PROPOSALS`, the DB global switch, and Luna's own row in `paperworld_skill_evolution_directors_v1` (enforced by a DB trigger).
+- Luna A/B is refused in code and in the DB until the owner approves the exact 8-call budget, so no Luna version can deploy from this work.
+- `PAPERWORLD_SKILLS_ENGINE=off` is still the global rollback.
+
+**SQL:** `sql/paperworld_skill_ledger_v10.sql`. It is additive and has its rollback in the header.
+
+**Synthetic eval set:** 12 cases, 4 per Luna skill. No AI calls.
+
+Details, activation sequence and rollback: `docs/LUNA_INTELLIGENCE_STAGE3.md`.

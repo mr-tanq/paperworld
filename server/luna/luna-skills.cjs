@@ -116,4 +116,18 @@ function createLunaSkills({root=SKILLS_ROOT,registry=REGISTRY,env=process.env,wa
  return lunaSkills;
 }
 const lunaSkills=createLunaSkills();
-module.exports=Object.freeze({lunaSkills,createLunaSkills,lunaSegments,blockText,LAYOUT,TASK_SKILL,CALLER_TASKS,FIXED_TASK,REGISTRY_SURFACE,FORBIDDEN,SKILLS_ROOT});
+// L17: the catalog as Luna's selector reads it (for the offline candidate checks), and the ACTIVE version of each Luna
+// skill as her selector would load it: the content hash is the sha256 of the exact prompt block (the same hash L15
+// records). While Luna Skills are OFF (or the global rollback is on) every skill reads 'disabled': none is active, so
+// the evolution pipeline can never make a candidate of a skill that is not in use.
+const catalogOf=(root=SKILLS_ROOT)=>loadCatalog(root);
+function lunaActive(env=process.env,root=SKILLS_ROOT){
+ const on=skillsActive(LUNA,env)&&String(env.PAPERWORLD_LUNA_SKILLS||'').toLowerCase()==='on';
+ const cat=catalogOf(root);
+ return Object.values(TASK_SKILL).map(name=>{
+  const s=cat.skills.get(name),segs=s?lunaSegments(s):null,c=segs?sha(blockText(s,segs)):null;
+  if(!on||!c)return {skill_name:name,skill_version:s?.version||null,content_sha256:c,source:on?'not_loaded':'disabled'};
+  return {skill_name:name,skill_version:s.version,content_sha256:c,source:'skill'};
+ });
+}
+module.exports=Object.freeze({lunaSkills,createLunaSkills,lunaActive,catalogOf,lunaSegments,blockText,LAYOUT,TASK_SKILL,CALLER_TASKS,FIXED_TASK,REGISTRY_SURFACE,FORBIDDEN,SKILLS_ROOT});

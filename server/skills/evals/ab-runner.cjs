@@ -150,9 +150,12 @@ function makeAbRunner({fetcher=globalThis.fetch,guard,env=process.env,secret=pro
  }
  // The proposal (owner token) and both versions, verified against the stored hashes.
  async function versions(bearer,proposalId){
-  const rows=await ownerGet(bearer,'paperworld_skill_proposals_v1?select=id,skill_name,status,from_version,from_content_sha256,to_version,to_content_sha256,'+
+  const rows=await ownerGet(bearer,'paperworld_skill_proposals_v1?select=id,director_id,skill_name,status,from_version,from_content_sha256,to_version,to_content_sha256,'+
    'evidence,paperworld_skill_proposal_details_v1(diff,ab_requested_at)&id=eq.'+proposalId+'&limit=1');
   const p=rows[0];if(!p)return {error:'not_found'};
+  // L17: the blind A/B is Crow's only. A Luna A/B needs the owner's separate approval of its exact eight-call budget
+  // first (and its own runner): refused here, and by the database (SQL v10).
+  if(p.director_id!==undefined&&p.director_id!=='studio-director')return {error:'ab_not_available_for_director'};
   const d=Array.isArray(p.paperworld_skill_proposal_details_v1)?p.paperworld_skill_proposal_details_v1[0]:p.paperworld_skill_proposal_details_v1;
   if(!d?.diff)return {error:'unverified'};
   const activeMd=fs.readFileSync(path.join(skillsRoot,p.skill_name,'SKILL.md'),'utf8');

@@ -53,7 +53,13 @@ const EXCLUSIONS=Object.freeze(['badRow','privateDirector','evaluationRun','fail
  'resultNotLinked','usageMismatch','usageIncomplete','noRequestKey','unknownModel','mixedModels','modelMismatch','legacySkill','unknownVersion']);
 const DIRECTOR=/^[a-z]+-director$/,NAME=/^[a-z0-9]+(?:-[a-z0-9]+)*$/,VERSION=/^\d+\.\d+(?:\.\d+)?$/,SHA=/^[0-9a-f]{64}$/,
  MODEL=/^[A-Za-z0-9._:/-]{1,120}$/,SURFACES=['chat','delegation','thursday-song','daily-idea','weekly-shop'];
-const hyp=(skill,reason)=>Object.hasOwn(REASON_HYPOTHESES,skill)&&REASON_HYPOTHESES[skill].includes(reason);
+// L17: the per-Director evolution profile. Crow's is built from the constants above (unchanged behaviour); other
+// Directors' profiles come from the reviewed registry (server/skills/evolution-registry.cjs).
+// knowledgeSensitive: reasons that may mean MISSING PROJECT KNOWLEDGE rather than a skill weakness (never a
+// candidate on their own). Crow has none.
+const CROW_PROFILE=Object.freeze({directorId:'studio-director',reasons:REASONS,hypotheses:REASON_HYPOTHESES,
+ preferenceSensitive:PREFERENCE_SENSITIVE,knowledgeSensitive:Object.freeze([]),surfaces:Object.freeze([...SURFACES])});
+const hypIn=(H,skill,reason)=>Object.hasOwn(H,skill)&&H[skill].includes(reason);
 // Local calendar date (YYYY-MM-DD) and Monday of the local week of an instant.
 function localDate(t,timeZone=THRESHOLDS.timeZone){
  return new Intl.DateTimeFormat('en-CA',{timeZone,year:'numeric',month:'2-digit',day:'2-digit'}).format(t);
@@ -84,7 +90,8 @@ function runExclusions(r){
  else if(r.requested_model!=null&&r.requested_model!==served[0])out.push('modelMismatch');
  return {reasons:out,model:served.length===1?served[0]:null};
 }
-function analyseGroup(key,runs,activeEntry,now){
+function analyseGroup(key,runs,activeEntry,now,profile=CROW_PROFILE){
+ const hyp=(skill,reason)=>hypIn(profile.hypotheses,skill,reason);
  const requests=new Map();
  for(const r of runs){const k=r.request_key_sha256;if(!requests.has(k))requests.set(k,[]);requests.get(k).push(r)}
  const reqs=[...requests.values()].map(rs=>{
@@ -106,7 +113,7 @@ function analyseGroup(key,runs,activeEntry,now){
  const needsWork=rated.filter(q=>q.rated.latest_verdict==='needs_work');
  const reasonCounts={};
  for(const q of needsWork){
-  const reasons=[...new Set((Array.isArray(q.rated.latest_reasons)?q.rated.latest_reasons:[]).filter(x=>REASONS.includes(x)))];
+  const reasons=[...new Set((Array.isArray(q.rated.latest_reasons)?q.rated.latest_reasons:[]).filter(x=>profile.reasons.includes(x)))];
   if(!reasons.length)reasons.push('none');
   const others=q.rated.skills.map(s=>s.name).filter(s=>s!==key.skill_name);
   for(const reason of reasons){
@@ -123,7 +130,8 @@ function analyseGroup(key,runs,activeEntry,now){
   if(!recurring(c.needsWork))continue;
   if(reason==='other'||reason==='none'){why.add(reason==='other'?'other_only':'no_reason');continue}
   if(!recurring(c.attributed)){why.add(c.shared>=c.unexplained?'shared_with_other_skills':'not_explained_by_skill');continue}
-  if(PREFERENCE_SENSITIVE.includes(reason)){why.add('possible_owner_preference');continue}
+  if(profile.preferenceSensitive.includes(reason)){why.add('possible_owner_preference');continue}
+  if(profile.knowledgeSensitive.includes(reason)){why.add('possible_missing_knowledge');continue}
   if(c._unknownBrief){why.add('briefs_unknown');continue}
   if(c._briefs.size<T.minPatternBriefs){why.add('too_few_distinct_briefs');continue}
   patterns.push(reason);
@@ -155,11 +163,11 @@ function analyseGroup(key,runs,activeEntry,now){
  * active: [{director_id, skill_name, skill_version, content_sha256, active_since}]
  * excluded: per reason, how many runs (or run x skill pairs, for legacySkill /
  * unknownVersion) it applied to; one run may have several reasons. */
-function analyse({rows,active=null,now=Date.now()}={}){
+function analyse({rows,active=null,now=Date.now(),profile=CROW_PROFILE}={}){
  const excluded=Object.fromEntries(EXCLUSIONS.map(k=>[k,0]));
  const groups=new Map(),seen=new Set();let eligibleRuns=0,excludedRuns=0;
  for(const r of Array.isArray(rows)?rows:[]){
-  if(!r||typeof r!=='object'||typeof r.run_id!=='string'||!DIRECTOR.test(r.director_id||'')||!SURFACES.includes(r.surface)||!Array.isArray(r.skills)){
+  if(!r||typeof r!=='object'||typeof r.run_id!=='string'||!DIRECTOR.test(r.director_id||'')||!profile.surfaces.includes(r.surface)||!Array.isArray(r.skills)){
    excluded.badRow++;excludedRuns++;continue}
   if(seen.has(r.run_id))continue;seen.add(r.run_id);
   if(PRIVATE_DIRECTORS.includes(r.director_id)){excluded.privateDirector++;excludedRuns++;continue}
@@ -180,7 +188,7 @@ function analyse({rows,active=null,now=Date.now()}={}){
  const analyses=[...groups.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([k,rs])=>{
   const [director_id,skill_name,skill_version,content_sha256,model,surface]=k.split('|');
   const entry=activeList?activeList.find(a=>a&&a.director_id===director_id&&a.skill_name===skill_name)||null:null;
-  return analyseGroup({director_id,skill_name,skill_version,content_sha256,model,surface},rs,entry,now);});
+  return analyseGroup({director_id,skill_name,skill_version,content_sha256,model,surface},rs,entry,now,profile);});
  return {analyzerVersion:ANALYZER_VERSION,thresholds:THRESHOLDS,analyses,excluded,eligibleRuns,excludedRuns};
 }
 /* proposalGate({analysis, proposals, now}) -> {allowed, blockers}
@@ -209,4 +217,4 @@ function toSnapshotRow(a,{ownerId,week}){
   model:a.model,surface:a.surface,week,runs:a.runs,independent_requests:a.independentRequests,rated:a.rated,distinct_weeks:a.distinctWeeks,
   distinct_briefs:a.distinctBriefs,reason_counts:a.reasonCounts,thresholds:THRESHOLDS,outcome:a.outcome,analyzer_version:ANALYZER_VERSION};
 }
-module.exports={analyse,proposalGate,toSnapshotRow,weekOf,THRESHOLDS,REASON_HYPOTHESES,PREFERENCE_SENSITIVE,REASONS,EXCLUSIONS,ANALYZER_VERSION};
+module.exports={CROW_PROFILE,analyse,proposalGate,toSnapshotRow,weekOf,THRESHOLDS,REASON_HYPOTHESES,PREFERENCE_SENSITIVE,REASONS,EXCLUSIONS,ANALYZER_VERSION};

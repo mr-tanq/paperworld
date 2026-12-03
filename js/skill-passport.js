@@ -19,8 +19,9 @@ function share(part,total){
  return total>=3?base+' ('+Math.round(part*100/total)+'%)':base;
 }
 const title=name=>String(name||'').split('-').map(w=>w==='suno'?'Suno':w.charAt(0).toUpperCase()+w.slice(1)).join(' ');
-const ICON={songwriting:'♫','suno-prompting':'〰'};
-const SURFACE={chat:'συνομιλία',delegation:'μέσω Matt','thursday-song':'τραγούδι Πέμπτης','daily-idea':'ιδέα ημέρας','weekly-shop':'εβδομαδιαίο shop'};
+const ICON={songwriting:'♫','suno-prompting':'〰','investigation-diagnosis':'⌕','developer-task-planning':'☰','product-improvement':'✧'};
+const SURFACE={chat:'συνομιλία',delegation:'μέσω Matt','thursday-song':'τραγούδι Πέμπτης','daily-idea':'ιδέα ημέρας','weekly-shop':'εβδομαδιαίο shop',
+ 'task-planning':'σχεδιασμός εργασίας',investigation:'διερεύνηση'};
 const LAYER={'skill:songwriting':'Skill · Songwriting','skill:suno-prompting':'Skill · Suno Prompting','knowledge:lost-wanderer':'Γνώση project',
  'owner:crow':'Προτιμήσεις σου','safety:crow':'Κανόνες ασφαλείας'};
 // Checked results only; the unchecked are counted apart, never as failures.
@@ -79,13 +80,18 @@ const OUTCOME={insufficient_evidence:'Συλλογή στοιχείων: δεν 
  undetermined:'Χωρίς συμπέρασμα: ελλιπή δεδομένα'};
 const WHY={shared_with_other_skills:'το ίδιο πρόβλημα μπορεί να το εξηγεί και άλλη skill',not_explained_by_skill:'ο λόγος δεν αφορά αυτή τη skill',
  other_only:'μόνο «άλλο» ως λόγος',no_reason:'χωρίς λόγο',possible_owner_preference:'μάλλον θέμα προτίμησης (ύφος), όχι αδυναμία της skill',
+ possible_missing_knowledge:'μάλλον λείπει γνώση του έργου (π.χ. προηγούμενες ιδέες), όχι αδυναμία της skill',
  briefs_unknown:'δεν είναι γνωστό αν ήταν διαφορετικά αιτήματα',too_few_distinct_briefs:'λίγα διαφορετικά αιτήματα',scattered_reasons:'διάσπαρτοι λόγοι',
  not_active_version:'παλιότερη έκδοση',active_version_unknown:'άγνωστη η ενεργή έκδοση',active_since_unknown:'ενεργή έκδοση, αλλά δεν είναι γνωστό από πότε τρέχει',active_less_than_7_days:'η έκδοση τρέχει λιγότερο από 7 ημέρες',
  data_incomplete:'ελλιπή δεδομένα'};
 const EXCLUDED={failed:'απέτυχαν',stale:'κόλλησαν',running:'δεν τελείωσαν',engineOff:'χωρίς skills engine',legacyFallback:'με legacy fallback',
  legacySkill:'skill όχι από το SKILL.md',resultNotLinked:'χωρίς συνδεδεμένο αποτέλεσμα',usageMismatch:'ασυμφωνία κόστους',usageIncomplete:'κόστος μη καταγεγραμμένο',
  noRequestKey:'χωρίς κλειδί αιτήματος',unknownModel:'άγνωστο μοντέλο',mixedModels:'πολλά μοντέλα',modelMismatch:'άλλο μοντέλο από αυτό που ζητήθηκε',
- unknownVersion:'άγνωστη έκδοση',privateDirector:'ιδιωτικός Director',evaluationRun:'εκτέλεση αξιολόγησης',badRow:'μη έγκυρη εγγραφή'};
+ unknownVersion:'άγνωστη έκδοση',privateDirector:'ιδιωτικός Director',evaluationRun:'εκτέλεση αξιολόγησης',badRow:'μη έγκυρη εγγραφή',
+ // L17 (Luna): never Luna evidence
+ notLuna:'όχι της Luna',mattSummary:'σύνοψη του Matt (όχι η αναφορά της Luna)',intermediateTurn:'ενδιάμεσο βήμα διερεύνησης',unknownTurn:'άγνωστο είδος αποτελέσματος',
+ ambiguousResultLink:'αμφίσημη σύνδεση αποτελέσματος',operationalFailure:'τεχνική αποτυχία',notLunaFailure:'αποτυχία άλλου (Developer, tests, budget)',
+ noLunaSkill:'χωρίς skill της Luna'};
 const SINCE={evolution_history:'από το ιστορικό εξέλιξης',first_observed_run:'τουλάχιστον από την πρώτη καταγεγραμμένη εκτέλεσή της',
  history_mismatch:'άγνωστο: το ιστορικό δεν συμφωνεί με την ενεργή έκδοση',runs_incomplete:'άγνωστο: ελλιπή δεδομένα',
  history_unavailable:'άγνωστο: το ιστορικό δεν διαβάστηκε',unknown:'άγνωστο: καμία εκτέλεση ακόμα',not_from_skill_file:'άγνωστο: δεν φορτώθηκε από το SKILL.md'};
@@ -119,7 +125,29 @@ function monitorView(m){
 }
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
- incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
+ incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο',
+ // Luna's own reasons (the same as the database's Luna taxonomy)
+ unclear_task:'Ασαφής εργασία',wrong_scope:'Λάθος εύρος',missed_problem:'Έχασε το πρόβλημα',unverified_claim:'Ανεπιβεβαίωτος ισχυρισμός',
+ insufficient_evidence:'Ανεπαρκή τεκμήρια',repeated_idea:'Επαναλαμβανόμενη ιδέα',not_useful:'Δεν ήταν χρήσιμο'};
+// L17: exception-based reporting for Luna (only what deserves attention; nothing is sent or proposed).
+const LUNA_ITEM={possible_skill_weakness:'Πιθανή αδυναμία skill (μόνο ένδειξη, καμία πρόταση)',possible_owner_preference:'Μάλλον θέμα προτίμησής σου',
+ possible_missing_knowledge:'Μάλλον λείπει γνώση του έργου',operational_failures:'Τεχνικές αποτυχίες (δεν μετράνε στη Luna)',
+ not_luna_failures:'Αποτυχίες άλλων: Developer, tests, budget (δεν μετράνε στη Luna)',ambiguous_result_links:'Αμφίσημες συνδέσεις αποτελεσμάτων (εκτός)',
+ validator_findings:'Ευρήματα αυτόματων ελέγχων (λεξικά, όχι απόδειξη αδυναμίας)'};
+function lunaView(l){
+ if(!l||typeof l!=='object')return null;
+ const s=l.side||{},v=s.validator||{};
+ return {collection:(l.collection||[]).map(c=>({title:title(c.skill),icon:ICON[c.skill]||'✦',
+   text:c.best?fmt(c.best.independentRequests)+' από 20 αιτήματα · '+fmt(c.best.rated)+' από 10 δικές σου αξιολογήσεις · '+fmt(c.best.distinctWeeks)+' από 2 εβδομάδες'+
+    ' ('+(SURFACE[c.best.surface]||c.best.surface)+')':'Καμία εκτέλεση που να μετράει ακόμα.'})),
+  items:(l.report?.items||[]).map(x=>{const r=Array.isArray(x.reasons)?x.reasons:x.reason?[x.reason]:[];
+   return (LUNA_ITEM[x.code]||x.code)+(x.skill?' · '+title(x.skill):'')+(r.length?' · «'+r.map(y=>REASON[y]||y).join('», «')+'»':'')+
+    (num(x.count)!==null?' · '+fmt(x.count):'')+(num(x.runs)!==null?' · '+fmt(x.runs)+' εκτελέσεις':'')}),
+  undetermined:l.report?.undetermined===true,
+  side:'Δεν μετράνε ως αξιολόγηση: '+fmt(s.tentativeHints)+' ενδείξεις από τη συνομιλία · '+fmt(v.noViolationFound)+' έλεγχοι χωρίς εύρημα (δεν σημαίνει «σωστό») · '+
+   fmt(v.fail)+' ευρήματα ελέγχων · '+fmt(s.summarySatisfactionExcluded)+' αξιολογήσεις συνόψεων του Matt.',
+  skillsActive:l.skillsActive===true};
+}
 const PROGRESS=[['independentRequests','Ανεξάρτητα αιτήματα'],['rated','Με δική σου αξιολόγηση'],['ratedShare','Ποσοστό αξιολογημένων'],['weeks','Εβδομάδες με δεδομένα']];
 // Partial data: counts are "at least"; a share is unknown (never a lower bound).
 function progressText(key,p){
@@ -130,7 +158,7 @@ function progressText(key,p){
 }
 function toEvolutionView(e){
  if(!e||typeof e!=='object')return {state:'error'};
- if(!e.enabled)return {state:e.reason==='private_excluded'?'private':'not_pilot'};
+ if(!e.enabled)return {state:e.reason==='private_excluded'?'private':e.reason==='luna_evolution_off'?'luna_off':'not_pilot'};
  const t=e.thresholds||{};
  const thresholds=['Τουλάχιστον '+fmt(t.minIndependentRequests)+' ανεξάρτητα αιτήματα',fmt(t.minRated)+' αξιολογήσεις σου',
   'τουλάχιστον '+Math.round((t.minRatedShare||0)*100)+'% αξιολογημένα',fmt(t.minWeeks)+' διαφορετικές εβδομάδες',
@@ -153,7 +181,7 @@ function toEvolutionView(e){
     (h.previousVersion?' (από v'+h.previousVersion+')':'')+(h.prNumber?' · PR #'+h.prNumber:''),date:h.at||null}))};
  });
  const d=e.data||{};
- return {state:'ok',thresholds,excluded,eligibleRuns:fmt(e.eligibleRuns),excludedRuns:fmt(e.excludedRuns),
+ return {state:'ok',luna:lunaView(e.luna),thresholds,excluded,eligibleRuns:fmt(e.eligibleRuns),excludedRuns:fmt(e.excludedRuns),
   totalRuns:num(e.eligibleRuns)===null||num(e.excludedRuns)===null?DASH:fmt(e.eligibleRuns+e.excludedRuns),skills,
   complete:d.complete===true&&d.historyComplete===true,runsRead:fmt(d.runsRead)};
 }
@@ -189,7 +217,20 @@ function evolutionSection(evo){
  const v=toEvolutionView(evo.data);
  if(v.state==='private'){box.append(el('p','pw-section-hint','Ιδιωτικός Director: μένει εκτός της εξέλιξης skills.'));return box}
  if(v.state==='not_pilot'){box.append(el('p','pw-section-hint','Δεν συμμετέχει ακόμα. Ο Crow είναι ο μόνος pilot.'));return box}
+ if(v.state==='luna_off'){box.append(el('p','pw-section-hint','Η εξέλιξη skills της Luna είναι κλειστή (OFF). Ανοίγει μόνο με δική σου έγκριση.'));return box}
  if(v.state!=='ok'){box.append(el('p','pw-error','Μη αναμενόμενη απάντηση.'));return box}
+ if(v.luna){
+  const l=el('div','pw-pp-evo-group pw-pp-luna');
+  l.append(el('p','pw-pp-meta','Συλλογή στοιχείων: δεν χρειάζεται να αξιολογείς κάθε απάντηση· αρκούν 10 αξιολογήσεις και τουλάχιστον οι μισές από τα αιτήματα.'+
+   (v.luna.skillsActive?'':' Οι skills της Luna είναι κλειστές: καμία υποψήφια αλλαγή.')));
+  for(const c of v.luna.collection)l.append(el('p','pw-pp-meta',c.icon+' '+c.title+': '+c.text));
+  const ex=el('div','pw-pp-luna-items');
+  if(v.luna.undetermined)ex.append(el('p','pw-pp-meta','Χωρίς αναφορά: ελλιπή δεδομένα.'));
+  else if(!v.luna.items.length)ex.append(el('p','pw-pp-meta','Τίποτα που να θέλει την προσοχή σου.'));
+  for(const t of v.luna.items)ex.append(el('p','pw-pp-status',t));
+  l.append(ex,el('p','pw-pp-meta',v.luna.side),el('p','pw-pp-meta','Καμία ειδοποίηση, καμία δημοσίευση, καμία αυτόματη πρόταση ή αλλαγή.'));
+  box.append(l);
+ }
  if(!v.complete)box.append(el('p','pw-pp-warn','Ελλιπή δεδομένα: διαβάστηκαν '+v.runsRead+' εκτελέσεις. Οι αριθμοί είναι κατώτατοι («τουλάχιστον»), τα ποσοστά άγνωστα και δεν βγαίνει κανένα συμπέρασμα.'));
  for(const s of v.skills){
   const card=el('article','pw-pp-evo-skill');
