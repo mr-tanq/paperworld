@@ -41,7 +41,10 @@ async function loadPortfolio({fetcher=globalThis.fetch,token}={}){
   get('paperworld_mike_daily_v1?select=day,total_eur,change_pct,lines&order=day.desc&limit=5')]);
  return {holdings,days};
 }
+// L12: the guide (project knowledge) and the owner's portfolio (trusted evidence) are separate
+// context layers; forMike() is still exactly their concatenation.
+function guideBlock(){return '\nMIKE – MARKETS GUIDE:\n'+GUIDE+'\nEND GUIDE.\n'}
 function forMike(portfolio={}){
- return '\nMIKE – MARKETS GUIDE:\n'+GUIDE+'\nEND GUIDE.\n'+formatPortfolio(portfolio.holdings,portfolio.days);
+ return guideBlock()+formatPortfolio(portfolio.holdings,portfolio.days);
 }
-module.exports=Object.freeze({forMike,loadPortfolio,formatPortfolio,GUIDE});
+module.exports=Object.freeze({forMike,guideBlock,loadPortfolio,formatPortfolio,GUIDE});

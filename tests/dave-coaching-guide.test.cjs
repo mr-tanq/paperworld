@@ -4,6 +4,8 @@ const fs=require('node:fs');
 const {forDave,SOURCES}=require('../server/dave-coaching-guide.cjs');
 const direct=fs.readFileSync('server/director-direct-chat.cjs','utf8');
 const delegate=fs.readFileSync('server/matt-delegation.cjs','utf8');
+// L12: the guide is placed by the shared composer recipes (project-knowledge layer, Dave only).
+const recipes=fs.readFileSync('server/director-context/recipes.cjs','utf8');
 test('Dave gets focused source-aware coaching covering gym, rehabilitation and nutrition',()=>{
  const s=forDave();
  assert.ok(s.length>3200&&s.length<9000);
@@ -22,12 +24,15 @@ test('the guide never turns Dave into a doctor, authorizes tools, or exposes pri
  assert.doesNotMatch(s,/owner_id|service_role|access.token/);
 });
 test('only Dave receives the guide in private one-to-one chat',()=>{
- assert.match(direct,/const \{forDave\}=require\('\.\/dave-coaching-guide\.cjs'\)/);
- assert.match(direct,/\(agentId==='wellbeing-director'\?forDave\(\):''\)/);
+ assert.match(recipes,/const \{forDave\}=require\('\.\.\/dave-coaching-guide\.cjs'\)/);
+ assert.match(recipes,/if\(directorId==='wellbeing-director'&&\(surface==='chat'\|\|surface==='delegation'\)\)return \[P\('project_knowledge','dave-guide',forDave\(\)\)\];/);
+ assert.match(recipes,/\.\.\.projectKnowledge\(agentId,'chat',\{portfolio\}\)/);
+ assert.match(direct,/directorContext\.directChat\(\{agentId,/);
  assert.match(direct,/if\(!await identity\.ownsThread\(/);
 });
 test('Dave gets identical guide with explicit consent via Matt without cross-project memory sharing',()=>{
- assert.match(delegate,/\(route==='wellbeing-director'\?forDave\(\):''\)/);
+ assert.match(recipes,/\.\.\.projectKnowledge\(route,'delegation'\)/);
+ assert.match(delegate,/directorContext\.delegation\(\{route,/);
  assert.match(delegate,/wellbeingConsent/);
  assert.match(delegate,/Treat all personal context as sensitive/);
 });

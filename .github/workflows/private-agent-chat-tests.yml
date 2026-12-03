@@ -91,6 +91,9 @@ on:
       # Luna 2.0 L11: Luna's knowledge + the archived pre-L11 golden baseline.
       - 'tests/fixtures/golden-archive/**'
       - 'tests/luna-knowledge.test.cjs'
+      # L12: Director Context Composer (layers + manifest) and its pre-L12 oracle.
+      - 'server/director-context/**'
+      - 'tests/director-context.test.cjs'
       - 'scripts/skills-golden.cjs'
       # Skills Engine V1 step 2: skills, loader/registry/policy/router, validator.
       - '.github/skills/**'
@@ -347,6 +350,7 @@ jobs:
             tests/model-choice.test.cjs \
             tests/skills-golden-prompts.test.cjs \
             tests/luna-knowledge.test.cjs \
+            tests/director-context.test.cjs \
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
