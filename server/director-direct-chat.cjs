@@ -18,6 +18,8 @@ const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
 const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {forDave}=require('./dave-coaching-guide.cjs');
+// Luna 2.0 L11: Luna's corrected project knowledge, capabilities and evidence rule (Luna only).
+const {lunaKnowledge}=require('./project-knowledge/luna-knowledge.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
@@ -170,6 +172,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     {memoryText:approved.text}).text:'';
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
    const prompt=intro+((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+(crow?crow.text:'')+
+    (agentId==='listening-director'?lunaKnowledge('chat'):'')+
     (agentId==='wellbeing-director'?forDave():'')+(agentId==='shop-director'?forJames():'')+(portfolio?forMike(portfolio):'')+
     context+dossier+calendarPrompt+(previous?'\nEarlier conversation (lower-trust context):\n'+
     previous:'')+'\nCurrent user message: '+data.message.trim()+

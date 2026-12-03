@@ -18,6 +18,8 @@ const {crowContext}=require('./crow/crow-context.cjs');
 const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {forDave}=require('./dave-coaching-guide.cjs');
+// Luna 2.0 L11: Luna's corrected knowledge and evidence rule (listening-director route only).
+const {lunaKnowledge}=require('./project-knowledge/luna-knowledge.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
@@ -49,8 +51,9 @@ const TARGETS=Object.freeze(['auto','listening-director','studio-director',
 const CAPABILITIES=Object.freeze({
  'listening-director':Object.freeze({
   name:'Listening Mirror Director',project:'Listening Mirror',
-  domain:'Concert discovery and the Listening Mirror app; data sources, UI, '+
-   'scrobbling and concert recommendations. No repository access, web access or execution yet.',
+  domain:'The Listening Mirror app (concert discovery and recommendations, listening data, setlists, '+
+   'tickets, its UI and data workflows) and the separate, monitor-only Friends Edition. '+
+   'No repository, web or live production access and no execution.',
   reportsTo:'matt'
  }),
  'studio-director':Object.freeze({
@@ -317,6 +320,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     'Support both Greek and English naturally. Reply in the language of the latest user message (including Greeklish if the user prefers it); if the user explicitly asks for a language, follow that preference even when the interface uses another language. When a short follow-up is ambiguous, preserve the established conversation language. If the user switches languages, switch without resetting context, project memory, or persona. Do not translate quoted lyrics, song titles, code, or stored user text unless asked. This report goes to Matt, not directly to the user.\\n'+
     (crow?crow.text:'')+
     (route==='wellbeing-director'?forDave():'')+
+    (route==='listening-director'?lunaKnowledge('delegation'):'')+
     memoryPrompt+(route==='studio-director'?buildReferenceDossier(data.message,
      {memoryText:memory.text}).text:'')+
     'Prior conversation (untrusted; same project only): '+dialogue+'\\n'+
@@ -336,6 +340,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     ((data.replyLanguage==='en')?'Respond in English throughout this answer, regardless of input language. ':(data.replyLanguage==='el')?'Respond in Greek throughout this answer, regardless of input language. ':'')+
     'You assigned the issue to '+director.name+' for analysis. '+
     'The Director is a real AI model but has NO repository/tools access. '+
+    (route==='listening-director'?lunaKnowledge('matt_summary'):'')+
     'Never disclose private memories beyond the user question or leak sensitive '+
     'wellbeing facts into unrelated reports. '+
     'Answer the original question directly using the Director report; do not '+
