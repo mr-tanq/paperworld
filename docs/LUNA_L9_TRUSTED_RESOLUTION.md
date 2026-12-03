@@ -75,22 +75,27 @@ The verifier makes two service-role calls:
 2. `paperworld_luna_record_verification_v1(owner, finding, evidence)`.
    - Evidence keys must be exact.
    - Reports must be ones the database offered, with the same commit; otherwise `luna_evidence_stale`.
-   - CI evidence is the trusted verifier's run only: `{workflow, workflowBlob, runId, runHeadSha, event, status, conclusion, jobs{total,success,failed,pending,other}}`.
+   - CI evidence is the trusted verifier's run only (shape since L11.1): `{workflow, discovery, runId, runAttempt, event, status, conclusion, executionSha, workflowBlob, testedSha, missionId, attestation, requiredTests[], jobs{total,success,failed,pending,other}}`. The ledger keeps it without the test list (`testsProven` = their number), at most 512 bytes.
    - **Attribution** is decided here, from the task's own records, never from the caller:
      - `task_produced` only if the V5 mission has a succeeded `await_agent` step with this `prNumber` AND a succeeded `verify` step with `verification='trusted'` and this exact `headSha`;
      - otherwise `owner_linked`. While L8 tasks never run, that is every PR today.
    - It records one stage. It **never** changes the finding or the task.
 
-Required CI (review #377, point 3) is the pinned `paperworld-verify.yml` only. These conditions are checked in order:
+Required CI (review #377, point 3) is the pinned `paperworld-verify.yml` only. Since **L11.1** it follows the V5 Task Engine's trusted contract (`paperworld-task-dispatch/github.mjs` + `artifact.mjs`): the workflow runs by `workflow_dispatch` on `main`, titled `paperworld-verify <tested sha> <mission>`. The run's `head_sha` is the **execution** commit (main), never the tested commit. The conditions are checked in order:
 
 | reason | when |
 |---|---|
-| `ci_missing` | no run of that workflow (unrelated green check runs are never read and never count) |
-| `ci_untrusted_workflow` | the workflow file's blob at the head is not the pinned `5ef7f441…` (the same pin as the V5 Task Engine) |
-| `ci_not_exact_head` | the run is not a `pull_request` run of the exact head |
+| `ci_incomplete` | the run list was incomplete or paginated (`total_count` ≠ the page returned): one match never proves uniqueness |
+| `ci_ambiguous` | more than one dispatched run for the tested head, or the run changed when re-read (never "the latest") |
+| `ci_missing` | no dispatched run for the tested head (unrelated green check runs are never read and never count; nothing is dispatched) |
+| `ci_untrusted_workflow` | the workflow file's blob **at the execution commit** is not the pinned `5ef7f441…` (the same pin as the V5 Task Engine) |
+| `ci_untrusted_run` | not `workflow_dispatch`, or not run attempt 1 |
+| `ci_not_exact_head` | the tested commit is not the PR's exact head |
 | `ci_failed` | failure / cancelled / timed_out / action_required / startup_failure / stale, or any failed job |
 | `ci_pending` | the run is not completed, or a job is pending |
 | `ci_unknown` | neutral, skipped, null or unknown conclusion; any skipped/neutral/unknown job; or a run with no jobs |
+| `ci_unattested` | the run's single `paperworld-result` artifact is missing, unreadable or does not prove this project, the exact tested commit, the run's mission and every required test passed and executed (checked by the Task Engine's own `extractTrustedJson` + `validateAttestation`) |
+| `ci_mission_unknown` | the mission is not one of the owner's Listening Mirror V5 missions, or its required test ids are not exactly the attested ones |
 
 | stage | meaning |
 |---|---|
@@ -114,9 +119,9 @@ History is never rewritten: an earlier `resolved_verified` followed by a regress
 - **Owner only.** `PAPERWORLD_OWNER_ID` must match the verified session. The trigger secret is refused and never sent anywhere. The CORS allow-list contains only `https://mr-tanq.github.io`.
 - **GitHub: GET only, `mr-tanq/concerts` only, no redirects followed.**
   - the PR: its base repository, merged flag, base ref, **exact head**, merge commit and merge time;
-  - the latest `pull_request` run of `.github/workflows/paperworld-verify.yml` for the exact head (runs of another workflow file or another repository are ignored), all of its jobs, and the workflow file's blob at the head. The database pins the blob and judges the run. An incomplete job list or a job of another run never counts;
+  - (L11.1) the ONE `workflow_dispatch` run of `.github/workflows/paperworld-verify.yml` on `main`, attempt 1, titled for the exact head and a mission (as the Task Engine's `findDispatchedRun`), re-read by id; the jobs of that attempt; the workflow file's blob **at the execution commit**; and, for a successful run, its `paperworld-result` artifact (complete artifact list only; redirect read manually; GitHub storage hosts only; downloaded without the token, streamed and cut off at 1 MiB) validated by the Task Engine's own `artifact.mjs`. The database pins the blob, checks the mission and judges the run. An incomplete job list or a job of another run never counts;
   - `compare/<merge>...<inspected commit>`. Only `identical` or `ahead`, with the merge as base and merge base, means "contains".
-- At most 8 GitHub requests and one 25-second deadline. Responses carry codes only.
+- At most 12 GitHub requests (8 before L11.1) and one 25-second deadline. Responses carry codes only.
 - It never merges, deploys, assigns, notifies, uses AI or writes to GitHub.
 
 ## 4. Dashboard

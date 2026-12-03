@@ -1844,3 +1844,33 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
 - **Not changed:** SQL, Edge Functions, pipeline, dry run, cron, secrets, permissions, L8 guards, L7 exclusion. No AI calls. L12 and L14 are not started.
 - **Review round 1 (#378):** README- and realm.js-backed tab descriptions; architecture line (Pages PWA, repo JSON database, Actions backend, Supabase only the Android now-playing relay; the onrender.com host is not called a relay); storage vs trust; V5 hand-off separated from L8 planned-only tasks without promising a draft PR; evidence per claim. Golden: the same 5 Luna cases differ from the archive; turn0, the other 18 cases and every Crow hash are unchanged.
 - **Activation:** merge, then redeploy Render. Details: `docs/LUNA_L11_CAPABILITY_CORRECTION.md`.
+
+## 2026-12-03 — Luna 2.0, L11.1: Reliability Fix (built, not deployed)
+
+**A. L9 verification.** The L9 verifier now follows the Task Engine's trusted contract.
+- **Why:** concerts' `paperworld-verify.yml` runs only by `workflow_dispatch` on main, and L9 looked for `pull_request` runs of the PR head. It could never pass.
+- **The run:** the verifier finds the ONE dispatched run titled `paperworld-verify <head> <mission>` (attempt 1), as `findDispatchedRun` does. None → `ci_missing`; several → `ci_ambiguous`.
+- **Two commits kept apart:** the execution commit (run `head_sha`, main, where the pinned blob is read) and the tested commit (the PR head).
+- **The artifact:** the `paperworld-result` artifact is validated by the Task Engine's own `extractTrustedJson` + `validateAttestation`, imported, not copied.
+- **The database:** new reasons `ci_untrusted_run`, `ci_unattested` and `ci_mission_unknown`. The new `paperworld_luna_dispatch_mission_v1` requires the owner's Listening Mirror mission with exactly the attested test ids. The ledger keeps a compact CI record (≤512 bytes).
+- **Unchanged:** nothing is dispatched; manual PRs stay candidates; L8 stays planned-only.
+
+**B. The 3 Dec late day.** No scheduled run was OBSERVED for either Luna workflow during the attempts, nor listed by GitHub up to 18:13 UTC. This does not prove GitHub never created one later. It was the first day the schedules existed. The control `paperworld-v5-unattended.yml` fired 1 of its 4 slots that day, 89 minutes late.
+- **Ruled out:**
+  - the variable: it cannot cause a missing run, and it cannot be read from the session;
+  - filters;
+  - the Supabase cron and window.
+- **Added:**
+  - the dashboard `not_observed` wording;
+  - `scripts/luna-schedule-diagnose.cjs` (read-only);
+  - regression tests.
+- **Not changed:** window, attempts, cron, dry run, schedules.
+- **Proposed only:** a second cron slot per workflow.
+
+**Review #379:**
+- Run and artifact lists must be complete: `total_count` equal to the page returned, ≤ 100. Otherwise the verifier records `ci_incomplete` or `unavailable`.
+- The artifact download is size-capped while streaming.
+- The dashboard now says "not observed during the attempts".
+- The diagnosis separates `incomplete_evidence`, `absent_at_observation` (with `whole_day_observed`) and `created_after_window`.
+
+**Deploy (owner, after review):** re-apply `sql/paperworld_luna_resolution_v1.sql`, then deploy `paperworld-luna-verify` with `paperworld-task-dispatch/artifact.mjs`. Details: `docs/LUNA_L11_1_RELIABILITY_FIX.md`.

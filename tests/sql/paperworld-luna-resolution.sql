@@ -6,6 +6,10 @@
 --     evidence is refused on EVERY path (ingestion and direct service-role writes) and kept as history;
 --   * a merged PR, green CI or a completed mission never resolve anything; CI is ONLY the pinned trusted
 --     verifier's run of the exact head (missing / other workflow / other head / pending / failed / unknown never qualify);
+--   * L11.1: that run is the Task Engine's workflow_dispatch run: the EXECUTION commit (main) is not the TESTED
+--     commit; ambiguous / re-run / pull_request / unattested / unknown-mission evidence never qualifies; the
+--     mission must be the owner's Listening Mirror mission with exactly the attested test ids; the ledger keeps
+--     a compact CI record (<=512 bytes, the count of attested tests, never the list);
 --   * an owner-linked PR is a CANDIDATE; only the task's own steps make a PR task-produced (resolved_verified);
 --   * Data Health proves a source CHECKOUT (source_verified), never a deployment (deployed_verified is app-only);
 --   * L4 retention (120 days, storage budget, direct deletes, 365-day findings) runs freely with L9 installed:
@@ -99,11 +103,24 @@ END $$;
 CREATE FUNCTION t.begin(fid uuid,owner uuid DEFAULT '11111111-1111-4111-8111-111111111111') RETURNS jsonb LANGUAGE sql AS $$
  UPDATE public.paperworld_luna_verify_gate_v1 SET last_started_at=now()-interval '30 seconds',calls_in_window=0;
  SELECT public.paperworld_luna_begin_verification_v1(owner,fid) $$;
--- the trusted CI evidence: the pinned paperworld-verify.yml run of the exact head (overridable per test)
+-- the owner's first Listening Mirror mission (the L8 task's), whose required tests the attestation proves
+CREATE FUNCTION t.mission() RETURNS text LANGUAGE sql STABLE AS $$
+ SELECT coalesce((SELECT id::text FROM public.paperworld_autonomous_missions_v5 WHERE owner_id='11111111-1111-4111-8111-111111111111'
+  AND project_id='listening' ORDER BY created_at,id LIMIT 1),'ffffffff-ffff-4fff-8fff-ffffffffffff') $$;
+-- the trusted CI evidence (L11.1): the ONE dispatched paperworld-verify.yml run for the exact TESTED head,
+-- executed from main (another commit), attempt 1, attested by its result artifact (overridable per test)
 CREATE FUNCTION t.ci(o jsonb DEFAULT '{}') RETURNS jsonb LANGUAGE sql AS $$
- SELECT jsonb_build_object('workflow','paperworld-verify.yml','workflowBlob','5ef7f441cd5d4efc71ab715d7616360d8f78d1b9','runId',777,
-  'runHeadSha',repeat('1',40),'event','pull_request','status','completed','conclusion','success',
+ SELECT jsonb_build_object('workflow','paperworld-verify.yml','discovery','found','runId',777,'runAttempt',1,
+  'event','workflow_dispatch','status','completed','conclusion','success',
+  'executionSha',repeat('6',40),'workflowBlob','5ef7f441cd5d4efc71ab715d7616360d8f78d1b9',
+  'testedSha',repeat('1',40),'missionId',t.mission(),'attestation','verified',
+  'requiredTests',jsonb_build_array('festival_revisit','festival_discovery','identity_profile','setlist_resolver'),
   'jobs',jsonb_build_object('total',2,'success',2,'failed',0,'pending',0,'other',0))||o $$;
+-- no run found (missing) or several (ambiguous): nothing else is known
+CREATE FUNCTION t.noci(d text) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT jsonb_build_object('workflow','paperworld-verify.yml','discovery',d,'runId',null,'runAttempt',null,'event',null,'status',null,'conclusion',null,
+  'executionSha',null,'workflowBlob',null,'testedSha',null,'missionId',null,'attestation','not_read','requiredTests','[]'::jsonb,
+  'jobs',jsonb_build_object('total',0,'success',0,'failed',0,'pending',0,'other',0)) $$;
 CREATE FUNCTION t.jobs(total int,success int,failed int,pending int,other int) RETURNS jsonb LANGUAGE sql AS $$
  SELECT jsonb_build_object('jobs',jsonb_build_object('total',total,'success',success,'failed',failed,'pending',pending,'other',other)) $$;
 CREATE FUNCTION t.ev(state text,merged timestamptz,reports jsonb DEFAULT '[]',ci jsonb DEFAULT t.ci(),
@@ -214,8 +231,22 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; ok json
   ok||'{"ci":{"total":3,"success":3,"pending":0,"failed":0}}',ok||jsonb_build_object('ci',t.ci()-'jobs'),
   ok||jsonb_build_object('ci',t.ci()||'{"extra":1}'),ok||jsonb_build_object('ci',t.ci('{"workflow":"ci.yml"}')),
   ok||jsonb_build_object('ci',t.ci('{"runId":"777"}')),ok||jsonb_build_object('ci',t.ci('{"runId":0}')),
-  ok||jsonb_build_object('ci',t.ci('{"runHeadSha":"abc"}')),ok||jsonb_build_object('ci',t.ci('{"workflowBlob":"x"}')),
-  ok||jsonb_build_object('ci',t.ci('{"runHeadSha":null}')),ok||jsonb_build_object('ci',t.ci('{"conclusion":1}')),
+  ok||jsonb_build_object('ci',t.ci('{"executionSha":"abc"}')),ok||jsonb_build_object('ci',t.ci('{"workflowBlob":"x"}')),
+  ok||jsonb_build_object('ci',t.ci('{"executionSha":null}')),ok||jsonb_build_object('ci',t.ci('{"conclusion":1}')),
+  -- L11.1 dispatch evidence shapes
+  ok||jsonb_build_object('ci',t.ci('{"discovery":"maybe"}')),ok||jsonb_build_object('ci',t.ci('{"discovery":"missing"}')),
+  ok||jsonb_build_object('ci',t.ci('{"attestation":"yes"}')),ok||jsonb_build_object('ci',t.ci('{"testedSha":"abc"}')),
+  ok||jsonb_build_object('ci',t.ci('{"missionId":"not-a-uuid"}')),ok||jsonb_build_object('ci',t.ci('{"runAttempt":0}')),
+  ok||jsonb_build_object('ci',t.ci('{"runAttempt":null}')),ok||jsonb_build_object('ci',t.ci()-'requiredTests'),
+  ok||jsonb_build_object('ci',t.ci('{"requiredTests":[]}')),ok||jsonb_build_object('ci',t.ci('{"requiredTests":["a","a"]}')),
+  ok||jsonb_build_object('ci',t.ci('{"requiredTests":[1]}')),ok||jsonb_build_object('ci',t.ci('{"requiredTests":["Bad Id"]}')),
+  ok||jsonb_build_object('ci',t.ci(jsonb_build_object('requiredTests',(SELECT jsonb_agg('t'||g) FROM generate_series(1,11) g)))),
+  ok||jsonb_build_object('ci',t.ci('{"attestation":"invalid"}')),   -- unattested evidence never carries a test list
+  ok||jsonb_build_object('ci',t.ci('{"attestation":"verified","testedSha":null}')),
+  ok||jsonb_build_object('ci',t.noci('missing')||'{"testedSha":"1111111111111111111111111111111111111111"}'),
+  ok||jsonb_build_object('ci',t.noci('missing')||'{"attestation":"verified"}'),
+  ok||jsonb_build_object('ci',t.noci('found')),
+  ok||jsonb_build_object('ci',t.noci('incomplete')||'{"runId":777}'),
   ok||jsonb_build_object('ci',t.ci(t.jobs(3,2,0,0,0))),ok||jsonb_build_object('ci',t.ci(t.jobs(1,2,0,0,-1))),
   ok||jsonb_build_object('ci',t.ci('{"jobs":{"total":"2","success":2,"failed":0,"pending":0,"other":0}}')),
   ok||jsonb_build_object('ci',t.ci('{"jobs":{"total":2,"success":2,"failed":0,"pending":0}}')),
@@ -238,7 +269,7 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; ok json
 END $$;
 
 -- 5. A PR, green CI, a merge: necessary, NEVER sufficient. Nothing here resolves the finding.
-DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; m uuid; BEGIN
+DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; m uuid; v public.paperworld_luna_finding_verifications_v1; BEGIN
  ASSERT t.stage(public.paperworld_luna_record_verification_v1('11111111-1111-4111-8111-111111111111',fa,
   (SELECT t.ev('open',null) FROM t.begin(fa))))='pr_unverified:pr_not_merged';
  ASSERT t.stage(public.paperworld_luna_record_verification_v1('11111111-1111-4111-8111-111111111111',fa,
@@ -246,12 +277,34 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; m uuid;
  ASSERT t.stage(t.verify(fa,t.n(5),base=>'release'))='pr_unverified:pr_base_not_main';
  ASSERT t.stage(t.verify(fa,t.n(-60)))='pr_unverified:merged_before_finding';
  -- REQUIRED CI = the pinned trusted verifier's run of the EXACT head; nothing else qualifies
- ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"runId":null,"runHeadSha":null,"event":null,"status":null,"conclusion":null,"workflowBlob":null}'||t.jobs(0,0,0,0,0))))
-  ='pr_unverified:ci_missing','no trusted run (unrelated green checks are never evidence)';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('missing')))='pr_unverified:ci_missing','no trusted run (unrelated green checks are never evidence)';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('ambiguous')))='pr_unverified:ci_ambiguous','several runs for the tested head: never the latest';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.noci('incomplete')))='pr_unverified:ci_incomplete','one match on a paginated list never proves uniqueness';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"workflowBlob":"9999999999999999999999999999999999999999"}')))='pr_unverified:ci_untrusted_workflow','an edited workflow file';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"workflowBlob":null}')))='pr_unverified:ci_untrusted_workflow','workflow file not proven';
- ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"runHeadSha":"3333333333333333333333333333333333333333"}')))='pr_unverified:ci_not_exact_head';
- ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"event":"push"}')))='pr_unverified:ci_not_exact_head';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"testedSha":"3333333333333333333333333333333333333333"}')))='pr_unverified:ci_not_exact_head';
+ -- the execution commit is main, NOT the PR head: a run whose execution commit equals the head proves nothing more
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"executionSha":"1111111111111111111111111111111111111111","testedSha":"3333333333333333333333333333333333333333"}')))
+  ='pr_unverified:ci_not_exact_head','the old pull_request rule (run head = PR head) is not the tested commit';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"event":"push"}')))='pr_unverified:ci_untrusted_run';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"event":"pull_request"}')))='pr_unverified:ci_untrusted_run','concerts runs its verifier only by dispatch';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"runAttempt":2}')))='pr_unverified:ci_untrusted_run','a re-run is not the trusted attempt';
+ -- the result artifact must attest the run (invalid / unavailable / not read never qualify)
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"attestation":"invalid","requiredTests":[]}')))='pr_unverified:ci_unattested';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"attestation":"unavailable","requiredTests":[]}')))='pr_unverified:ci_unattested';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"attestation":"not_read","requiredTests":[]}')))='pr_unverified:ci_unattested';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"testedSha":null,"attestation":"not_read","requiredTests":[]}')))='pr_unverified:ci_unattested';
+ -- the mission must be the owner's Listening Mirror mission, with EXACTLY the attested test ids
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"missionId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}')))='pr_unverified:ci_mission_unknown';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"requiredTests":["festival_revisit"]}')))='pr_unverified:ci_mission_unknown','fewer tests than the mission requires';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"requiredTests":["festival_revisit","festival_discovery","identity_profile","other_test"]}')))='pr_unverified:ci_mission_unknown';
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"requiredTests":["festival_revisit","festival_discovery","identity_profile","setlist_resolver","extra"]}')))='pr_unverified:ci_mission_unknown';
+ m:=t.mission()::uuid;
+ ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER USER;
+ UPDATE public.paperworld_autonomous_missions_v5 SET project_id='pokemon' WHERE id=m;
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci(jsonb_build_object('missionId',m))))='pr_unverified:ci_mission_unknown','another project''s mission';
+ UPDATE public.paperworld_autonomous_missions_v5 SET project_id='listening' WHERE id=m;
+ ALTER TABLE public.paperworld_autonomous_missions_v5 ENABLE TRIGGER USER;
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"conclusion":"failure"}'||t.jobs(2,1,1,0,0))))='pr_unverified:ci_failed';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci(t.jobs(2,1,1,0,0))))='pr_unverified:ci_failed','a failed job in a "successful" run';
  ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"conclusion":"cancelled"}')))='pr_unverified:ci_failed';
@@ -264,6 +317,11 @@ DO $$ DECLARE fa uuid:=(t.f('inspect.concerts.mobile.view.archive')).id; m uuid;
  ASSERT (SELECT bool_and(stage='pr_unverified') FROM public.paperworld_luna_finding_verifications_v1);
  -- merged into main with green CI on the exact head; the only trusted report is OLDER than the merge
  ASSERT t.stage(t.verify(fa,t.n(5)))='merged_verified:deploy_not_proven';
+ -- the same set in another order is the same set; the ledger keeps a compact CI record, never the test list
+ ASSERT t.stage(t.verify(fa,t.n(5),ci=>t.ci('{"requiredTests":["setlist_resolver","identity_profile","festival_discovery","festival_revisit"]}')))='merged_verified:deploy_not_proven';
+ v:=t.last();
+ ASSERT octet_length(v.ci::text)<=512 AND NOT v.ci ? 'requiredTests' AND NOT v.ci ? 'workflow' AND v.ci->'testsProven'='4'::jsonb
+  AND v.ci->>'executionSha'=repeat('6',40) AND v.ci->>'testedSha'=repeat('1',40) AND v.ci->>'missionId'=t.mission(),v.ci::text;
  ASSERT (t.last()).attribution='owner_linked' AND (t.last()).evidence_kind IS NULL,'a hand-linked PR is only a candidate';
  ASSERT (t.f('inspect.concerts.mobile.view.archive')).status='open','a merge with green CI resolved nothing';
  -- even a COMPLETED mission resolves nothing (the L8 guard keeps it planned; force it past the guard here)

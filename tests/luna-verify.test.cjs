@@ -1,8 +1,12 @@
 'use strict';
-// Luna 2.0, L9: the paperworld-luna-verify Edge Function. Synthetic GitHub and database (no network, no AI).
+// Luna 2.0, L9 (+ L11.1): the paperworld-luna-verify Edge Function. Synthetic GitHub and database (no network, no AI).
 // Proves: owner only; the database is asked first; GitHub GET only and mr-tanq/concerts only; the exact
-// PR head and the REQUIRED CI (the pinned trusted verifier's run of that exact head, never unrelated checks); ancestry of the merge in the inspected commit; facts are passed as-is to
-// the database, which decides; nothing is ever written to GitHub; Luna findings are never resolved here.
+// PR head and the REQUIRED CI under the V5 Task Engine's trusted contract (L11.1): the ONE workflow_dispatch
+// run of paperworld-verify.yml on main titled for the exact tested head and a mission; the execution commit
+// (run head_sha, main) kept apart from the tested commit; the workflow blob at the EXECUTION commit; the
+// run's paperworld-result artifact validated by the Task Engine's own artifact.mjs; missing or ambiguous
+// evidence reported as such; nothing dispatched; ancestry of the merge in the inspected commit; facts are
+// passed as-is to the database, which decides; nothing is ever written to GitHub; findings are never resolved here.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const load=()=>import('../supabase/functions/paperworld-luna-verify/index.mjs');
 const OWNER='11111111-1111-4111-8111-111111111111',FINDING='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',INSP='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
@@ -13,9 +17,24 @@ const env=(o={})=>k=>({PAPERWORLD_OWNER_ID:OWNER,SUPABASE_SECRET_KEYS:JSON.strin
 const pr=(o={})=>({number:42,state:'closed',merged:true,merged_at:'2026-12-02T10:00:00Z',merge_commit_sha:MERGE,
  head:{sha:HEAD},base:{ref:'main',repo:{full_name:'mr-tanq/concerts'}},...o});
 const RUN=777,BLOB='5ef7f441cd5d4efc71ab715d7616360d8f78d1b9',WF='.github/workflows/paperworld-verify.yml';
-const run=(o={})=>({id:RUN,head_sha:HEAD,event:'pull_request',path:WF,status:'completed',conclusion:'success',repository:{full_name:'mr-tanq/concerts'},...o});
+// the EXECUTION commit (main) is not the TESTED commit (the PR head)
+const MAIN='6'.repeat(40),MISSION='dddddddd-dddd-4ddd-8ddd-dddddddddddd',ART=55,DL='https://pipelines.actions.githubusercontent.com/artifact/55';
+const TESTS=['festival_revisit','identity_profile'];
+const run=(o={})=>({id:RUN,head_sha:MAIN,display_title:'paperworld-verify '+HEAD+' '+MISSION,event:'workflow_dispatch',head_branch:'main',
+ run_attempt:1,path:WF,status:'completed',conclusion:'success',repository:{full_name:'mr-tanq/concerts'},...o});
 const jobs=(list,runId=RUN)=>({total_count:list.length,jobs:list.map(([status,conclusion,id=runId])=>({run_id:id,status,conclusion}))});
-const RUNS_URL='/actions/workflows/paperworld-verify.yml/runs?event=pull_request&head_sha='+HEAD+'&per_page=30';
+const RUNS_URL='/actions/workflows/paperworld-verify.yml/runs?event=workflow_dispatch&branch=main&per_page=100';
+const result=(o={})=>({schema:'paperworld-result-v1',projectId:'listening',commit_sha:HEAD,mission:MISSION,
+ required_tests:TESTS.map(id=>({id,status:'passed'})),executed_tests:[...TESTS],...o});
+// a real one-member ZIP (stored), as GitHub serves an artifact
+function zip(obj,name='paperworld-result.json'){
+ const data=Buffer.from(typeof obj==='string'?obj:JSON.stringify(obj)),n=Buffer.from(name);
+ const local=Buffer.alloc(30);local.writeUInt32LE(0x04034b50,0);local.writeUInt16LE(0,8);local.writeUInt32LE(data.length,18);local.writeUInt32LE(data.length,22);local.writeUInt16LE(n.length,26);
+ const cd=Buffer.alloc(46);cd.writeUInt32LE(0x02014b50,0);cd.writeUInt16LE(0,10);cd.writeUInt32LE(data.length,20);cd.writeUInt32LE(data.length,24);cd.writeUInt16LE(n.length,28);cd.writeUInt32LE(0,42);
+ const at=30+n.length+data.length,eocd=Buffer.alloc(22);eocd.writeUInt32LE(0x06054b50,0);eocd.writeUInt16LE(1,8);eocd.writeUInt16LE(1,10);
+ eocd.writeUInt32LE(46+n.length,12);eocd.writeUInt32LE(at,16);
+ const all=Buffer.concat([local,n,data,cd,n,eocd]);return all.buffer.slice(all.byteOffset,all.byteOffset+all.length);
+}
 function world(o={}){
  const calls=[],rpc=[];
  const fetcher=async(url,init={})=>{
@@ -35,9 +54,14 @@ function world(o={}){
   }
   if(url===GH+'/pulls/42')return o.pr===404?j(404,{}):j(200,o.pr||pr());
   if(url.includes('/check-runs'))return j(200,{total_count:1,check_runs:[{head_sha:HEAD,status:'completed',conclusion:'success'}]});
-  if(url===GH+RUNS_URL)return j(200,{total_count:1,workflow_runs:o.runs||[run()]});
-  if(url===GH+'/actions/runs/'+RUN+'/jobs?per_page=100')return j(200,o.jobs||jobs([['completed','success'],['completed','success']]));
-  if(url===GH+'/contents/'+WF+'?ref='+HEAD)return j(200,o.file||{type:'file',path:WF,sha:BLOB});
+  if(url===GH+RUNS_URL){const list=o.runs||[run()];return j(200,{total_count:o.runsTotal??list.length,workflow_runs:list})}
+  if(url===GH+'/actions/runs/'+RUN)return j(200,o.run||(o.runs||[run()])[0]);
+  if(url===GH+'/actions/runs/'+RUN+'/attempts/'+((o.run||{}).run_attempt||1)+'/jobs?per_page=100')return j(200,o.jobs||jobs([['completed','success'],['completed','success']]));
+  if(url===GH+'/contents/'+WF+'?ref='+MAIN)return j(200,o.file||{type:'file',path:WF,sha:BLOB});
+  if(url===GH+'/actions/runs/'+RUN+'/artifacts?per_page=100'){const a=o.artifacts||{artifacts:[{id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN}}]};
+   return j(200,{total_count:a.artifacts.length,...a})}
+  if(url===GH+'/actions/artifacts/'+ART+'/zip')return {ok:false,status:o.redirect||302,headers:{get:k=>k==='location'?(o.location||DL):null}};
+  if(url===(o.location||DL))return o.download?o.download():new Response(o.zip||zip(o.result||result()));
   if(url===GH+'/compare/'+MERGE+'...'+DEPLOYED)return j(200,o.compare||{status:'ahead',base_commit:{sha:MERGE},merge_base_commit:{sha:MERGE}});
   return j(599,{});
  };
@@ -53,9 +77,14 @@ async function call(o={},body=OK,r={}){
  return {res,status:res.status,body:await res.json().catch(()=>null),...w};
 }
 
-const CI={workflow:'paperworld-verify.yml',workflowBlob:BLOB,runId:RUN,runHeadSha:HEAD,event:'pull_request',status:'completed',conclusion:'success',
+const CI={workflow:'paperworld-verify.yml',discovery:'found',runId:RUN,runAttempt:1,event:'workflow_dispatch',status:'completed',conclusion:'success',
+ executionSha:MAIN,workflowBlob:BLOB,testedSha:HEAD,missionId:MISSION,attestation:'verified',requiredTests:TESTS,
  jobs:{total:2,success:2,failed:0,pending:0,other:0}};
-test('L9 verify: a merged PR with the trusted CI run on the exact head; the inspected commit contains the merge',async()=>{
+const NO_CI=d=>({workflow:'paperworld-verify.yml',discovery:d,runId:null,runAttempt:null,event:null,status:null,conclusion:null,
+ executionSha:null,workflowBlob:null,testedSha:null,missionId:null,attestation:'not_read',requiredTests:[],jobs:{total:0,success:0,failed:0,pending:0,other:0}});
+const L=a=>({total_count:a.length,workflow_runs:a});
+const ciOf=r=>r.rpc.find(x=>x.record).record.p_evidence.ci;
+test('L9 verify: a merged PR with the trusted dispatched run of the exact head; the inspected commit contains the merge',async()=>{
  const r=await call();
  assert.equal(r.status,200);
  assert.equal(r.body.stage,'deployed_verified');
@@ -66,19 +95,133 @@ test('L9 verify: a merged PR with the trusted CI run on the exact head; the insp
   reports:[{inspectionId:INSP,sha:DEPLOYED,containsMerge:true}]}});
  // the database is asked FIRST, then GitHub (GET only, mr-tanq/concerts only, no redirects), then the database records
  assert.deepEqual(r.calls.map(c=>c.url.replace(SB,'SB').replace(GH,'GH')),['SB/auth/v1/user','SB/rest/v1/rpc/paperworld_luna_begin_verification_v1',
-  'GH/pulls/42','GH'+RUNS_URL,'GH/actions/runs/'+RUN+'/jobs?per_page=100','GH/contents/'+WF+'?ref='+HEAD,'GH/compare/'+MERGE+'...'+DEPLOYED,'SB/rest/v1/rpc/paperworld_luna_record_verification_v1']);
- assert.ok(r.calls.filter(c=>c.url.startsWith('https://api.github.com')).every(c=>c.method==='GET'&&c.redirect==='error'));
- assert.ok(!r.calls.some(c=>c.url.includes('/check-runs')),'unrelated check runs are never read');
+  'GH/pulls/42','GH'+RUNS_URL,'GH/actions/runs/'+RUN,'GH/actions/runs/'+RUN+'/attempts/1/jobs?per_page=100','GH/contents/'+WF+'?ref='+MAIN,
+  'GH/actions/runs/'+RUN+'/artifacts?per_page=100','GH/actions/artifacts/'+ART+'/zip',DL,
+  'GH/compare/'+MERGE+'...'+DEPLOYED,'SB/rest/v1/rpc/paperworld_luna_record_verification_v1']);
+ // GET only; redirects are never followed automatically (the artifact redirect is read, then checked)
+ assert.ok(r.calls.filter(c=>!c.url.startsWith(SB)).every(c=>c.method==='GET'&&(c.redirect==='error'||(c.redirect==='manual'&&c.url.endsWith('/zip')))));
+ assert.ok(!r.calls.some(c=>c.url.includes('/check-runs')||c.url.includes('/dispatches')),'unrelated check runs are never read; nothing is dispatched');
 });
 
-test('L9 verify: the required CI is the pinned trusted workflow run of the EXACT head; nothing else counts',async()=>{
- const {trustedRun,jobFacts,ciFacts}=await load();
- // only runs of the trusted workflow file in mr-tanq/concerts; the exact head's pull_request run first, latest id wins
- assert.equal(trustedRun({workflow_runs:[run({id:5}),run({id:9}),run({id:12,head_sha:'9'.repeat(40)})]},HEAD).id,9);
- assert.equal(trustedRun({workflow_runs:[run({path:'.github/workflows/other.yml'}),run({repository:{full_name:'x/fork'}})]},HEAD),null,'another workflow or a fork is never the verifier');
- assert.equal(trustedRun({workflow_runs:[run({id:3,event:'push'})]},HEAD).event,'push','not exact: passed on, the database refuses it');
- assert.equal(trustedRun({workflow_runs:[]},HEAD),null);
- assert.throws(()=>trustedRun({},HEAD),/github_runs_unexpected/);
+test('L11.1 verify: execution commit and tested commit are distinct; the workflow blob is read at the EXECUTION commit',async()=>{
+ const r=await call();
+ const ci=ciOf(r);
+ assert.equal(ci.executionSha,MAIN);assert.equal(ci.testedSha,HEAD);assert.notEqual(ci.executionSha,ci.testedSha);
+ assert.ok(r.calls.some(c=>c.url===GH+'/contents/'+WF+'?ref='+MAIN)&&!r.calls.some(c=>c.url===GH+'/contents/'+WF+'?ref='+HEAD));
+ // the old pull_request search is gone: concerts' verifier runs only by workflow_dispatch
+ assert.ok(!r.calls.some(c=>c.url.includes('event=pull_request')));
+});
+
+test('L11.1 verify: the run is found exactly as the Task Engine finds its own (title, event, branch, attempt, file, repository)',async()=>{
+ const {dispatchedRun,runIdentity}=await load();
+ const other='9'.repeat(40);
+ assert.deepEqual(dispatchedRun(L([run()]),HEAD),{state:'found',id:RUN});
+ for(const bad of [{display_title:'paperworld-verify '+other+' '+MISSION},{display_title:'paperworld-verify '+HEAD},{display_title:'paperworld-verify '+HEAD+' not-a-uuid'},
+  {event:'pull_request'},{event:'push'},{head_branch:'feature'},{run_attempt:2},{path:'.github/workflows/other.yml'},{repository:{full_name:'x/fork'}},{head_sha:'abc'}])
+  assert.deepEqual(dispatchedRun(L([run(bad)]),HEAD),{state:'missing'},JSON.stringify(bad));
+ assert.deepEqual(dispatchedRun(L([]),HEAD),{state:'missing'});
+ // two runs for the same tested head (any missions) are ambiguous, never "the latest"
+ assert.deepEqual(dispatchedRun(L([run(),run({id:RUN+1,display_title:'paperworld-verify '+HEAD+' eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})]),HEAD),{state:'ambiguous'});
+ assert.throws(()=>dispatchedRun({},HEAD),/github_runs_unexpected/);
+ assert.deepEqual(runIdentity(run(),RUN,HEAD),{id:RUN,missionId:MISSION,testedSha:HEAD,executionSha:MAIN,runAttempt:1});
+ assert.equal(runIdentity(run({display_title:'paperworld-verify '+other+' '+MISSION}),RUN,HEAD),null);
+ assert.equal(runIdentity(run({id:RUN+1}),RUN,HEAD),null);
+ // missing / ambiguous evidence is recorded as such: nothing else is read and nothing is dispatched
+ for(const [runs,d] of [[[run({event:'pull_request'})],'missing'],[[],'missing'],[[run(),run({id:RUN+1,display_title:'paperworld-verify '+HEAD+' eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})],'ambiguous']]){
+  const r=await call({runs});
+  assert.deepEqual(ciOf(r),NO_CI(d));
+  assert.ok(!r.calls.some(c=>/\/jobs|\/contents\/|\/artifacts|\/dispatches|\/check-runs/.test(c.url)));
+ }
+ // the run changed identity when re-read: ambiguous, never trusted
+ const moved=await call({run:run({display_title:'paperworld-verify '+other+' '+MISSION})});
+ assert.deepEqual(ciOf(moved),NO_CI('ambiguous'));
+ // a re-run (attempt 2) is reported as it is; the database refuses it (ci_untrusted_run)
+ const rerun=await call({run:run({run_attempt:2}),jobs:jobs([['completed','success']])});
+ assert.equal(ciOf(rerun).runAttempt,2);
+});
+
+test('L11.1 verify: the trusted result artifact is read with the Task Engine\'s own parser and attestation check',async()=>{
+ // every required test of the attestation passed and executed, for this project, tested commit and mission
+ for(const [o,att] of [
+  [{result:result({commit_sha:'9'.repeat(40)})},'invalid'],               // another tested commit
+  [{result:result({mission:'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'})},'invalid'], // another mission
+  [{result:result({projectId:'pokemon'})},'invalid'],                   // another project
+  [{result:result({required_tests:[{id:'festival_revisit',status:'failed'},{id:'identity_profile',status:'passed'}]})},'invalid'],
+  [{result:result({executed_tests:['festival_revisit']})},'invalid'],   // a required test not executed
+  [{result:result({required_tests:[]})},'invalid'],
+  [{result:result({schema:'other'})},'invalid'],
+  [{zip:zip(result(),'other.json')},'invalid'],                          // not the single trusted member
+  [{zip:new ArrayBuffer(10)},'invalid'],
+  [{artifacts:{artifacts:[]}},'unavailable'],
+  [{artifacts:{artifacts:[{id:ART,name:'paperworld-result',expired:true,workflow_run:{id:RUN}}]}},'unavailable'],
+  [{artifacts:{artifacts:[{id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN+1}}]}},'unavailable'],
+  [{artifacts:{artifacts:[1,2].map(i=>({id:ART+i,name:'paperworld-result',expired:false,workflow_run:{id:RUN}}))}},'unavailable'],
+  [{redirect:200},'unavailable'],
+  [{location:'https://evil.example/a.zip'},'invalid'],
+  [{location:'http://x.blob.core.windows.net/a.zip'},'invalid']]){
+  const r=await call(o);
+  const ci=ciOf(r);
+  assert.equal(ci.attestation,att,JSON.stringify(Object.keys(o)));assert.deepEqual(ci.requiredTests,[]);
+  assert.ok(!r.calls.some(c=>c.url.startsWith('https://evil.example')||c.url.startsWith('http://')),'never fetched from an untrusted location');
+ }
+ // the download goes without the GitHub token
+ const {createLunaVerify}=await load();const w=world();const seen=[];
+ await createLunaVerify({environment:env(),fetcher:async(u,i={})=>{seen.push([u,i.headers||{}]);return w.fetcher(u,i)}}).handle(req(OK));
+ assert.deepEqual(seen.find(([u])=>u===DL)[1],{});
+ // an unsuccessful or unfinished run: its artifact is never read
+ for(const o of [{run:run({conclusion:'failure'})},{run:run({status:'in_progress',conclusion:null})}]){
+  const r=await call(o);
+  assert.equal(ciOf(r).attestation,'not_read');assert.ok(!r.calls.some(c=>c.url.includes('/artifacts')));
+ }
+});
+
+test('L11.1 review: an incomplete or paginated run list never proves uniqueness (fail closed)',async()=>{
+ const {dispatchedRun}=await load();
+ // one match on the first page of a longer list: incomplete, never found
+ assert.deepEqual(dispatchedRun({total_count:101,workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({total_count:2,workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({workflow_runs:[run()]},HEAD),{state:'incomplete'},'no total_count');
+ assert.deepEqual(dispatchedRun({total_count:'1',workflow_runs:[run()]},HEAD),{state:'incomplete'});
+ assert.deepEqual(dispatchedRun({total_count:101,workflow_runs:Array.from({length:101},(_,i)=>run({id:RUN+i,display_title:'x'}))},HEAD),{state:'incomplete'},'more than one page can hold');
+ assert.deepEqual(dispatchedRun({total_count:1,workflow_runs:[run()]},HEAD),{state:'found',id:RUN});
+ assert.deepEqual(dispatchedRun({total_count:0,workflow_runs:[]},HEAD),{state:'missing'});
+ // recorded as incomplete; nothing else is read
+ const r=await call({runsTotal:250});
+ assert.deepEqual(ciOf(r),NO_CI('incomplete'));
+ assert.ok(!r.calls.some(c=>/\/actions\/runs\/\d|\/contents\/|\/artifacts|\/dispatches/.test(c.url)));
+});
+
+test('L11.1 review: an incomplete artifact list is unavailable; the download is capped WHILE streaming',async()=>{
+ const one={id:ART,name:'paperworld-result',expired:false,workflow_run:{id:RUN}};
+ // a single paperworld-result on a list whose total says there are more: unavailable, never downloaded
+ const {createLunaVerify}=await load();
+ for(const listing of [{total_count:2,artifacts:[one]},{total_count:101,artifacts:[one]},{artifacts:[one]}]){
+  const w=world();
+  const f=async(u,i)=>u===GH+'/actions/runs/'+RUN+'/artifacts?per_page=100'?{ok:true,status:200,json:async()=>listing}:w.fetcher(u,i);
+  await createLunaVerify({environment:env(),fetcher:f}).handle(req(OK));
+  const ci=w.rpc.find(x=>x.record).record.p_evidence.ci;
+  assert.equal(ci.attestation,'unavailable',JSON.stringify(listing.total_count));assert.deepEqual(ci.requiredTests,[]);
+  assert.ok(!w.calls.some(c=>c.url.endsWith('/zip')||c.url===DL),'nothing downloaded');
+ }
+ // an endless stream: reading stops right after the cap; the body is never buffered whole (no arrayBuffer)
+ let chunks=0,cancelled=false;
+ const endless=()=>({ok:true,status:200,headers:new Headers(),arrayBuffer:async()=>{throw Error('arrayBuffer must not be used')},
+  body:new ReadableStream({pull(c){chunks++;c.enqueue(new Uint8Array(64*1024))},cancel(){cancelled=true}},{highWaterMark:0})});
+ let r=await call({download:endless});
+ assert.equal(ciOf(r).attestation,'invalid');
+ assert.ok(chunks<=18,'read '+chunks+' chunks of 64 KiB for a 1 MiB cap');assert.ok(cancelled,'the stream is cancelled');
+ // a declared Content-Length over the cap: refused before reading
+ chunks=0;
+ r=await call({download:()=>({...endless(),headers:new Headers({'content-length':String(2*1024*1024)})})});
+ assert.equal(ciOf(r).attestation,'invalid');assert.equal(chunks,0);
+ // exactly at the cap is still read (then judged by the Task Engine's parser); a normal artifact is verified
+ assert.equal(ciOf(await call()).attestation,'verified');
+ const src=fs.readFileSync(path.join(__dirname,'../supabase/functions/paperworld-luna-verify/index.mjs'),'utf8').replace(/\/\*[\s\S]*?\*\//g,'');
+ assert.ok(!/arrayBuffer\(/.test(src),'the artifact is never read with arrayBuffer()');
+});
+
+test('L9 verify: jobs and the workflow blob are reported exactly; nothing else counts',async()=>{
+ const {jobFacts,ciFacts}=await load();
  // jobs: neutral / skipped / null / unknown are `other`; a job of another run or an incomplete list never counts
  assert.deepEqual(jobFacts(jobs([['completed','success'],['in_progress',null],['completed','failure'],['completed','skipped'],['completed','neutral'],['completed',null],['completed','weird']]),RUN),
   {total:7,success:1,failed:1,pending:1,other:4});
@@ -86,19 +229,12 @@ test('L9 verify: the required CI is the pinned trusted workflow run of the EXACT
  assert.deepEqual(jobFacts({total_count:3,jobs:jobs([['completed','success']]).jobs},RUN),{total:3,success:0,failed:0,pending:0,other:3});
  for(const c of ['cancelled','timed_out','action_required','startup_failure','stale'])assert.equal(jobFacts(jobs([['completed',c]]),RUN).failed,1,c);
  assert.throws(()=>jobFacts({},RUN),/github_jobs_unexpected/);
- assert.deepEqual(ciFacts(null),{workflow:'paperworld-verify.yml',workflowBlob:null,runId:null,runHeadSha:null,event:null,status:null,conclusion:null,
-  jobs:{total:0,success:0,failed:0,pending:0,other:0}});
- // no trusted run: CI is missing (unrelated green checks are never asked); jobs and the file are not fetched
- const none=await call({runs:[run({path:'.github/workflows/lint.yml'})]});
- assert.deepEqual(none.rpc.find(x=>x.record).record.p_evidence.ci,ciFacts(null));
- assert.ok(!none.calls.some(c=>c.url.includes('/jobs')||c.url.includes('/contents/')||c.url.includes('/check-runs')));
- // the workflow file at the head is passed as its blob; a non-file answer is no blob
- const edited=await call({file:{type:'file',path:WF,sha:'a'.repeat(40)}});
- assert.equal(edited.rpc.find(x=>x.record).record.p_evidence.ci.workflowBlob,'a'.repeat(40));
- const odd=await call({file:{type:'dir',path:WF,sha:BLOB}});
- assert.equal(odd.rpc.find(x=>x.record).record.p_evidence.ci.workflowBlob,null);
- const pending=await call({runs:[run({status:'in_progress',conclusion:null})],jobs:jobs([['completed','success'],['queued',null]])});
- assert.deepEqual(pending.rpc.find(x=>x.record).record.p_evidence.ci,{...CI,status:'in_progress',conclusion:null,jobs:{total:2,success:1,failed:0,pending:1,other:0}});
+ assert.deepEqual(ciFacts('missing'),NO_CI('missing'));assert.deepEqual(ciFacts('ambiguous'),NO_CI('ambiguous'));
+ // the workflow file at the EXECUTION commit is passed as its blob; a non-file answer is no blob
+ assert.equal(ciOf(await call({file:{type:'file',path:WF,sha:'a'.repeat(40)}})).workflowBlob,'a'.repeat(40));
+ assert.equal(ciOf(await call({file:{type:'dir',path:WF,sha:BLOB}})).workflowBlob,null);
+ const pending=await call({run:run({status:'in_progress',conclusion:null}),jobs:jobs([['completed','success'],['queued',null]])});
+ assert.deepEqual(ciOf(pending),{...CI,status:'in_progress',conclusion:null,attestation:'not_read',requiredTests:[],jobs:{total:2,success:1,failed:0,pending:1,other:0}});
 });
 
 test('L9 verify: ancestry — only identical/ahead with the merge as base proves the deployed commit contains it',async()=>{
@@ -166,9 +302,13 @@ test('L9 verify: owner only; the trigger secret is refused; strict request shape
  assert.equal(evil.res.headers.get('access-control-allow-origin'),null);
 });
 
-test('L9 verify: source guarantees — GET only, no resolution, no writes, separate from the running pipeline',()=>{
+test('L9 verify: source guarantees — GET only, no resolution, no writes, nothing dispatched, separate from the running pipeline',()=>{
  const src=fs.readFileSync(path.join(__dirname,'../supabase/functions/paperworld-luna-verify/index.mjs'),'utf8');
+ // L11.1: the Task Engine's own trusted parser and attestation check are reused, not copied
+ assert.match(src,/import \{extractTrustedJson,validateAttestation\} from '\.\.\/paperworld-task-dispatch\/artifact\.mjs';/);
+ assert.ok(!/function (extractTrustedJson|validateAttestation)/.test(src));
  const code=src.replace(/\/\*[\s\S]*?\*\//g,'');
+ assert.ok(!/dispatchVerify|\/dispatches|return_run_details/.test(code),'no workflow is ever dispatched');
  assert.ok(!/method:'(PUT|PATCH|DELETE)'/.test(code));
  assert.equal((code.match(/method:'POST'/g)||[]).length,1,'POST only to the database RPC');
  assert.ok(!/ingest|set_finding_status|resolved'|paperworld_v5_|queue|merge'|dispatches|anthropic|openai/i.test(code.replace(/merge_commit_sha|merge_base_commit|mergeCommitSha|containsMerge|pr\.merged/g,'')));
