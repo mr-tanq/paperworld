@@ -1829,9 +1829,9 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
      - 24 data files, external services and scheduled vs on-demand workflows;
      - Friends Edition as a separate, monitor-only project.
 
-     Realm's content is marked unverified. A reviewed description map makes any new tab or host fail the test.
-  2. Operational capabilities: Data Health and the Production Inspector, verified ingestion, the Sandbox Inspector (not ingested), monitoring (dry run unless current evidence shows otherwise), automatic reports (no claim of a successful scheduled ingestion without a verified report), finding to task (planned only), verification (trusted evidence only), and no autonomous execution, merge, deployment or spending. Runtime state is never stated as fact.
-  3. The evidence rule.
+     Tab descriptions and the architecture line are reviewed against the concerts README and `js/realm.js` at `dbeee9f5fc1e` (review round 1). A reviewed description map makes any new tab or host fail the test.
+  2. Operational capabilities: Data Health and the Production Inspector, report storage vs trust, the Sandbox Inspector (not ingested), monitoring (dry run unless current evidence shows otherwise), automatic reports (no claim of a successful scheduled ingestion without a verified report), finding to task (planned only), verification (trusted evidence only), the separate owner-requested V5 hand-off with its real merge policy, and no autonomous execution, merge, deployment or spending. Runtime state is never stated as fact.
+  3. The evidence rule, per claim (team snapshot = tasks only; notes and memory are never a production check).
 
   Owner preferences stay in approved memory.
 - Used only for `listening-director`:
@@ -1842,4 +1842,5 @@ Chain: finding → L8 task (planned only) → PR in mr-tanq/concerts → merge i
 - **Golden:** the pre-L11 fixture is archived as `tests/fixtures/golden-archive/skills-golden-prompts.pre-l11.json` (sha256 pinned). Changed: `direct/workshop/general`, `idea/workshop`, `idea/workshop/past`, `matt/workshop/turn1`, `matt/workshop/turn2`. `matt/workshop/turn0` is unchanged, because it is the shared router. The other 18 cases and every Crow source hash are byte-identical (tested).
 - **Tests:** `tests/luna-knowledge.test.cjs` (8). CI unit list 972/972. `npm test` 1404 pass (1 pre-existing e2e skip). Golden check passes, including with the Skills Engine off.
 - **Not changed:** SQL, Edge Functions, pipeline, dry run, cron, secrets, permissions, L8 guards, L7 exclusion. No AI calls. L12 and L14 are not started.
+- **Review round 1 (#378):** README- and realm.js-backed tab descriptions; architecture line (Pages PWA, repo JSON database, Actions backend, Supabase only the Android now-playing relay; the onrender.com host is not called a relay); storage vs trust; V5 hand-off separated from L8 planned-only tasks without promising a draft PR; evidence per claim. Golden: the same 5 Luna cases differ from the archive; turn0, the other 18 cases and every Crow hash are unchanged.
 - **Activation:** merge, then redeploy Render. Details: `docs/LUNA_L11_CAPABILITY_CORRECTION.md`.

@@ -19,8 +19,25 @@ const chat=K.lunaKnowledge('chat'),idea=K.lunaKnowledge('idea'),summary=K.lunaKn
 test('L11 project knowledge: every tab, Settings, Android, data file, workflow and Friends Edition comes from the inventory',()=>{
  for(const t of ['Mirror','Realm','Live','Self','Archive'])assert.match(chat,new RegExp('\\b'+t+' — '),t);
  assert.match(chat,/Settings holds/);
- assert.match(chat,/Realm — present in the app \(realm\.js\); its exact content is NOT described in your verified knowledge, so do not guess it/);
- assert.match(chat,/Android: a companion APK that can act as a listening source and a web-wrapper app/);
+ // tab descriptions reviewed against the concerts README and js/realm.js at the inventory commit
+ assert.match(chat,/Mirror — what is playing now, from Spotify Web or, through the Android companion, Spotify, YouTube, YouTube Music or ambient radio; with synced lyrics and a remote for ambient song recognition/);
+ assert.match(chat,/Realm — a hand-drawn musical atlas: the countries of the artists the owner listens to glow as stars on a world map, with a Europe close-up; tapping a star or choosing "Explore a country" opens that country's journey, the archive nights in its cities by year with the artists actually seen there, plus its artists not yet seen live/);
+ assert.match(chat,/Live — three subviews: Deciding \(swipe cards discovered from the owner's listening: right = going, left = pass, Later = skip for now\), Going \(the plan, filtered by Tickets \/ Interested \/ All, as a list or calendar, with a next-night countdown, timetables, warm-up setlists, TicketSwap and work-day badges\) and Set aside \(everything passed on, restorable\); the app opens on Live/);
+ assert.match(chat,/Self — who the owner is according to what they play: the listening landscape over time, editorial moments and top artists/);
+ assert.match(chat,/Archive — every concert since 2001: overview, milestones, on this day, and search by artist, venue, city or year; each night opens a sheet with the setlist, who was actually seen and notes/);
+ assert.ok(!/NOT described|do not guess it/.test(chat),'Realm is described, not unknown');
+ assert.match(chat,/Settings holds the GitHub connection \(owner, repository and that token\) plus relay, ticket-watch and photo-fix fields/);
+ assert.match(chat,/Android: a companion app that relays what is playing and recognises ambient music for Mirror and a minimal web-wrapper app around the site/);
+ // architecture (README "The app"/"Layout")
+ assert.match(chat,/Architecture: GitHub Pages serves Listening Mirror \(mr-tanq\/concerts\) as a static, installable PWA with no build step; the JSON files in the repository are its database; GitHub Actions do the backend jobs; the app writes swipes, tickets, notes and "I went" straight to the repository through the GitHub API with a token kept only in that browser; Supabase only relays Android now-playing state to Mirror\./);
+ assert.match(idea,/static PWA on GitHub Pages: JSON files in the repository are its database, GitHub Actions do the backend jobs and Supabase only relays Android now-playing state/);
+ // the Render host is not called a relay without source evidence; Supabase is the relay
+ for(const t of [chat,idea]){
+  assert.ok(t.includes('an onrender.com host the client references (its purpose is not verified)'));
+  assert.ok(!/Render\b|relay server/.test(t),'no unsupported Render relay claim');
+  assert.ok(t.includes('Supabase (only the Android now-playing relay)')&&t.includes('Parse (the TicketSwap refresh)'));
+ }
+ assert.match(chat,/Discovery is Netherlands-first/);
  assert.match(chat,new RegExp('commit '+INV.concerts.sha.slice(0,12)+' and mr-tanq/listening-mirror-friends at '+INV.friends.sha.slice(0,12)));
  assert.match(chat,new RegExp('Data: '+INV.concerts.dataFiles.length+' JSON files'));
  for(const f of INV.concerts.dataFiles)assert.ok(chat.includes(f.file.replace(/^data\//,'').replace(/\.json$/,'')),f.file);
@@ -60,27 +77,43 @@ test('L11 drift: every inventory tab and host has a reviewed description; an unk
 test('L11 operational awareness: built systems, their limits, and runtime state only from evidence',()=>{
  const o=K.OPERATIONS;
  assert.match(o,/Data Health and the Production App Inspector: read-only GitHub workflows/);
- assert.match(o,/Verified ingestion: only reports from the approved workflows with a verified artifact digest are stored/);
+ // storage is not trust (L4 stores a report without a verified digest; it can never be trusted evidence)
+ assert.match(o,/Report storage: reports from the approved workflows are stored, also when their artifact digest could not be verified/);
+ assert.match(o,/Stored is not trusted: only a report with a verified artifact digest can count as trusted evidence, and only where it covers the claim/);
+ assert.ok(!/only reports .* are stored/.test(o),'storage is not described as digest-gated');
  assert.match(o,/Sandbox Inspector: .*Its results are NOT ingested and are never production evidence/);
  assert.match(o,/Monitoring: built with a dry-run stage in which nothing is sent; live messages need separate owner approval\. Treat it as dry run unless current evidence shows otherwise/);
  assert.match(o,/Automatic reports: scheduled runs and ingestion are configured; never say a scheduled ingestion succeeded unless a verified report in this context shows it/);
- assert.match(o,/Finding to task: .*preview and an explicit confirmation\. It is created as PLANNED ONLY and never runs on its own/);
+ assert.match(o,/Finding to task: .*preview and an explicit confirmation\. It is created as PLANNED ONLY and never runs\./);
  assert.match(o,/a fix counts only when a NEWER TRUSTED report checked the same problem successfully with enough coverage\. A merged PR, green CI, a completed task or a Developer's success are never proof; a PR the owner links is only a candidate/);
- assert.match(o,/Authority: no autonomous execution, no merge, no deployment, no spending/);
- assert.match(o,/only where a Developer hand-off is offered to you above.*ends as a draft PR for the owner/);
+ assert.match(o,/Your own authority: no autonomous execution, no merge, no deployment, no spending/);
+ // the existing owner-requested V5 hand-off and its real merge policy, separate from L8 planned-only finding tasks
+ assert.match(o,/Owner-requested Developer hand-off \(a separate, existing path, only where it is offered to you above\): the Task Engine runs it under its own limits; a pull request is merged automatically only if the owner has switched on automatic merging of verified changes AND the trusted workflow verified its exact head, otherwise it waits for the owner\. Never promise how such a task ends/);
+ assert.ok(!/draft PR/.test(o),'no promise that every hand-off ends as a draft PR');
+ const lines=o.split('\n');
+ assert.notEqual(lines.findIndex(l=>l.startsWith('- Finding to task')),lines.findIndex(l=>l.startsWith('- Owner-requested Developer hand-off')));
+ assert.ok(!lines.find(l=>l.startsWith('- Finding to task')).includes('Task Engine')&&!lines.find(l=>l.startsWith('- Owner-requested')).includes('PLANNED ONLY'));
  assert.match(o,/you do not run any of them yourself/);
 });
 
 test('L11 evidence rule: on every Luna surface; never a claim of inspection, report, action or fix without evidence in context',()=>{
  for(const t of [chat]){
-  assert.match(t,/EVIDENCE RULE \(overrides everything above\): you have no live access\./);
-  assert.match(t,/Never say or imply that you inspected production, opened the app, ran a check, read a report, performed an action, created a task or fixed a problem unless that SPECIFIC evidence \(a verified Luna report, a recorded task or a verification result\) is present in THIS context/);
-  assert.match(t,/Approved memory, earlier conversation and the project knowledge above are not evidence of the current state/);
+  assert.match(t,/EVIDENCE RULE \(overrides everything above\): you have no live access, and you never act yourself\. Each claim needs its OWN evidence, present in THIS context/);
+  // evidence per claim
+  assert.match(t,/that the app or its data was checked, works or has a problem needs a verified Luna report that covers exactly that/);
+  assert.match(t,/that a problem is fixed needs a verification result from a newer trusted report/);
+  assert.match(t,/that a task exists or how far it got needs that recorded task/);
+  // notes, memory and the team snapshot are never blanket evidence of a production check
+  assert.match(t,/Team status shows tasks only, never production health\./);
+  assert.match(t,/Owner notes, approved memory, earlier conversation and the project knowledge above are what the owner said or what the code contains, never a check of production/);
+  assert.match(t,/Never say you inspected, read a report, performed an action or fixed something\./);
   assert.match(t,/you have no verified report in front of you/);
  }
  assert.match(idea,/Never claim you inspected, checked or fixed anything\./);
+ assert.match(idea,/The notes are the owner's notes, not a production check: never present a problem as verified or current because a note mentions it\./);
  assert.match(idea,/An idea creates no task: a Developer task needs the owner's explicit confirmation and starts as planned only/);
- assert.match(summary,/^Luna had no live access for this report: never present anything from it as inspected, read from a report, acted on or fixed unless a verified Luna report or the team snapshot in this context shows it\. $/);
+ assert.match(summary,/^Luna had no live access and took no action for this report: never present anything from it as inspected, read from a report, acted on or fixed\. The team snapshot shows tasks and their status only, never production health or a fix\. $/);
+ assert.ok(!/unless .*team snapshot/.test(summary),'the team snapshot is not blanket evidence');
  assert.throws(()=>K.lunaKnowledge('other'),/luna_knowledge_surface/);
  // the safety rule comes LAST, after the knowledge it overrides
  assert.ok(chat.indexOf('EVIDENCE RULE')>chat.indexOf('OPERATIONAL CAPABILITIES')&&chat.indexOf('OPERATIONAL CAPABILITIES')>chat.indexOf('PROJECT KNOWLEDGE'));
