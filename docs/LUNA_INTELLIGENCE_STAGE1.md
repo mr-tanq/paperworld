@@ -184,13 +184,13 @@ These interfaces are not required by any server module (a test checks this). The
   - Holds hashes and names only. It reads from the L12 manifest summary and the Luna Skills manifest.
   - `outcome` is one of: answered, planned, investigated, declined, failed.
 - `feedbackSignal({directorId, outcomeAt, text, at})` (`feedback/v1`)
-  - Code classifies the owner's natural feedback, in Greek or English, into `approve` / `correct` / `reject` / `prefer` / `none`. Mixed or unclear feedback is `none`.
-  - The text itself is **never stored**: only its kind, length and sha256.
-- `shouldReport({outcome, feedback})` and `exceptionReport({directorId, kind, at, refs})` (`exception/v1`)
-  - Exception-based reporting: the owner hears only about `turn_failed`, `skill_denied`, `context_denied`, `safety_block` and `negative_feedback`.
-  - Routine success is never reported.
+  - Code extracts **tentative hints only** in Greek or English: `approve` / `correct` / `reject` / `prefer` / `none`. Generic praise, politeness, quoted, uncertain or mixed feedback is not approval. No hint proves success/failure, grants authorization, rates a turn or triggers evolution.
+  - The record carries only routing/time metadata, the kind and `tentative: true`. No raw text, text length or unkeyed text hash is retained. Any future correlation/deduplication must use the existing owner-scoped HMAC/privacy policy and a reviewed outcome linkage.
+- `shouldReport({outcome})` and `exceptionReport({directorId, kind, at, refs})` (`exception/v1`)
+  - The unwired `shouldReport` returns operational failure/skill denial candidates only. Tentative natural feedback never triggers a notification. Other exception kinds remain reserved for later verified evidence.
+  - Routine success is never reported. No new reporting or evaluation path is activated.
 - Every builder validates strictly and throws a coded error.
 
 ## 9. Activation (owner only, later)
 
-Nothing is activated by this PR. To try it later, the owner would set `PAPERWORLD_LUNA_SKILLS=on` on the Matt service. Setting `PAPERWORLD_SKILLS_ENGINE=off`, or removing the flag, restores today's prompts exactly.
+Nothing is activated by this PR. Ordinary direct chat deliberately selects no Luna skill unless a future reviewed caller provides an explicit task context; the current developer hand-off can select the planning skill in its separate planning turn. To try it later, the owner would set `PAPERWORLD_LUNA_SKILLS=on` on the Matt service. Setting `PAPERWORLD_SKILLS_ENGINE=off`, or removing the flag, restores today's prompts exactly.
