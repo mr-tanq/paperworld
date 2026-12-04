@@ -15,6 +15,9 @@ Status:
   - explicit tests.
 
   A1.2 implements and tests all four. A1.3 and A1.4 must use them.
+- **A1.3 is implemented; its SQL is not applied** (see "A1.3 — SQL guard v2 and the registry in SQL" below and
+  `SHARED_AUTONOMY_V1.md`). The owner added a benchmark for activation: contextual authorization of a proposal
+  ("Self"), see A1.4.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -198,33 +201,35 @@ instead of loose regex flags, without letting the model grant anything.
 - **Tests:** the A0 corpus and the production fixture give identical decisions; every evidence id is a registry id;
   unknown evidence fails closed.
 
-### A1.3 — SQL guard v2 and the registry in SQL
+### A1.3 — SQL guard v2 and the registry in SQL (implemented; not applied)
 
 - **Adds** `sql/paperworld_capability_registry_v1.sql`:
-  - tables `paperworld_directors_v1` and `paperworld_capabilities_v1`, seeded from the JS registry (generated
-    fixture, parity-tested);
-  - RLS: authenticated users can read, nobody can write except migrations.
-- **Adds** `sql/paperworld_execution_authority_v2.sql`, which replaces the trigger function and keeps the trigger name.
-  It keeps every v1 check, and validates `policy.contract` (v2) when present:
-  - it is immutable, like `policy.authority`;
-  - Director, project, repository, capabilities (registered and implemented), provenance shape and boundaries are
-    checked as in `validateContract`;
-  - when both fields are present, `policy.authority` must equal the contract's v1 view (dual-write consistency);
-  - a retry or redo row's contract must equal its parent's;
-  - (A1.2 requirement) `subject.owner` equals the row's `owner_id`, and `subject.mission` equals the row's id, or for a
-    retry or redo the parent's `subject.mission`;
-  - (A1.2 requirement) the trigger rules of `validateContract`: read-only mode, owner_message basis, matching
-    retrieval.
-  - (A1.2 review) the stored decision is the A0 decision narrowed by the intent (`narrowDecision`); the guard refuses a
-    contract whose writes exceed the A0 decision of the same row.
-- **Rollout:** apply after A1.1. It is inert until a writer emits `policy.contract`. **Rollback:** re-apply the v1
-  SQL file.
-
-- **Tests:** a new `tests/sql/` file listed in CI:
-  - valid and invalid contracts; the registry seed equals the JS registry;
-  - dual-write mismatch, tampering, removal and late addition are refused;
-  - inheritance equal, changed, dropped or added;
-  - all existing A0 assertions unchanged.
+  - tables `paperworld_capability_registry_meta_v1`, `paperworld_capabilities_v1`, `paperworld_directors_v1` and
+    `paperworld_director_capabilities_v1`, seeded by `scripts/capability-registry-sql.cjs` from the JS registry
+    (generated, `--check` in CI, parity-tested);
+  - every API role revoked explicitly (service_role included, despite Supabase default grants and BYPASSRLS); SELECT
+    granted back to authenticated and service_role; a trigger refuses restricted capabilities and writes for Directors
+    without an engine project.
+- **Adds** `sql/paperworld_execution_authority_v2.sql`. **Deviation from this plan:** a *second* trigger
+  (`paperworld_execution_authority_v2`) instead of replacing the v1 function; A0's file stays byte-identical and runs
+  first. It separates:
+  - **structure** (`paperworld_execution_contract_structure_v2`): shape, registry, exact grant, row binding. It
+    authorizes nothing;
+  - **authorization** (`paperworld_execution_contract_attest_v2`, service role only, immutable attestations): routine
+    slot, CI-derived id and finding verified in SQL; owner messages recorded as verified by the server session (after
+    `verifyBinding`); owner drafts never; retries and redos only by inheritance.
+  When `policy.contract` is present it enforces immutability of the contract and of the row's lineage and provenance
+  fields; Director, project, repository, capabilities and boundaries as in `validateContract`, plus the exact grant
+  recomputed in SQL (read-only: its upper bound); dual-write consistency; exact inheritance; owner and mission binding;
+  provenance bound to the row and the owner's records, failing closed on NULL; the trigger rules; attestation before
+  any executable status; and engine boundaries.
+- **Rollback:** `sql/paperworld_execution_authority_v2_rollback.sql` only. It refuses while any contract mission is
+  executable and replaces the guard with a freeze that refuses new or executable contracts, so a deployed v2 writer
+  fails closed. Re-applying v2 lifts the freeze.
+- **Rollout:** apply the registry file, then the v2 file. Inert until a writer emits `policy.contract` (A1.4).
+- **Tests (in CI):** PostgreSQL integration with realistic Supabase grants; JS↔SQL integration (dual-writes,
+  attestation, inheritance, CI id parity, service-role limits, rollback refusal); offline parity and shape tests;
+  Phase 5 routines with both files; 46 mutations caught in total.
 
 ### A1.4 — Owner-message writers emit v2 (Luna and Joey via chat and Matt)
 
@@ -243,6 +248,14 @@ instead of loose regex flags, without letting the model grant anything.
   - goldens byte-identical.
 - **Behaviour change:** none visible. Stored rows gain `policy.contract`.
 - **Rollout:** deploy Render/Messenger after A1.3 is applied.
+- **Authorization flow (from A1.3):** insert the contract mission as a draft, run `verifyBinding` with the
+  authenticated owner id, call `paperworld_execution_contract_attest_v2`, and only then plan or queue. Retries and
+  redos inherit the parent's attestation.
+- **Activation benchmark (Self, owner 2026-12-04):** a short owner confirmation ("yes") must authorize exactly the
+  proposal Luna just made, without repeating the instruction: a server-issued proposal id bound to owner, thread,
+  Director, source request and the exact decision, with an expiry, consumed once, never wider than the proposal. It
+  becomes the provenance of a new request. Without a live proposal, "yes" stays conversation. Structured Intent is not
+  activated before this holds.
 
 ### A1.5 — Retry and redo inherit the contract
 
@@ -351,7 +364,8 @@ capability integration is step 7 work and is not part of A1.
 | Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
-| A1.3, A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
+| A1.3 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
+| A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4, A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
@@ -363,9 +377,10 @@ capability integration is step 7 work and is not part of A1.
 |---|---|
 | The registry diverges from the existing sources during migration | Parity tests in A1.1 against every source (engine projects are read from `projects.mjs`, not copied), and each R-PR removes one source |
 | Model output widens authority | The model reader has no input for decision fields; only issued deterministic intents reach `buildContract`; unknown or non-evidence ids reject the whole proposal; tests and mutations in A1.2 |
-| A contract is replayed on another owner or mission | `subject` plus `verifyBinding` against server-fetched records (A1.2); the A1.3 SQL guard checks `subject` against the row |
+| A contract is replayed on another owner or mission | `subject` plus `verifyBinding` against server-fetched records (A1.2); the A1.3 SQL guard checks `subject`, provenance and inheritance against the row (implemented) |
 | A planned capability is treated as available | Status is part of the registry; `check()` and `validateContract()` refuse anything not `implemented`; the read-only interfaces have no executor. Making one executable needs its implementation, tests and a reviewed status change |
 | The cut-over trigger blocks an unexpected writer | A1.7 covers every known writer. A1.8 rolls back by clearing the timestamp. A grep-based test lists every `INSERT` path |
 | Changes to the SQL plan check (R2) break Joey or Luna planning | Separate PR, full SQL integrations, rollback to the literal version |
 | Contract fields leak private data into the public repo | Contracts live only in Supabase. Tests use synthetic ids. provenance references are ids only, never free text |
+| A short confirmation ("yes") is detached from the proposal, or authorizes something else | Self benchmark: proposal-bound, expiring, single-use confirmation before Structured Intent activates (A1.4) |
 | Scope creep into kernel or Alex work | Out of scope for A1. Steps 3 and 4 have their own plans |

@@ -64,6 +64,9 @@ END $$;
 -- Shared Autonomy A0: the durable authority trigger must leave routine missions (no stored decision) untouched.
 \ir ../../sql/paperworld_execution_authority_v1.sql
 \ir ../../sql/paperworld_execution_authority_v1.sql
+-- Shared Autonomy A1.3: the registry and the v2 contract guard must leave rows without a contract untouched too.
+\ir ../../sql/paperworld_capability_registry_v1.sql
+\ir ../../sql/paperworld_execution_authority_v2.sql
 
 INSERT INTO public.paperworld_routines_v1(id,owner_id,thread_id,project_id,goal,enabled,day_of_week,local_hour,local_minute)
 VALUES('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111',
