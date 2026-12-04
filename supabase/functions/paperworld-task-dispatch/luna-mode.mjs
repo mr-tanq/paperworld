@@ -26,7 +26,10 @@ export function diagnosticKinds(message){
  const clauses=normalized(message).split(/[.!?;·,\n]|\b(?:but|however)\b|(?<!\p{L})αλλα(?!\p{L})/u);
  return DIAGNOSTICS.filter(([,name])=>{
   const matching=clauses.filter(clause=>name.test(clause));
-  return matching.some(clause=>REQUEST.test(clause))&&!matching.some(clause=>DENY.test(clause));
+  return matching.some(clause=>REQUEST.test(clause))&&!matching.some(clause=>{
+   const denial=DENY.exec(clause);
+   return denial&&name.test(clause.slice(denial.index+denial[0].length));
+  });
  }).map(([kind])=>kind);
 }
 export function wantsInvestigation(message){

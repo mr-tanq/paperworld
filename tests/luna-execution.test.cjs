@@ -71,7 +71,10 @@ test('the exact Greek smoke request persists both pending diagnostics and never 
  assert.deepEqual(diagnosticKinds(SMOKE),BOTH);
  assert.deepEqual(diagnosticKinds('Run Data Health and App Inspector without making code changes.'),BOTH);
  assert.deepEqual(diagnosticKinds('Χρησιμοποίησε Data Health και App Inspector χωρίς να αλλάξεις κώδικα.'),BOTH);
+ assert.deepEqual(diagnosticKinds('Run Data Health and App Inspector without using paid AI.'),BOTH);
+ assert.deepEqual(diagnosticKinds('Χρησιμοποίησε Data Health και App Inspector χωρίς να χρησιμοποιήσεις πληρωμένο AI.'),BOTH);
  assert.deepEqual(diagnosticKinds('Run Data Health, but do not run App Inspector.'),['data_health']);
+ assert.deepEqual(diagnosticKinds('Run Data Health and do not run App Inspector.'),['data_health']);
  assert.equal(lunaMode(SMOKE),'read_only');
  let row,requests=0;
  const intake=makeMattTaskIntake({secret:'sb_secret_synthetic',fetcher:async(url,args)=>{
