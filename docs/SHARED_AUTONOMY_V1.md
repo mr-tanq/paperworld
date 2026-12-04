@@ -74,6 +74,43 @@ It fixes the eight merge blockers from the architecture audit.
 | 7 | A matching quoted line was treated as diagnostic correctness | A citation is optional. When present it must match the fetched blob (`source_line_match`); a fabricated citation refuses the whole finding. The decision records `finding.diagnosis='unverified'`. The task gains the acceptance criterion "An automated test reproduces the reported fault and passes after the fix" and a "Reported fault (unverified)" brief. Correctness is decided by the Developer's test and trusted verification. |
 | 8 | Dispatch re-interpreted natural-language goals | `ownerAuthority()` runs once at intake. Its result `{v:1,mode,writes,basis,protectedPaths[,finding]}` is stored in `policy.authority`. `taskWritesAllowed()` reads only stored decisions and provenance: authority, routine, CI initiative, read-only/finding/legacy blocks. `sql/paperworld_execution_authority_v1.sql` makes the decision well-formed, immutable, and binding on `engine='v1'`. Rows created before A0 get one conservative reading with the same intake rules; this is documented as the only legacy fallback. |
 
+### Owner restrictions (final A0 review)
+
+`requestRestrictions()` handles restrictions by structure, not by a list of fixed phrases. It recognises three
+kinds of restriction:
+- a negated write verb: touch, change, modify, edit, write, delete, rename, commit or push, and their Greek and
+  Greeklish forms;
+- a "no changes / χωρίς αλλαγές / xoris allages" noun;
+- "leave/keep X as it is / άφησε X όπως είναι / afise X opws einai".
+
+For each restriction it:
+1. Takes the **whole object**, up to the end of the sentence or the start of a new instruction. In "… and fix the
+   tab", "…, just fix the bug" and "… και φτιάξε" the new instruction is never part of the object.
+2. Splits the object into list items: `,`, and, or, nor, και, ή, ούτε, kai, oute.
+3. Classifies **every** item:
+
+| Item | Effect |
+|---|---|
+| The whole repository: code, files, anything, κώδικας, αρχεία, τίποτα, kodikas, arxeia, tipota | Read-only |
+| An unclear object ("it", "αυτό", "to") | Read-only. The scope cannot be established |
+| A known area: CI, tests, css, server, workers, scripts, scenes, js | That area becomes a protected path |
+| An exact path the owner named (`js/archive.js`, `package.json`, `js/vendor/`), stored in lowercase | That exact path becomes a protected path |
+| A product requirement or minimal-change wording: layout, behaviour, "how X works", "anything else", "τίποτα άλλο" | Goes into the brief only. Writes stay authorised |
+| Something the engine already guarantees: main, production, secrets, deploy | Nothing to add |
+| Anything else, or an absolute or `..` path | **Fails closed** (read-only) and is recorded in `unresolved` |
+
+The protection is enforced at three levels:
+- Intake removes from the writable scope every entry that lies inside a protected directory or equals a protected
+  file.
+- The SQL trigger refuses such a plan.
+- The dispatcher refuses a pull request that changes a protected file or directory (case-insensitive), even when it
+  sits inside a writable directory. The issue brief and the retry brief list the protected paths.
+
+"Do not merge" is stored as `noMerge:true`. It outranks the global auto-merge switch without removing write
+authority. Tests: `tests/shared-autonomy-a0-restrictions.test.cjs`. It covers every combination of 1–3 areas
+joined with and/or, in English, Greek and Greeklish; separate clauses; explicit write prohibitions; unknown and
+unsafe targets; exact paths and the PR file check; preserved autonomy; and `noMerge`.
+
 ### Request modes
 
 `lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.

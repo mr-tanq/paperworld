@@ -2022,3 +2022,17 @@ The roadmap is approved: A0 hardening, A1 Shared Authority Contract, A2 Bounded 
 **Activation.** Pause v1 dispatch, apply the L18 SQL and then `paperworld_execution_authority_v1.sql`, deploy `paperworld-task-dispatch`, then Render. No flags, credentials or schedules are needed.
 
 **Rollback.** Revert the code, or drop the trigger after disabling A0 intake. Stored decisions remain inert data.
+
+**Final A0 review (restriction handling).** `requestRestrictions()` now parses each restriction's whole object (until the next instruction) and classifies every list item:
+- the whole repository, or an unclear object → read-only;
+- a known area → protected path;
+- an exact path the owner named → protected exact path;
+- a product requirement or engine guarantee → no restriction;
+- anything else, or an unsafe path → fail closed and recorded as unresolved.
+
+Results on the review's counterexamples:
+- "without touching scripts and tests" protects both areas.
+- "do not write any files" is read-only.
+- Unknown targets such as "the database schema" no longer become unrestricted writes.
+
+Exact protected files are enforced on the PR's changed files, and "do not merge" is stored as `noMerge` and overrides auto-merge. The systematic tests are in `tests/shared-autonomy-a0-restrictions.test.cjs`.

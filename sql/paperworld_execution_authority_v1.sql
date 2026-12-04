@@ -3,8 +3,9 @@
 -- Additive and re-runnable. No schedules, no policy rows, no permission changes.
 --
 -- The server interprets the owner's message once, at intake, and stores the decision in
--- policy->'authority' ({v,mode,writes,basis,protectedPaths[,finding]}). This trigger makes it:
---  1. well formed when present (version 1, known mode/basis, protected paths from the fixed list);
+-- policy->'authority' ({v,mode,writes,basis,protectedPaths[,noMerge][,finding]}). protectedPaths holds known areas
+-- ('tests/') and exact lowercase paths the owner named ('js/archive.js'). This trigger makes it:
+--  1. well formed when present (version 1, known mode/basis, safe relative protected paths, noMerge only true);
 --  2. immutable: it can only be written with the row's INSERT, never added, changed or removed later;
 --  3. binding on the engine: a decision without write authority can never be planned into engine v1, and a planned
 --     spec may never include a protected path.
@@ -29,8 +30,11 @@ begin
   or coalesce(a->>'mode','') not in ('code_change','maintenance','read_only','conversation')
   or coalesce(a->>'basis','') not in ('owner_message','director_route')
   or jsonb_typeof(a->'protectedPaths')<>'array'
+  or jsonb_array_length(a->'protectedPaths')>16
   or exists(select 1 from jsonb_array_elements(a->'protectedPaths') p
-   where jsonb_typeof(p)<>'string' or p#>>'{}' not in ('.github/','tests/','css/','server/','workers/','scripts/','scenes/','js/'))
+   where jsonb_typeof(p)<>'string' or length(p#>>'{}')>160 or (p#>>'{}') like '%..%'
+    or (p#>>'{}') !~ '^(\.github/|[a-z0-9_][a-z0-9_.-]*(/[a-z0-9_.-]+)*/?)$')
+  or (a ? 'noMerge' and a->'noMerge' is distinct from 'true'::jsonb)
   or ((a->>'writes')::boolean and a->>'mode' not in ('code_change','maintenance'))
  then
   raise exception 'execution_authority_invalid' using errcode='23514';
@@ -41,8 +45,11 @@ begin
   end if;
   if jsonb_typeof(new.spec->'allowedPaths')='array' then
    for protected_path in select jsonb_array_elements_text(a->'protectedPaths') loop
+    -- A writable entry inside a protected directory, or equal to a protected file, is refused. A protected file
+    -- inside a writable directory is enforced by the dispatcher on the pull request's changed files.
     if exists(select 1 from jsonb_array_elements_text(new.spec->'allowedPaths') allowed
-     where allowed like protected_path||'%' or protected_path like allowed||'%') then
+     where case when right(protected_path,1)='/' then left(lower(allowed),length(protected_path))=protected_path
+      else lower(allowed)=protected_path end) then
      raise exception 'execution_authority_protected_path' using errcode='23514';
     end if;
    end loop;

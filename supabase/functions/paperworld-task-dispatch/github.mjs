@@ -150,7 +150,7 @@ function makeTaskGithub({fetcher=fetch,token}={}){
   if(title&&!/^\[\s*wip\s*\]/i.test(title)&&lastStart<0)return {finished:true,signal:'title'};
   return {finished:false,signal:null};
  }
- async function assertScopedChanges(project,prNumber,allowedPaths,maxFiles){
+ async function assertScopedChanges(project,prNumber,allowedPaths,maxFiles,protectedPaths=[]){
   const rows=await api(project,'/pulls/'+prNumber+'/files?per_page=100');
   if(!Array.isArray(rows)||rows.length<1||rows.length>maxFiles)
    throw Error('file_count_denied');
@@ -159,6 +159,8 @@ function makeTaskGithub({fetcher=fetch,token}={}){
     f.filename.startsWith('.paperworld/')||f.filename.startsWith('assets/')||
     f.filename.startsWith('addons/')||
     !allowed.some(p=>f.filename.startsWith(p))||
+    // A0: exact files and directories the owner protected (lowercase, as stored in policy.authority).
+    (Array.isArray(protectedPaths)&&protectedPaths.some(p=>p.endsWith('/')?f.filename.toLowerCase().startsWith(p):f.filename.toLowerCase()===p))||
     !['added','modified'].includes(f.status)))
     throw Error('file_policy_denied');
   return rows.map(f=>f.filename);

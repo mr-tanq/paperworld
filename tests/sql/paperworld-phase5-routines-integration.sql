@@ -164,6 +164,23 @@ BEGIN
  ASSERT ok,'protected path refused';
  ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000003',
   jsonb_set(spec,'{allowedPaths}','["js/","css/"]')),'scope without the protected area plans';
+ -- 3b. An exact protected file inside a writable directory keeps the directory (the dispatcher refuses the file in
+ --     the pull request); the protected file itself, or a scope inside a protected directory, is refused.
+ INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000007','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Fix the Archive tab without touching js/archive.js','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/archive.js"]'))),
+  ('a0000000-0000-4000-8000-000000000008','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Fix the Archive tab without touching js/archive.js','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/archive.js"]')));
+ ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000007',jsonb_set(spec,'{allowedPaths}','["js/","css/"]')),
+  'a protected file inside a writable directory plans';
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000008',jsonb_set(spec,'{allowedPaths}','["js/archive.js"]')); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_protected_path'; END;
+ ASSERT ok,'the protected file itself is never writable';
+ BEGIN INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000009','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',w||'{"noMerge":false}')); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_invalid'; END;
+ ASSERT ok,'noMerge is only ever true';
  -- 4. Immutable: not changed, removed, or added later.
  BEGIN UPDATE paperworld_autonomous_missions_v5 SET policy=jsonb_set(policy,'{authority,writes}','false')
   WHERE id='a0000000-0000-4000-8000-000000000001'; ok:=false;
@@ -185,8 +202,8 @@ BEGIN
  ASSERT ok,'read-only mode with writes is invalid';
  BEGIN INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
   ('a0000000-0000-4000-8000-000000000006','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["assets/"]'))); ok:=false;
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["../secrets"]'))); ok:=false;
  EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_invalid'; END;
- ASSERT ok,'unknown protected area is invalid';
+ ASSERT ok,'a traversing protected path is invalid';
 END $$;
 SELECT 'Phase 5 routines integration passed' AS result;

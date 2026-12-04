@@ -46,10 +46,11 @@ test('2. "without touching the CI configuration" protects .github/ and keeps the
    {writes:true,mode:'code_change',protectedPaths:['.github/']},message);
  }
  // a scoped restriction names an area; a product constraint is not a repository restriction
- assert.deepEqual(requestRestrictions('Fix the Archive tab without touching the tests'),{repository:false,paths:['tests/']});
- assert.deepEqual(requestRestrictions('Φτιάξε το Archive χωρίς αλλαγές στα τεστ'),{repository:false,paths:['tests/']});
- assert.deepEqual(requestRestrictions('Fix the archive tab and leave the workflows unchanged'),{repository:false,paths:['.github/']});
- assert.deepEqual(requestRestrictions('Fix the Archive tab without changing the layout'),{repository:false,paths:[]});
+ const R=m=>{const r=requestRestrictions(m);return {repository:r.repository,paths:r.paths}};
+ assert.deepEqual(R('Fix the Archive tab without touching the tests'),{repository:false,paths:['tests/']});
+ assert.deepEqual(R('Φτιάξε το Archive χωρίς αλλαγές στα τεστ'),{repository:false,paths:['tests/']});
+ assert.deepEqual(R('Fix the archive tab and leave the workflows unchanged'),{repository:false,paths:['.github/']});
+ assert.deepEqual(R('Fix the Archive tab without changing the layout'),{repository:false,paths:[]});
 });
 test('3. "can you get the Archive tab working again?" is an authorized repair, not conversation',()=>{
  for(const message of ARCHIVE_AGAIN){
@@ -191,7 +192,9 @@ test('8. dispatch enforces the stored decision and never re-reads the goal',()=>
  // protected areas, unknown versions, malformed decisions and read-only modes always lose
  assert.equal(taskWritesAllowed(m({authority:{...authority,protectedPaths:['tests/']}},'Fix it',{allowedPaths:['js/','tests/']})),false);
  assert.equal(taskWritesAllowed(m({authority:{...authority,v:2}},'Fix it')),false);
- assert.equal(taskWritesAllowed(m({authority:{...authority,protectedPaths:['assets/']}},'Fix it')),false);
+ for(const bad of ['../secrets','/etc/passwd','JS/Upper.js','a'.repeat(161)])
+  assert.equal(taskWritesAllowed(m({authority:{...authority,protectedPaths:[bad]}},'Fix it')),false,bad);
+ assert.equal(taskWritesAllowed(m({authority:{...authority,noMerge:false}},'Fix it')),false,'noMerge is only ever true');
  assert.equal(taskWritesAllowed(m({authority,executionMode:'read_only'},'Fix it')),false);
  assert.equal(taskWritesAllowed(m({authority,source:'luna_finding'},'Fix it')),false);
  assert.equal(taskWritesAllowed({...m({authority},'Fix it'),id:'e952a859-603c-474f-920b-cd6aa8ece0c8'}),false);

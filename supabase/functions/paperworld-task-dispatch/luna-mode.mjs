@@ -6,13 +6,22 @@
 // decision (taskWritesAllowed) and never re-read the goal text. A model classification, a task marker,
 // a historical message or a spec can never grant writes on their own.
 function normalized(message){
- return String(message||'').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[’`´]/gu,"'").replace(/\s+/gu,' ').trim();
+ // A standalone Greek "ή" (or) is kept as a list separator before accents are removed (then it equals "η", the).
+ return String(message||'').replace(/(?<![\p{L}\p{N}])ή(?![\p{L}\p{N}])/gu,' or ')
+  .normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[’`´]/gu,"'").replace(/\s+/gu,' ').trim();
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Owner restrictions. A restriction on the whole repository makes the request read-only. A restriction
-// on a recognised area becomes a protected path. Any other constraint ("without changing the layout")
-// is a product requirement for the Developer and does not remove write authority.
+// Owner restrictions, parsed structurally:
+//  1. find every restriction (a negated write verb, a "no changes" noun, "leave/keep X as it is");
+//  2. take its WHOLE object: up to the end of the sentence or the start of a new instruction;
+//  3. split the object into list items (",", and, or, nor, και, ή, ούτε, kai, oute);
+//  4. classify each item:
+//     - the whole repository, or an unclear target ("it") -> read-only;
+//     - a known area or an exact file/directory path -> protected path (writes stay authorised elsewhere);
+//     - a product requirement ("the layout", "anything else") -> brief only, no repository restriction;
+//     - something already guaranteed by the engine ("main", secrets, deploy) -> nothing to add;
+//     - anything else -> scope cannot be established: fail closed (read-only) and record it as unresolved.
 const NOT_LETTER='(?![\\p{L}\\p{N}])';
 const START='(?<![\\p{L}\\p{N}])';
 const word=source=>new RegExp(START+'(?:'+source+')'+NOT_LETTER,'u');
@@ -27,35 +36,61 @@ export const PROTECTABLE=Object.freeze({
  'scenes/':'scenes?|σκην\\p{L}*',
  'js/':'js|javascript'
 });
+// An exact path the owner named: lowercase, relative, no traversal.
+const PATH_SHAPE=/^(?!.*\.\.)[a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*\/?$/;
+export function protectablePath(path){
+ return typeof path==='string'&&path.length<=160&&(Object.hasOwn(PROTECTABLE,path)||PATH_SHAPE.test(path));
+}
 const AREA=Object.entries(PROTECTABLE).map(([path,source])=>[path,word(source)]);
-// "the CI configuration", "τις ρυθμίσεις του CI", "ta arxeia tou CI": qualifiers belong to the area.
-const QUALIFIER='config(?:uration)?s?|settings?|files?|folders?|director(?:y|ies)|ρυθμισ\\p{L}*|αρχει\\p{L}*|φακελ\\p{L}*|rythmis\\p{L}*|rithmis\\p{L}*|arxei\\p{L}*|fakel\\p{L}*';
+const QUALIFIER='config(?:uration)?s?|settings?|files?|folders?|director(?:y|ies)|code|ρυθμισ\\p{L}*|αρχει\\p{L}*|φακελ\\p{L}*|κωδικ\\p{L}*|rythmis\\p{L}*|rithmis\\p{L}*|arxei\\p{L}*|fakel\\p{L}*|kodik\\p{L}*';
 const AREA_PHRASE=Object.values(PROTECTABLE).map(source=>new RegExp(
- '(?:'+START+'(?:'+QUALIFIER+')\\s+(?:(?:of|for|in|του|των|tou|ton)\\s+)?(?:(?:the|το|τα|την|τις|to|ta|tin|tis)\\s+)?)?'+
+ '(?:'+START+'(?:'+QUALIFIER+')\\s+(?:(?:of|for|in|του|των|tou|ton|twn)\\s+)?(?:(?:the|το|τα|την|τις|to|ta|tin|tis)\\s+)?)?'+
  START+'(?:'+source+')'+NOT_LETTER+'(?:\\s+(?:'+QUALIFIER+'))*','gu'));
-const WHOLE=word('code|codebase|source(?: code)?|repo|repository|files?|anything|everything|the project|project files|'+
+const WHOLE=word('code|codebase|source(?: code)?|repo|repository|files?|anything|everything|nothing|the project|project|'+
  'κωδικ\\p{L}*|αποθετηρι\\p{L}*|αρχει\\p{L}*|τιποτ\\p{L}*|οτιδηποτε|kodik\\p{L}*|kwdik\\p{L}*|arxei\\p{L}*|tipot\\p{L}*|otidipote');
-const PRONOUN=/^(?:(?:it|them|this|that|any|anything|το|τα|τον|την|αυτο|αυτα|to|ta|ton|tin|afto|auto)\s*)*$/u;
-const CUT=/[,.!?;:\n]|\s(?:and|but|then|so|because|και|αλλα|μετα|γιατι|kai|alla|meta|giati)\s/u;
+// "anything else", "any other files", "τίποτα άλλο", "tipota allo": keep the change minimal, a brief requirement.
+const OTHER=word('else|other|αλλ\\p{L}*|allo|alla|allh|alles');
+const PRODUCT=word('layout|design|look|appearance|behaviou?r|functionality|features?|ui|ux|api|interface|colou?rs?|fonts?|text|wording|copy|labels?|'+
+ 'order|sorting|format(?:ting)?|results?|output|data|urls?|links?|how .+|the way .+|'+
+ 'εμφανισ\\p{L}*|σχεδιασ\\p{L}*|διαταξ\\p{L}*|συμπεριφορ\\p{L}*|λειτουργ\\p{L}*|χρωμ\\p{L}*|κειμεν\\p{L}*|σειρα|ταξινομ\\p{L}*|δεδομεν\\p{L}*|πως .+|'+
+ 'emfanis\\p{L}*|sxediasm\\p{L}*|diatax\\p{L}*|symperifor\\p{L}*|simperifor\\p{L}*|leitourg\\p{L}*|xrwm\\p{L}*|xrom\\p{L}*|keimen\\p{L}*|seira|dedomen\\p{L}*|pws .+|pos .+');
+const GUARANTEED=word('main|master|(?:the )?main branch|production|prod|the live site|secrets?|credentials|deploy(?:ment)?s?|\\.paperworld|assets');
+const PRONOUN=/^(?:(?:it|them|this|that|these|those|αυτο|αυτα|αυτον|αυτη|afto|auto|afta|auta|to|ta)\s*)*$/u;
+const DETERMINER=/^(?:(?:the|any|my|our|your|their|its|a|an|of|either|neither|both|any of the|all|το|τα|τον|την|τις|τους|του|των|στο|στα|στον|στην|στις|στους|κανενα|κανεναν|καμια|καμμια|σε|ενα|μια|ουτε|ολα|ολο|to|ta|ton|tin|tis|tous|tou|twn|sto|sta|ston|stin|stis|kanena|kanenan|kamia|se|ena|mia|oute|i|oi|ola|olo)\s+)+/u;
+const PATH_LITERAL=/(?<![\p{L}\p{N}_./-])(?:\.\/)?([a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*\/?)(?![\p{L}\p{N}_/-])/gu;
+const looksLikePath=t=>/\//.test(t)||/\.[a-z0-9]{1,8}$/.test(t);
+// A new instruction starts here: the restriction's object ends before it.
+const NEXT='(?:fix|repair|patch|implement|build|create|change|update|improve|add|remove|restore|resolve|make|get|bring|leave|keep|run|check|investigate|tell|let|send|just|only|simply|please|then|also|'+
+ 'φτιαξ\\p{L}*|διορθωσ\\p{L}*|αλλαξ\\p{L}*|προσθεσ\\p{L}*|βελτιωσ\\p{L}*|αφησε|κρατα|τρεξε|ελεγξε|διερευνησε|πες|ενημερωσε|απλα|μονο|μετα|'+
+ '(?:f|ph)tia(?:x|ks)\\p{L}*|diorthos\\p{L}*|allax\\p{L}*|allaks\\p{L}*|prosthes\\p{L}*|afise|krata|elegxe|tsekare|pes|apla|mono|meta)'+NOT_LETTER;
+const CLAUSE_END=new RegExp('[!?;\\n]|\\.(?=\\s|$)|\\s(?:because|since|while|so that|γιατι|επειδη|ενω|giati|epeidi|enw)\\s|'+
+ '(?:,\\s*|\\s(?:and|but|then|so|και|αλλα|kai|alla)\\s+)(?='+NEXT+')','u');
+const LIST=/\s*,\s*(?:(?:and|or|και|kai)\s+)?|\s+(?:and|or|nor|as well as|plus|&|και|or|ουτε|kai|oute)\s+/u;
+// Negated write verbs (artefacts) and negated merge/deploy verbs.
+const NEG_EN='without|w\\/o|do not|don\'t|dont|never|must not|mustn\'t|should not|shouldn\'t|cannot|can\'t|avoid|no need to|not allowed to';
+const VERB_EN='touch\\w*|chang\\w*|modif\\w*|edit\\w*|alter\\w*|writ\\w*|overwrit\\w*|delet\\w*|remov\\w*|renam\\w*|commit\\w*|push\\w*|mak(?:e|ing) (?:any\\s+)?(?:code\\s+|file\\s+)?(?:changes|edits)';
+const NEG_GR='χωρις\\s+να|μην|μη|να\\s+μην|δεν\\s+(?:θελω|πρεπει|επιτρεπεται)\\s+να|απαγορευεται\\s+να';
+const VERB_GR='αγγιξ|αγγιζ|πειραξ|πειραζ|αλλαξ|αλλαζ|τροποποιησ|τροποποιει|ακουμπησ|ακουμπα|γραψ|γραφ|ξαναγραψ|σβησ|σβην|διαγραψ|μετονομασ';
+const NEG_GL='xoris\\s+na|xwris\\s+na|horis\\s+na|choris\\s+na|min|mhn|na\\s+min|den\\s+(?:thelo|thelw|prepei)\\s+na';
+const VERB_GL='agg?ix|agg?iks|agg?iz|peirax|peiraks|peiraz|pirax|piraks|allax|allaks|allaz|tropopoi|akoumpis|graps|grapse|grafeis|svis|diagraps|metonomas';
+const PRON='(?:(?:το|τα|τον|την|τις|τους|to|ta|ton|tin|tis|tous)\\s+)?';
 const RESTRICTION=[
- // English verbs: without touching X, don't modify X, never edit X
- /\b(?:without|w\/o)\s+(?:any\s+)?(?:touching|changing|modifying|editing|altering|writing to|committing to|pushing to|making (?:any\s+)?(?:code\s+)?(?:changes|edits)(?:\s+(?:to|in))?)\b(.*)/gu,
- /\b(?:do not|don't|dont|never|must not|mustn't|should not|shouldn't|avoid|no need to)\s+(?:touch|chang\w*|modif\w*|edit\w*|alter\w*|write to|commit to|push to|mak(?:e|ing) (?:any\s+)?(?:code\s+)?(?:changes|edits)(?:\s+(?:to|in))?)\b(.*)/gu,
- // Nouns: no changes, without code changes, no edits to X
- /\b(?:no|without|zero)\s+(?:any\s+)?((?:code|source|file|repo|repository)\s+)?(?:changes|edits|modifications|writes)\b(?:\s+(?:to|in|on)\s+(.*))?/gu,
- // Greek: χωρίς να πειράξεις X, μην αλλάξεις X, χωρίς αλλαγές στο X, δεν θέλω αλλαγές
- /(?:χωρις\s+να|μην|μη|να\s+μην|δεν\s+θελω\s+να)\s+(?:(?:τα|το|τον|την|τις|τους)\s+)?(?:αγγιξ|αγγιζ|πειραξ|πειραζ|αλλαξ|αλλαζ|τροποποιησ|τροποποιει|ακουμπησ|ακουμπα|γραψ)\p{L}*(.*)/gu,
- /(?:χωρις|διχως|καμια|καμμια|δεν\s+θελω(?:\s+να\s+γινουν)?|οχι)\s+(?:καμια\s+|καθολου\s+)?(?:αλλαγ|τροποποιησ|επεμβασ)\p{L}*(?:\s+(?:στ\p{L}*|σε)\s+(.*))?/gu,
- // Greeklish
- /\b(?:xoris|xwris|horis|choris)\s+na\s+(?:(?:ta|to|ton|tin|tis)\s+)?(?:agg?ix|agg?iks|agg?iz|peirax|peiraks|peiraz|pirax|piraks|allax|allaks|allaz|tropopoi|akoumpis)\p{L}*(.*)/gu,
- /\b(?:min|mhn|na min)\s+(?:(?:ta|to|ton|tin|tis)\s+)?(?:agg?ix|agg?iks|peirax|peiraks|pirax|piraks|allax|allaks|tropopoi|akoumpis)\p{L}*(.*)/gu,
- /\b(?:xoris|xwris|horis|choris|kamia|oxi|den thelo)\s+(?:kamia\s+)?(?:allag|tropopoiis)\p{L}*(?:\s+(?:st\p{L}*|se)\s+(.*))?/gu
+ new RegExp('\\b(?:'+NEG_EN+')\\s+(?:(?:any|ever|even)\\s+)?(?:'+VERB_EN+')(?:\\s+(?:to|in|on|into|with|of))?(?![\\p{L}])(.*)','gu'),
+ /\b(?:no|without|zero)\s+(?:any\s+)?((?:code|source|file|repo|repository)\s+)?(?:changes|edits|modifications|writes|commits)\b(?:\s+(?:to|in|on|of)\s+(.*))?/gu,
+ new RegExp('(?:'+NEG_GR+')\\s+'+PRON+'(?:'+VERB_GR+')\\p{L}*(.*)','gu'),
+ /(?:χωρις|διχως|καμια|καμμια|δεν\s+θελω(?:\s+να\s+γινουν)?|οχι)\s+(?:καμια\s+|καθολου\s+)?(?:αλλαγ|τροποποιησ|επεμβασ|εγγραφ)\p{L}*(?:\s+(?:στ\p{L}*|σε)\s+(.*))?/gu,
+ new RegExp('(?<![\\p{L}])(?:'+NEG_GL+')\\s+'+PRON+'(?:'+VERB_GL+')\\p{L}*(.*)','gu'),
+ /\b(?:xoris|xwris|horis|choris|kamia|oxi|den thelo)\s+(?:kamia\s+)?(?:allag|tropopoiis|eggraf)\p{L}*(?:\s+(?:st\p{L}*|se)\s+(.*))?/gu
+];
+const NO_MERGE=[
+ new RegExp('\\b(?:'+NEG_EN+')\\s+(?:auto[- ]?)?merg\\w*|\\bno\\s+(?:auto[- ]?)?merg\\w*','u'),
+ new RegExp('(?:'+NEG_GR+'|'+NEG_GL+'|χωρις|xoris)\\s+'+PRON+'(?:(?:κανεις|kaneis|γινει|ginei)\\s+)?(?:merge|συγχωνευσ\\p{L}*)','u')
 ];
 const LEAVE=[
- /\b(?:leave|keep)\s+([^,.;!?]{0,80}?)\s+(?:alone|untouched|unchanged|intact|as[- ]is|(?:exactly\s+)?(?:just\s+)?(?:as|the way)\s+(?:it|they)\s+(?:is|are|was|were))\b/gu,
- /(?:^|[,.;!?]\s*|\s(?:and|but)\s)(?:the\s+)?([^,.;!?]{0,60}?)\s+(?:must|should|has to|have to|needs to|need to)\s+(?:stay|remain|be left)\s+(?:untouched|unchanged|intact|as it is|as they are)\b/gu,
- /(?:αφησε|αφηστε|κρατα|κρατηστε)\s+([^,.;!?]{0,80}?)\s+(?:(?:ακριβως\s+)?(?:οπως\s+(?:ειναι|ηταν|εχει|εχουν)|ως\s+εχει)|ανεγγιχτ\p{L}*|αθικτ\p{L}*|αναλλοιωτ\p{L}*)/gu,
- /\b(?:afise|afhse|afiste|krata)\s+([^,.;!?]{0,80}?)\s+(?:(?:akrivos|akrivws|akribws|akrivos)\s+)?(?:(?:opos|opws)\s+(?:einai|itan|exei)|os exei|ws exei|anegixt\p{L}*|anegxit\p{L}*|athikt\p{L}*)/gu
+ /\b(?:leave|keep)\s+((?:[^.;!?\n]|\.(?=\S)){0,120}?)\s+(?:alone|untouched|unchanged|intact|as[- ]is|(?:exactly\s+)?(?:just\s+)?(?:as|the way)\s+(?:it|they)\s+(?:is|are|was|were))\b/gu,
+ /(?:^|[,.;!?]\s*|\s(?:and|but)\s)(?:the\s+)?((?:[^,.;!?]|\.(?=\S)){0,60}?)\s+(?:must|should|has to|have to|needs to|need to)\s+(?:stay|remain|be left)\s+(?:untouched|unchanged|intact|as it is|as they are)\b/gu,
+ /(?:αφησε|αφηστε|κρατα|κρατηστε)\s+((?:[^.;!?\n]|\.(?=\S)){0,120}?)\s+(?:(?:ακριβως\s+)?(?:οπως\s+(?:ειναι|ηταν|εχει|εχουν)|ως\s+εχει)|ανεγγιχτ\p{L}*|αθικτ\p{L}*|αναλλοιωτ\p{L}*)/gu,
+ /\b(?:afise|afhse|afiste|krata)\s+((?:[^.;!?\n]|\.(?=\S)){0,120}?)\s+(?:(?:akrivos|akrivws|akribws)\s+)?(?:(?:opos|opws)\s+(?:einai|itan|exei)|os exei|ws exei|anegixt\p{L}*|anegxit\p{L}*|athikt\p{L}*)/gu
 ];
 // Whole-request read-only wording that has no object.
 const READ_ONLY=[
@@ -66,21 +101,39 @@ const READ_ONLY=[
  /(?:μονο|απλως) (?:(?:θελω|ενα|μια|να|δωσε|κανε|εναν) )*(?:report|αναφορ|διαγνωσ|διερευν|ελεγχ|τσεκαρ)/u,
  /\b(?:min|mhn|xoris na)\s+(?:(?:to|ta)\s+)?diorthos|\bmono (?:ena |na )?(?:report|anafor|elegx)/u
 ];
-function classifyObject(object,restriction){
- const text=String(object||'').split(CUT)[0].trim();
- if(!text||PRONOUN.test(text)){restriction.repository=true;return}
- let rest=text,area=false;
- for(const [path,pattern] of AREA)if(pattern.test(text)){restriction.paths.add(path);area=true}
- if(area)for(const phrase of AREA_PHRASE)rest=rest.replace(phrase,' ');
- if(WHOLE.test(rest))restriction.repository=true;
+function classifyItem(raw,r){
+ const item=raw.trim().replace(/^[\s"'«(]+|[\s"'»)]+$/gu,'').replace(DETERMINER,'').trim();
+ if(!item||PRONOUN.test(item)){r.repository=true;return}
+ // An absolute or traversing path can never be mapped to the project's scope.
+ if(/(?:^|[\s/])\.\.(?:\/|$)|(?:^|\s)\/[a-z0-9]/u.test(item)){r.repository=true;r.unresolved.add(item);return}
+ if(WHOLE.test(item)&&OTHER.test(item))return;// "anything else": a minimal-change requirement
+ const literals=[...item.matchAll(PATH_LITERAL)].map(m=>m[1]).filter(looksLikePath);
+ if(literals.length){
+  for(const path of literals)if(protectablePath(path))r.paths.add(path);else{r.repository=true;r.unresolved.add(item)}
+  return;
+ }
+ let rest=item,area=false;
+ for(const [path,pattern] of AREA)if(pattern.test(item)){r.paths.add(path);area=true}
+ if(area){for(const phrase of AREA_PHRASE)rest=rest.replace(phrase,' ');if(WHOLE.test(rest)&&!OTHER.test(rest))r.repository=true;return}
+ if(WHOLE.test(item)){r.repository=true;return}
+ if(PRODUCT.test(item)||GUARANTEED.test(item))return;
+ r.repository=true;r.unresolved.add(item);
+}
+function classifyObject(object,r){
+ const span=String(object||'').split(CLAUSE_END)[0];
+ const items=span.split(LIST).filter(item=>item!==undefined);
+ if(!items.some(item=>item.trim())){r.repository=true;return}
+ for(const item of items)if(item.trim())classifyItem(item,r);
 }
 export function requestRestrictions(message){
  const text=normalized(message);
- const restriction={repository:READ_ONLY.some(pattern=>pattern.test(text)),paths:new Set()};
+ const r={repository:READ_ONLY.some(pattern=>pattern.test(text)),paths:new Set(),unresolved:new Set(),
+  noMerge:NO_MERGE.some(pattern=>pattern.test(text))};
  for(const pattern of RESTRICTION)for(const match of text.matchAll(pattern))
-  classifyObject(match.slice(1).filter(part=>part!==undefined).join(' '),restriction);
- for(const pattern of LEAVE)for(const match of text.matchAll(pattern))classifyObject(match[1],restriction);
- return Object.freeze({repository:restriction.repository,paths:Object.freeze([...restriction.paths].sort())});
+  classifyObject(match.slice(1).filter(part=>part!==undefined).join(' '),r);
+ for(const pattern of LEAVE)for(const match of text.matchAll(pattern))classifyObject(match[1],r);
+ return Object.freeze({repository:r.repository,paths:Object.freeze([...r.paths].sort()),
+  unresolved:Object.freeze([...r.unresolved].sort()),noMerge:r.noMerge});
 }
 export function explicitReadOnly(message){
  const text=normalized(message);
@@ -91,7 +144,7 @@ export function explicitReadOnly(message){
 // Request intent.
 const OPINION=/^(?:τι (?:πιστευεις|νομιζεις|λες)|ti (?:pisteveis|pistevis|nomizeis|nomizis|les)|what (?:do you think|is|are|was|were)|how (?:does|do|is)|should (?:we|i)|would it|do you think)/u;
 // A request anchor: start of the message or sentence, a conjunction, or a polite request.
-const ANCHOR='(?:^|[.!;,:?]\\s*|\\s(?:and|then|also|και|μετα|επισης|kai|meta|episis)\\s+|(?:^|\\s)(?:please|pls|can you|could you|would you|will you|παρακαλω|μπορεις να|μπορειτε να|θελω να|mporeis na|mporeite na|thelo na|thelw na)\\s+)';
+const ANCHOR='(?:^|[.!;,:?]\\s*|\\s(?:and|then|also|και|μετα|επισης|kai|meta|episis)\\s+|(?:^|\\s)(?:please|pls|just|only|simply|can you|could you|would you|will you|απλα|απλως|μονο|apla|aplws|mono|παρακαλω|μπορεις να|μπορειτε να|θελω να|mporeis na|mporeite na|thelo na|thelw na)\\s+)';
 const REPAIR_VERB='fix|repair|patch|implement|build|create|change|update|improve|add|remove|restore|resolve|'+
  'φτιαξ(?:ε|εις|τε)|διορθωσ(?:ε|εις|τε)|αλλαξ(?:ε|εις|τε)|προσθεσ(?:ε|εις|τε)|βελτιωσ(?:ε|εις|τε)|αφαιρεσ(?:ε|εις|τε)|επαναφερ(?:ε|εις|τε)|'+
  '(?:f|ph)tia(?:x|ks)(?:e|eis|te)|diorthos(?:e|eis|te)|allax(?:e|eis|te)|allaks(?:e|eis|te)|prosthes(?:e|eis|te)|veltios(?:e|eis|te)|epanafer(?:e|eis|te)';
@@ -132,19 +185,30 @@ export const AUTHORITY_VERSION=1;
 const MODES=['code_change','maintenance'];
 export function ownerAuthority(message,{directorId,routed=false}={}){
  const mode=lunaMode(message);
- const {paths}=requestRestrictions(message);
+ const {paths,noMerge}=requestRestrictions(message);
  const luna=directorId==='listening-director';
  const own=MODES.includes(mode);
  const writes=own||(!luna&&routed===true&&mode==='conversation');
  return Object.freeze({v:AUTHORITY_VERSION,mode:own||!writes?mode:'code_change',writes,
-  basis:own||!writes?'owner_message':'director_route',protectedPaths:paths});
+  basis:own||!writes?'owner_message':'director_route',protectedPaths:paths,...(noMerge?{noMerge:true}:{})});
+}
+// A writable scope entry is removed when it lies inside a protected directory or IS a protected file.
+// A protected file or sub-directory inside a writable directory is enforced on the PR's changed files.
+export function scopeConflict(allowed,protectedPath){
+ const a=String(allowed).toLowerCase();
+ return protectedPath.endsWith('/')?a.startsWith(protectedPath):a===protectedPath;
+}
+export function protectedFile(filename,protectedPaths){
+ const f=String(filename).toLowerCase();
+ return (protectedPaths||[]).some(p=>p.endsWith('/')?f.startsWith(p):f===p);
 }
 export function authorityAllows(authority,spec){
  if(!authority||typeof authority!=='object'||authority.v!==AUTHORITY_VERSION||authority.writes!==true||
-  !MODES.includes(authority.mode)||!Array.isArray(authority.protectedPaths)||
-  !authority.protectedPaths.every(path=>Object.hasOwn(PROTECTABLE,path)))return false;
+  !MODES.includes(authority.mode)||!Array.isArray(authority.protectedPaths)||authority.protectedPaths.length>16||
+  !authority.protectedPaths.every(protectablePath)||
+  (authority.noMerge!==undefined&&authority.noMerge!==true))return false;
  const allowed=Array.isArray(spec?.allowedPaths)?spec.allowedPaths:[];
- return !allowed.some(path=>authority.protectedPaths.some(p=>String(path).startsWith(p)||p.startsWith(String(path))));
+ return !allowed.some(path=>authority.protectedPaths.some(p=>scopeConflict(path,p)));
 }
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // A due routine the owner configured (Phase 5) is its own standing decision: only the routine SQL creates

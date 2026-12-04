@@ -1,5 +1,5 @@
 'use strict';
-const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine,scopeConflict}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
 
 function missionAcknowledgement(task){
  const readOnly=task.mode==='read_only';
@@ -76,10 +76,11 @@ function maintenancePlan(raw,source){
 // A maintenance fix must reproduce the fault in a test; the claim itself is unverified until that passes.
 function protectSpec(spec,authority,finding){
  const protectedPaths=authority?.protectedPaths||[];
- const allowedPaths=spec.allowedPaths.filter(path=>!protectedPaths.some(p=>path.startsWith(p)||p.startsWith(path)));
+ const allowedPaths=spec.allowedPaths.filter(path=>!protectedPaths.some(p=>scopeConflict(path,p)));
  if(!allowedPaths.length)throw Error('task_scope_protected');
  const notes=[];
  if(protectedPaths.length)notes.push('Owner restriction: do not modify '+protectedPaths.join(', ')+'.');
+ if(authority?.noMerge)notes.push('Owner restriction: the owner merges this change.');
  if(finding)notes.push('Reported fault (unverified): '+finding.problem);
  const tail=notes.length?'\n\n'+notes.join(' '):'';
  const acceptance=finding&&spec.acceptance.length<5?[...spec.acceptance,
