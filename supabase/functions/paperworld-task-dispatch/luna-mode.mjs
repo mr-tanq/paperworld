@@ -266,6 +266,9 @@ const DIAGNOSTICS=[
  ['data_health',/\b(?:data health|data freshness|import freshness|sync freshness)\b|υγεια δεδομενων|φρεσκαδα δεδομενων/u],
  ['app_inspection',/\b(?:app inspect(?:or|ion)|production health|live app health)\b|επιθεωρηση εφαρμογης|υγεια παραγωγης/u]
 ];
+// A1.2 (structured intent) reads the same names and the same normalisation; nothing here changes for A0.
+export const DIAGNOSTIC_NAMES=Object.freeze(DIAGNOSTICS.map(([kind,name])=>Object.freeze([kind,name])));
+export const normalizeMessage=message=>normalized(message);
 // Request and denial verbs come from ONE list per language, so a verb that can request a diagnostic can always be
 // denied too ("examine Data Health" / "do not examine Data Health").
 const DIAG_VERB_EN='run|request|check|show|use|using|examine|investigate|inspect|refresh|fetch|start|get|verify';

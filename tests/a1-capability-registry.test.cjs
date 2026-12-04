@@ -3,7 +3,7 @@
 // 1. Parity: the registry equals every existing source it is derived from, so it cannot drift silently.
 // 2. Status: implemented vs planned vs unavailable vs restricted; unknown ids fail closed.
 // 3. Interfaces for future bounded read-only capabilities (github.actions.*): shaped and bounded, never executable.
-// 4. Inert: nothing in production imports the registry yet.
+// 4. Inert: nothing in production imports the registry, the contract or the intent yet (A1.1, A1.2).
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
@@ -83,10 +83,19 @@ test('parity: routeGrantsWrites equals the A0 decision for a routed conversation
 
 test('status: implemented engine and diagnostic capabilities; planned GitHub Actions reads are never executable',()=>{
  assert.deepEqual([...R.executableFor('listening-director')],
-  ['plan','read_repo','write_branch','run_tests','draft_pr','diagnostics.data_health','diagnostics.app_inspection']);
+  ['plan','read_repo','write_branch','run_tests','draft_pr','diagnostics.data_health.read_report','diagnostics.data_health.run','diagnostics.app_inspection.read_report','diagnostics.app_inspection.run']);
  assert.deepEqual([...R.executableFor('pokemon-director')],['plan','read_repo','write_branch','run_tests','draft_pr']);
  assert.deepEqual([...R.executableFor('listening-director',['read'])],
-  ['plan','read_repo','diagnostics.data_health','diagnostics.app_inspection']);
+  ['plan','read_repo','diagnostics.data_health.read_report','diagnostics.app_inspection.read_report']);
+ // A1.2: retrieving an existing report and starting a new workflow run are separate capabilities with separate effects
+ assert.deepEqual([...R.executableFor('listening-director',['trigger'])],
+  ['diagnostics.data_health.run','diagnostics.app_inspection.run']);
+ assert.equal(R.capability('github.actions.rerun').effect,'trigger');
+ assert.equal(R.capability('github.actions.rerun').status,'unavailable');
+ for(const d of ['listening-director','pokemon-director'])
+  assert.equal(R.check(d,'github.actions.rerun').reason,'capability_unavailable');
+ for(const id of R.capabilities())if(R.capability(id).effect==='trigger')
+  assert.ok(id.endsWith('.run')||id==='github.actions.rerun',id);
  for(const id of ACTIONS){
   assert.equal(R.capability(id).status,'planned');
   assert.equal(R.capability(id).effect,'read');
@@ -95,12 +104,13 @@ test('status: implemented engine and diagnostic capabilities; planned GitHub Act
    assert.deepEqual({...R.check(d,id)},{allowed:false,reason:'capability_planned'});
  }
  // Joey has no Luna diagnostics; a registered capability of another Director is refused
- assert.equal(R.check('pokemon-director','diagnostics.data_health').reason,'capability_not_registered_for_director');
+ assert.equal(R.check('pokemon-director','diagnostics.data_health.read_report').reason,'capability_not_registered_for_director');
  // implemented capabilities name the code that enforces them; planned ones name their roadmap phase
  for(const id of R.capabilities()){
   const c=R.capability(id);
   if(c.status==='implemented')assert.ok(c.enforcedBy.length>10,id);
   if(c.status==='planned')assert.equal(c.phase,'A2',id);
+  if(c.status==='unavailable'&&c.effect!=='restricted')assert.ok(['F','owner_decision'].includes(c.phase),id);
   if(c.effect==='restricted')assert.notEqual(c.status,'implemented',id);
  }
 });
@@ -168,7 +178,8 @@ test('read-only interfaces: requests are normalised and bounded, the repository 
  for(const [director,cap,code] of [
   [L,'github.actions.delete_logs','capability_unknown'],
   [L,'write_branch','capability_not_read_only_interface'],
-  [L,'diagnostics.data_health','capability_not_read_only_interface'],
+  [L,'diagnostics.data_health.read_report','capability_not_read_only_interface'],
+  [L,'github.actions.rerun','capability_not_read_only_interface'],
   ['studio-director','github.actions.list_runs','capability_not_registered_for_director'],
   ['nope','github.actions.list_runs','director_unknown']
  ])assert.throws(()=>R.describeReadOnlyCall(director,cap,{}),{message:code});
@@ -183,9 +194,10 @@ test('read-only interfaces: requests are normalised and bounded, the repository 
  assert.deepEqual(Object.keys(R.READ_ONLY_INTERFACES).sort(),[...ACTIONS].sort());
 });
 
-test('inert in A1.1: no production code imports the registry or the contract, and neither module does IO',()=>{
+test('inert in A1.1 and A1.2: no production code imports the registry, the contract or the intent, and none does IO',()=>{
  const sources=['supabase/functions/paperworld-task-dispatch/capability-registry.mjs',
-  'supabase/functions/paperworld-task-dispatch/authority-contract.mjs'];
+  'supabase/functions/paperworld-task-dispatch/authority-contract.mjs',
+  'supabase/functions/paperworld-task-dispatch/intent.mjs'];
  for(const file of sources){
   const s=fs.readFileSync(path.join(ROOT,file),'utf8').replace(/\/\/.*$/gm,'');
   for(const banned of ['fetch(','Deno.','process.env','Date.now','new Date(','Math.random','require(','XMLHttpRequest'])
@@ -196,7 +208,7 @@ test('inert in A1.1: no production code imports the registry or the contract, an
   const rel=path.join(dir,e.name);
   if(e.isDirectory()){if(!['node_modules','.git'].includes(e.name))walk(rel)}
   else if(/\.(c?js|mjs|ts)$/.test(e.name)&&!sources.includes(rel)&&
-   /capability-registry\.mjs|authority-contract\.mjs/.test(fs.readFileSync(path.join(ROOT,rel),'utf8')))callers.push(rel);
+   /capability-registry\.mjs|authority-contract\.mjs|\/intent\.mjs/.test(fs.readFileSync(path.join(ROOT,rel),'utf8')))callers.push(rel);
  }};
  for(const dir of ['server','supabase','js','scripts'])walk(dir);
  assert.deepEqual(callers,[]);

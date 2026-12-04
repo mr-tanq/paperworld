@@ -7,6 +7,14 @@ Status:
   Authority Contract, together, as one foundational PR. It is **implemented, with no production callers** (see
   "A1.1 — implemented" below). Nothing is applied, deployed or activated.
 - The owner also named the next step: **A1.2 — structured intent**. The sequence below is renumbered for it.
+- **A1.2 is implemented, with no production callers** (see "A1.2 — implemented" below). The owner's A1.2 review set
+  four requirements that must hold before any stage activates contract v2:
+  - verified owner, mission and provenance binding;
+  - separate retrieval and trigger capabilities;
+  - no widening through model output;
+  - explicit tests.
+
+  A1.2 implements and tests all four. A1.3 and A1.4 must use them.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -57,14 +65,16 @@ The shape is implemented and tested in `authority-contract.mjs`. It is stored **
 ```text
 {
   v: 2,
-  registry:  Capability Registry version it was checked against (1)
+  registry:  Capability Registry version it was checked against (2 since A1.2)
   director:  registry Director id ('listening-director', 'pokemon-director', …)
   project, repository:  the Director's engine project, from the registry (never from input)
   mode:      'code_change' | 'maintenance' | 'read_only' | 'conversation'    (unchanged from v1)
   writes:    boolean                                                         (unchanged from v1)
   capabilities: computed: registered AND implemented for the Director, e.g.
              write mission: ['plan','read_repo','write_branch','run_tests','draft_pr']
-             read-only investigation: ['read_repo','diagnostics.data_health','diagnostics.app_inspection']
+             read-only investigation: ['read_repo','diagnostics.data_health.read_report','diagnostics.data_health.run', …]
+             (A1.2: retrieval and trigger are separate; a trigger only for a read-only owner_message contract)
+  subject:   {owner, mission}: authenticated owner and ROOT mission (A1.2); retries and redo keep the root
   provenance: {basis, ref}, one reference shape per basis (ids only, never free text):
              owner_message / director_route {requestId}; routine {routineId, scheduledAt};
              ci_initiative {initiativeKey, run (a run URL of the project's own repository)};
@@ -137,7 +147,32 @@ Owner revision: the registry and the contract module are one PR, because each is
   - no production file imports either module, and neither does IO.
 - **Behaviour change:** none. **Rollout:** none (nothing to apply or deploy). **Rollback:** revert the PR.
 
-### A1.2 — Structured intent (owner-named next step)
+### A1.2 — implemented
+
+What was built, and how it differs from the sketch below (which is kept for the record):
+- **Two readers, not a regex wrapper.**
+  - `intent.mjs` `readIntent()` is the deterministic reader. Action and restrictions come from A0's readers, and A0
+    decisions are unchanged for the whole corpus. Typed evidence separates retrieval from trigger.
+  - The model reader is a fixed instruction and one strictly parsed line in the reply turn that already exists
+    (`proposalInstruction`, `extractProposal`). `reconcile()` keeps the deterministic intent and adds only records:
+    agreement, a narrower action, suggestions, owner-required triggers and gaps.
+- **Registry version 2.**
+  - `diagnostics.<kind>` is split into `.read_report` (read) and `.run` (the new `trigger` effect).
+  - `github.actions.rerun` is added as an unavailable trigger.
+- **Contract changes.**
+  - `buildContract` takes `{intent, subject}` instead of `diagnostics`, and accepts only an issued intent.
+  - New field `subject`.
+  - New trigger rules: read-only mode, owner_message basis, matching retrieval.
+  - `verifyBinding(contract, trusted)` checks server-fetched mission and provenance records.
+- **Tests.**
+  - `tests/a1-structured-intent.test.cjs`;
+  - updated A1.1 tests;
+  - 10 mutations of the new safeguards, all caught.
+- **Behaviour, prompts and goldens are unchanged.** Nothing imports the modules, and nothing is stored or deployed.
+- **Activating the model reader is a separate owner decision.** It costs a few output tokens in an existing turn,
+  with no new call. It records only: its suggestions are never granted.
+
+### A1.2 — Structured intent (original sketch)
 
 A1.1 gives every decision a typed home. A1.2 makes the *reading* of the owner's message produce a typed intent
 instead of loose regex flags, without letting the model grant anything.
@@ -168,7 +203,11 @@ instead of loose regex flags, without letting the model grant anything.
   - Director, project, repository, capabilities (registered and implemented), provenance shape and boundaries are
     checked as in `validateContract`;
   - when both fields are present, `policy.authority` must equal the contract's v1 view (dual-write consistency);
-  - a retry or redo row's contract must equal its parent's.
+  - a retry or redo row's contract must equal its parent's;
+  - (A1.2 requirement) `subject.owner` equals the row's `owner_id`, and `subject.mission` equals the row's id, or for a
+    retry or redo the parent's `subject.mission`;
+  - (A1.2 requirement) the trigger rules of `validateContract`: read-only mode, owner_message basis, matching
+    retrieval.
 - **Rollout:** apply after A1.1. It is inert until a writer emits `policy.contract`. **Rollback:** re-apply the v1
   SQL file.
 
@@ -182,7 +221,10 @@ instead of loose regex flags, without letting the model grant anything.
 
 - **Changes:**
   - `v5-matt-task-intake.cjs` writes `policy.contract` with `dualWrite(authority, {directorId, provenance:
-    {basis, ref:{requestId}}, diagnostics})` next to the unchanged `policy.authority`;
+    {basis, ref:{requestId}}, subject:{owner, mission}, intent: readIntent(request, {directorId})})` next to the
+    unchanged `policy.authority`;
+  - every reader that will later enforce the contract first calls `verifyBinding` with the mission row and the
+    provenance record it fetched itself (A1.2 requirement);
   - read-only investigations (`investigate()`) write their read-only contract too;
   - `taskWritesAllowed` is unchanged: it still enforces `policy.authority` (readers switch in A1.8).
 - **Tests:**
@@ -299,6 +341,7 @@ capability integration is step 7 work and is not part of A1.
 |---|---|
 | Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
 | A1.1 | Review and merge only. Nothing to apply or deploy |
+| A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
 | A1.3, A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4, A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
@@ -310,6 +353,8 @@ capability integration is step 7 work and is not part of A1.
 | Risk | Mitigation |
 |---|---|
 | The registry diverges from the existing sources during migration | Parity tests in A1.1 against every source (engine projects are read from `projects.mjs`, not copied), and each R-PR removes one source |
+| Model output widens authority | The model reader has no input for decision fields; only issued deterministic intents reach `buildContract`; unknown or non-evidence ids reject the whole proposal; tests and mutations in A1.2 |
+| A contract is replayed on another owner or mission | `subject` plus `verifyBinding` against server-fetched records (A1.2); the A1.3 SQL guard checks `subject` against the row |
 | A planned capability is treated as available | Status is part of the registry; `check()` and `validateContract()` refuse anything not `implemented`; the read-only interfaces have no executor. Making one executable needs its implementation, tests and a reviewed status change |
 | The cut-over trigger blocks an unexpected writer | A1.7 covers every known writer. A1.8 rolls back by clearing the timestamp. A grep-based test lists every `INSERT` path |
 | Changes to the SQL plan check (R2) break Joey or Luna planning | Separate PR, full SQL integrations, rollback to the literal version |

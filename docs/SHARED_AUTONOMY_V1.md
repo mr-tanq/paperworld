@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1 implemented (inert); A1.2+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1 and A1.2 implemented (inert); A1.3+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -318,8 +318,10 @@ reviewed source of truth for which Director may hold which capability on which p
 | `plan`, `read_repo` | implemented | read | Luna, Joey |
 | `run_tests` | implemented | execute (trusted workflow, no repository change) | Luna, Joey |
 | `write_branch`, `draft_pr` | implemented | write | Luna, Joey |
-| `diagnostics.data_health`, `diagnostics.app_inspection` | implemented | read | Luna |
+| `diagnostics.<kind>.read_report` (A1.2; `data_health`, `app_inspection`) | implemented | read (existing report) | Luna |
+| `diagnostics.<kind>.run` (A1.2) | implemented | **trigger** (new run of the trusted workflow) | Luna |
 | `github.actions.list_runs`, `read_jobs`, `read_logs` | **planned** (A2) | read | Luna, Joey |
+| `github.actions.rerun` (A1.2) | unavailable (needs its own owner decision) | trigger | Luna, Joey |
 | `draft_lyrics`, `draft_brief`, `draft_plan`, `research_public` | unavailable (no autonomous executor; F) | read | Crow, Dave |
 | `merge`, `deploy`, `publish`, `purchase`, `paid_suno`, … | never in a contract | restricted | — |
 
@@ -355,12 +357,78 @@ The full shape and rules are in the A1 plan.
 
   Storing an unguarded field earlier would leave it mutable, so dual-write persistence does not start in A1.1.
 
+(A1.2 changed the registry to version 2: the diagnostic capabilities were split into retrieval and trigger, and the
+`trigger` effect was added. See A1.2 below.)
+
+### A1.2 — Structured intent (implemented; no production callers)
+
+**Why not a structured wrapper around the regex.** A typed object filled by the same regular expressions would only
+move the A0 gaps into a new shape. A1.2 has two readers with different powers:
+
+1. **Deterministic reader** (`intent.mjs`, `readIntent`). It is the only reader that can reach an authority decision.
+   - Action and restrictions come from A0's readers, so the A0 decision is unchanged, byte for byte.
+   - It adds a typed `evidence` list of registry capability ids, keeping **retrieval of existing evidence** apart
+     from **triggering a new run**:
+     - "What does the latest Data Health say?" → `diagnostics.data_health.read_report` only;
+     - "Run Data Health" or the production request → `read_report` plus `run`, which mirrors the pipeline: read
+       first, run only when no fresh report exists;
+     - "Check the GitHub Actions logs" → `list_runs`, `read_jobs`, `read_logs`;
+     - "Rerun the CI workflow" → `github.actions.rerun`.
+   - Evidence the Director cannot use now becomes a typed **gap** (`capability_planned`, phase A2). `gapNotice()`
+     words it in Greek on the server. Luna can then say plainly that she cannot read the logs yet, instead of asking
+     the owner to fetch them, which is what happened in the A0 acceptance run.
+2. **Model reader, in the existing reply turn.** There is no new call, model or key.
+   - `proposalInstruction(director)` is a short, fixed instruction with no owner text. It lists only that
+     Director's evidence ids.
+   - The reply ends with one line, `PAPERWORLD_INTENT {"action":…,"evidence":[…]}`. `extractProposal()` always
+     strips it, so it is never shown, stored or validated as the Director's words.
+   - The line is parsed strictly and fails closed: wrong position, a second line, size, JSON, extra fields, unknown
+     action or malformed evidence.
+   - `reconcile(intent, proposal)` returns the deterministic intent **unchanged** and adds only records:
+     agreement, `narrowedAction` (narrower only; a wider proposal is a recorded disagreement), `suggested` (retrieval
+     the owner did not ask for), `ownerRequired` (a trigger the owner did not ask for) and gaps.
+   - An unknown, restricted, foreign or non-evidence id rejects the whole proposal.
+
+**What reaches a contract.** `buildContract(decision, {directorId, provenance, subject, intent})` takes the
+deterministic intent instead of the former `diagnostics` list.
+- It accepts only an intent issued by `readIntent` in the same process (`isIssued`). A reconciled view, a copy or a
+  hand-made object is refused (`intent_not_issued`).
+- The intent must match the Director and the A0 decision.
+- A read-only contract holds `read_repo` plus the intent's evidence that is registered and implemented. A trigger is
+  held only when the owner's message asked for a run. Planned evidence stays a gap.
+
+**Requirements before any later stage activates contract v2** (owner, A1.2 review). Each one is now enforced and
+tested:
+- **Verified binding, not id shapes.**
+  - The contract carries `subject: {owner, mission}`, where `mission` is the root mission that retries and redo keep.
+  - `verifyBinding(contract, trusted)` compares it with records the server fetched itself: the mission row (owner,
+    root, Director, project) and one provenance record per basis:
+    - an authenticated owner request (id, owner, Director);
+    - a routine (id, owner, schedule, enabled);
+    - a CI run (key, run URL, repository);
+    - a finding or a draft (id, owner).
+  - Every id must be equal and every record must belong to the contract's owner.
+- **Separate capabilities for retrieving evidence and triggering workflows.**
+  - Trigger capabilities need a read-only mode, the owner's own message as basis, and the matching retrieval
+    capability.
+  - A Luna finding or an owner draft can retrieve but never trigger.
+  - `github.actions.rerun` is unavailable.
+- **No widening through model output.** The model reader has no input for writes, mode, scope, provenance,
+  restrictions or boundaries. Its evidence is never granted.
+- **Explicit tests.**
+  - `tests/a1-structured-intent.test.cjs` (11 tests);
+  - updated A1.1 tests;
+  - 10 mutations of the new safeguards, each caught.
+
+**Inactive.**
+- No production file imports the registry, the contract or the intent (tested), and nothing is stored.
+- The reply prompt is unchanged: no server path emits or reads the intent line (tested), and the golden baselines
+  are byte-identical.
+- The contract becomes active only after the A1.3 SQL guard, the A1.4 writers with `verifyBinding`, and the
+  execution boundaries.
+- Turning the model reader on costs a few output tokens in an existing turn. It is a separate owner decision.
+
 **Integration path.**
-- **A1.2 — structured intent.** The A0 readers (`lunaMode`, `requestRestrictions`, `diagnosticKinds`) produce one typed
-  intent. Its `evidence` list names registry capability ids, for example `github.actions.read_logs` for "check the
-  Actions logs". While such a capability is `planned`, the reply states the gap instead of delegating the task to
-  the owner. A model may later *propose* an intent, but it is intersected with the deterministic reading and the
-  registry. It can only narrow, and never sets `writes`.
 - **A2 — evidence discovery.** The registry's read-only interfaces fix the shape and bounds of the three GitHub
   Actions reads:
   - GET on `api.github.com` only;
