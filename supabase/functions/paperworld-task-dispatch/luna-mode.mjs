@@ -266,13 +266,30 @@ const DIAGNOSTICS=[
  ['data_health',/\b(?:data health|data freshness|import freshness|sync freshness)\b|υγεια δεδομενων|φρεσκαδα δεδομενων/u],
  ['app_inspection',/\b(?:app inspect(?:or|ion)|production health|live app health)\b|επιθεωρηση εφαρμογης|υγεια παραγωγης/u]
 ];
-const REQUEST=/(?:\b(?:run|request|check|show|use|using|via|through|examine|investigate|inspect|refresh|fetch|latest|start|get|verify)\b|χρησιμοποι|τρεξ|ελεγξ|εξετασ|διερευνησ|ζητησ|δειξ|κανε(?!\p{L})|τελευται|μεσω|\b(?:xrisimopoi|xrhsimopoi|trex|treks|elegx|ekseta|exeta|mesw|meso)\p{L}*)/u;
-const DENY=/(?:\b(?:do not|don't|never|avoid|without)\s+(?:run|start|request|refresh|fetch|use|using|check)\b|(?:μην|μη|χωρις να)\s+(?:τρεξ|χρησιμοποι|ελεγξ|ζητησ)|\b(?:min|mhn|xoris na)\s+(?:trex|treks|xrisimopoi|elegx))/u;
+// Request and denial verbs come from ONE list per language, so a verb that can request a diagnostic can always be
+// denied too ("examine Data Health" / "do not examine Data Health").
+const DIAG_VERB_EN='run|request|check|show|use|using|examine|investigate|inspect|refresh|fetch|start|get|verify';
+const DIAG_VERB_GR='χρησιμοποι|τρεξ|ελεγξ|εξετασ|διερευνησ|ζητησ|δειξ';
+const DIAG_VERB_GL='xrisimopoi|xrhsimopoi|trex|treks|elegx|ekseta|exeta|dierevn';
+const REQUEST=new RegExp('(?:\\b(?:'+DIAG_VERB_EN+'|via|through|latest)\\b|'+DIAG_VERB_GR+'|κανε(?!\\p{L})|τελευται|μεσω|'+
+ '\\b(?:'+DIAG_VERB_GL+'|mesw|meso)\\p{L}*)','u');
+const DENY=new RegExp('(?:\\b(?:do not|don\'t|dont|never|avoid|without|no need to)\\s+(?:'+DIAG_VERB_EN+')\\w*|'+
+ '(?:μην|μη|χωρις να|δεν θελω να)\\s+(?:'+DIAG_VERB_GR+')|'+
+ '\\b(?:min|mhn|xoris na|xwris na|den thelo na|den thelw na)\\s+(?:'+DIAG_VERB_GL+'))','u');
+// An informational question ("How do I use Data Health?", "Τι κάνει το App Inspector;", "Pws douleuei to Data Health")
+// asks ABOUT a diagnostic, not for a run. A question about the latest results that also names a request word is still
+// a request ("Τι δείχνει το τελευταίο Data Health;"), and so is a request to Luna ("Can you run Data Health?").
+const INFO_QUESTION=new RegExp('^(?:(?:hey|hi|luna|λουνα)\\s+)*(?:'+
+ 'how (?:do|does|can|could|should|would) (?:i|we|one|it|they|you use)|how to|what (?:is|are|does|do)|why (?:is|are|does|do)|(?:can|could|should) (?:i|we)|'+
+ 'πως (?:να|μπορω|μπορουμε|χρησιμοποι|δουλευ|λειτουργ|γινεται|ξεκιν)|τι (?:ειναι|κανει|κανουν|σημαινει)|γιατι|'+
+ '(?:pws|pos) (?:na|mporo|mporw|xrisimopoi|xrhsimopoi|doulev|douleu|leitourg|ginetai)|ti (?:einai|kanei|kanoun|simainei)|giati)\\p{L}*'+NOT_LETTER,'u');
+const ABOUT_RESULTS=/\b(?:latest|last|current|now|today|results?|status|state|say|says|show|shows|found)\b|τελευται|τρεχουσ|τωρα|σημερα|κατασταση|αποτελεσμ|δειχν|λε(?:ει|νε)|βρηκ|teleutai|trexous|twra|tora|simera|katastas|apotelesm|deixn|leei/u;
+const informational=clause=>INFO_QUESTION.test(clause.trim())&&!ABOUT_RESULTS.test(clause);
 export function diagnosticKinds(message){
  const clauses=normalized(message).split(/[.!?;·,\n]|\b(?:but|however)\b|(?<!\p{L})αλλα(?!\p{L})/u);
  return DIAGNOSTICS.filter(([,name])=>{
   const matching=clauses.filter(clause=>name.test(clause));
-  return matching.some(clause=>REQUEST.test(clause))&&!matching.some(clause=>{
+  return matching.some(clause=>REQUEST.test(clause)&&!informational(clause))&&!matching.some(clause=>{
    const denial=DENY.exec(clause);
    return denial&&name.test(clause.slice(denial.index+denial[0].length));
   });

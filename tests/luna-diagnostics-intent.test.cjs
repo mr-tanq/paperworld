@@ -78,6 +78,49 @@ test('denials, questions and unrelated wording do not request diagnostics',()=>{
  assert.equal(lunaMode('Τι κάνει το App Inspector;'),'conversation');
 });
 
+test('PR #385 review: denials of the new request verbs and informational questions request nothing',()=>{
+ for(const message of ['Do not examine Data Health','Do not inspect the App Inspector','Don\'t investigate Data Health',
+  'Μην εξετάσεις το Data Health','Min xrhsimopoiiseis to App Inspector','How do I use Data Health?'])
+  assert.deepEqual(diagnosticKinds(message),[],message);
+});
+
+// Every request verb, alone and denied, in every language: a verb that can request a diagnostic can always be denied.
+const VERBS={
+ en:{forms:['Run','Request','Check','Show','Use','Examine','Investigate','Inspect','Refresh','Fetch','Start','Get','Verify'],
+  deny:['Do not ','Don\'t ','Never ','Avoid ','No need to '],tail:' Data Health'},
+ el:{forms:['Χρησιμοποίησε','Τρέξε','Έλεγξε','Εξέτασε','Διερεύνησε','Ζήτησε','Δείξε μου'],
+  deny:['Μην ','Μη ','Χωρίς να ','Δεν θέλω να '],denied:['χρησιμοποιήσεις','τρέξεις','ελέγξεις','εξετάσεις','διερευνήσεις','ζητήσεις','δείξεις'],tail:' το Data Health'},
+ gl:{forms:['Xrisimopoiise','Xrhsimopoihse','Trekse','Elegxe','Eksetase','Exetase','Dierevnise'],
+  deny:['Min ','Mhn ','Xoris na ','Den thelo na '],denied:['xrisimopoiiseis','xrhsimopoihseis','trekseis','elegxeis','eksetaseis','exetaseis','dierevniseis'],tail:' to Data Health'}
+};
+test('every request verb requests the diagnostic, and every denied form requests nothing (en/el/gl)',()=>{
+ for(const [lang,v] of Object.entries(VERBS)){
+  for(const form of v.forms)assert.deepEqual(diagnosticKinds(form+v.tail),['data_health'],lang+': '+form);
+  for(const neg of v.deny)for(const form of v.denied||v.forms.map(f=>f.toLowerCase())){
+   const message=neg+form+v.tail;
+   assert.deepEqual(diagnosticKinds(message),[],lang+': '+message);
+   // a denial of one diagnostic never removes a separate request for the other
+   const other=lang==='en'?message+', run App Inspector':lang==='el'?message+', τρέξε το App Inspector':message+', trekse to App Inspector';
+   assert.deepEqual(diagnosticKinds(other),['app_inspection'],other);
+  }
+ }
+});
+test('informational questions are not execution requests; requests phrased as questions still are',()=>{
+ for(const message of ['How do I use Data Health?','How does the App Inspector work?','How to use the App Inspector?',
+  'What is Data Health?','What does App Inspector do?','Why does Data Health use so much time?','Can I use Data Health on my phone?',
+  'Πώς χρησιμοποιώ το Data Health;','Πώς να τρέξω το App Inspector;','Τι είναι το Data Health;','Τι κάνει το App Inspector;',
+  'Γιατί αργεί το Data Health;','Pws xrisimopoiw to Data Health?','Ti einai to App Inspector?','Pws douleuei to Data Health?'])
+  assert.deepEqual(diagnosticKinds(message),[],message);
+ for(const [message,kinds] of [
+  ['Can you run Data Health?',['data_health']],['Could you check the App Inspector?',['app_inspection']],
+  ['Μπορείς να τρέξεις το Data Health;',['data_health']],['Mporeis na trekseis to App Inspector?',['app_inspection']],
+  ['Τι δείχνει το τελευταίο Data Health;',['data_health']],['Show me the latest App Inspector results',['app_inspection']]
+ ])assert.deepEqual(diagnosticKinds(message),kinds,message);
+ // the production fixture is unchanged
+ assert.deepEqual(diagnosticKinds(PRODUCTION),BOTH);
+ assert.equal(lunaMode(PRODUCTION),'read_only');
+});
+
 // ---------------------------------------------------------------------------------------------------
 // End to end: Luna's chat handler -> real intake -> real Luna Health service -> synthetic database.
 const owner='11111111-1111-4111-8111-111111111111',thread='22222222-2222-4222-8222-222222222222';

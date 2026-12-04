@@ -147,6 +147,13 @@ although fresh, digest-verified reports were already stored.
 - A negation after "and/και" starts a new restriction. Restriction objects are captured in a lookahead, so a
   later restriction is never swallowed by an earlier one.
 
+**Review fix (PR #385).**
+- The request and denial verbs are built from **one list per language**, so every verb that can request a diagnostic
+  can also be denied: «Μην εξετάσεις το Data Health», "Do not inspect the App Inspector", «Min xrhsimopoiiseis…».
+- Informational questions ask *about* a diagnostic and never request a run: "How do I use Data Health?",
+  «Τι είναι…», «Pws douleuei…». Requests phrased as questions still run: "Can you run…", «Μπορείς να τρέξεις…»,
+  «Τι δείχνει το τελευταίο…».
+
 **Boundaries.** No boundary was relaxed: every new form can only make a request *more* restricted, or ask for a
 read-only diagnostic. The exact production request is pinned in `tests/luna-diagnostics-intent.test.cjs`. That file
 also runs it end to end through the real intake and the real Luna Health service. Neither the tests nor the change
