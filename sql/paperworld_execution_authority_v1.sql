@@ -7,8 +7,9 @@
 -- ('tests/') and exact lowercase paths the owner named ('js/archive.js'). This trigger makes it:
 --  1. well formed when present (version 1, known mode/basis, safe relative protected paths, noMerge only true);
 --  2. immutable: it can only be written with the row's INSERT, never added, changed or removed later;
---  3. binding on the engine: a decision without write authority can never be planned into engine v1, and a planned
---     spec may never include a protected path.
+--  3. binding on the engine: a decision without write authority can never be planned into engine v1, a planned
+--     spec may never include a path a protected path covers (with or without a trailing slash), and a maintenance
+--     fix of a reported fault (authority.finding) must keep the regression-test acceptance criterion.
 -- Rows without a decision (routines, CI initiatives, rows created before A0) are unchanged: the dispatcher applies
 -- its own provenance checks to them.
 --
@@ -43,13 +44,20 @@ begin
   if not (a->>'writes')::boolean then
    raise exception 'execution_authority_denied' using errcode='23514';
   end if;
+  -- A maintenance fix of a reported fault always keeps the regression-test criterion.
+  if a ? 'finding' and not coalesce(new.spec->'acceptance' ?
+   'An automated test reproduces the reported fault and passes after the fix',false) then
+   raise exception 'execution_authority_regression_test' using errcode='23514';
+  end if;
   if jsonb_typeof(new.spec->'allowedPaths')='array' then
    for protected_path in select jsonb_array_elements_text(a->'protectedPaths') loop
-    -- A writable entry inside a protected directory, or equal to a protected file, is refused. A protected file
-    -- inside a writable directory is enforced by the dispatcher on the pull request's changed files.
+    -- A protected path covers itself and everything beneath it, with or without a trailing slash ("js/vendor" is
+    -- treated as both file and directory; "js/vendor.js" is a sibling). A writable entry it covers is refused. A
+    -- protected path inside a writable directory is enforced by the dispatcher on the pull request's changed files.
+    protected_path:=rtrim(protected_path,'/');
     if exists(select 1 from jsonb_array_elements_text(new.spec->'allowedPaths') allowed
-     where case when right(protected_path,1)='/' then left(lower(allowed),length(protected_path))=protected_path
-      else lower(allowed)=protected_path end) then
+     where rtrim(lower(allowed),'/')=protected_path
+      or left(rtrim(lower(allowed),'/'),length(protected_path)+1)=protected_path||'/') then
      raise exception 'execution_authority_protected_path' using errcode='23514';
     end if;
    end loop;

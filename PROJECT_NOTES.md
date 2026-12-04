@@ -2036,3 +2036,7 @@ Results on the review's counterexamples:
 - Unknown targets such as "the database schema" no longer become unrestricted writes.
 
 Exact protected files are enforced on the PR's changed files, and "do not merge" is stored as `noMerge` and overrides auto-merge. The systematic tests are in `tests/shared-autonomy-a0-restrictions.test.cjs`.
+
+**Final targeted A0 review.**
+- Protected paths now cover their descendants with or without a trailing slash. `js/vendor` covers `js/vendor/…`, while `js/vendor.js` stays writable. One shared rule, `pathCovers`, is used at intake, in `taskWritesAllowed`, in the SQL trigger and in the PR file check.
+- Maintenance fixes always keep the regression-test criterion. Its slot is reserved, and owner criteria are folded rather than dropped. The plan is refused if they do not fit, and SQL refuses a finding without the criterion.

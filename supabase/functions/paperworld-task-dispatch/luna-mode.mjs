@@ -192,15 +192,20 @@ export function ownerAuthority(message,{directorId,routed=false}={}){
  return Object.freeze({v:AUTHORITY_VERSION,mode:own||!writes?mode:'code_change',writes,
   basis:own||!writes?'owner_message':'director_route',protectedPaths:paths,...(noMerge?{noMerge:true}:{})});
 }
-// A writable scope entry is removed when it lies inside a protected directory or IS a protected file.
-// A protected file or sub-directory inside a writable directory is enforced on the PR's changed files.
+// A protected path covers itself and everything beneath it, whether or not it was written with a trailing slash:
+// "js/vendor" may be a file or a directory, so it is treated as both ("js/vendor", "js/vendor/x.js"), never as a
+// prefix of a sibling ("js/vendor.js"). One rule for intake, the authority check, the SQL trigger and the PR files.
+export function pathCovers(protectedPath,path){
+ const p=String(protectedPath).toLowerCase().replace(/\/+$/,''),a=String(path).toLowerCase().replace(/\/+$/,'');
+ return p.length>0&&(a===p||a.startsWith(p+'/'));
+}
+// A writable scope entry is removed when a protected path covers it. A protected path inside a writable directory
+// is enforced on the PR's changed files.
 export function scopeConflict(allowed,protectedPath){
- const a=String(allowed).toLowerCase();
- return protectedPath.endsWith('/')?a.startsWith(protectedPath):a===protectedPath;
+ return pathCovers(protectedPath,allowed);
 }
 export function protectedFile(filename,protectedPaths){
- const f=String(filename).toLowerCase();
- return (protectedPaths||[]).some(p=>p.endsWith('/')?f.startsWith(p):f===p);
+ return (protectedPaths||[]).some(p=>pathCovers(p,filename));
 }
 export function authorityAllows(authority,spec){
  if(!authority||typeof authority!=='object'||authority.v!==AUTHORITY_VERSION||authority.writes!==true||

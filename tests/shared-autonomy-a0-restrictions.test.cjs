@@ -148,3 +148,65 @@ test('"do not merge" is stored and outranks the auto-merge switch, without remov
  assert.match(src,/settings\.autoMerge===true&&mission\.policy\?\.authority\?\.noMerge!==true/);
  assert.match(src,/assertScopedChanges\(project,prNumber,spec\.allowedPaths,spec\.maxFiles,mission\.policy\?\.authority\?\.protectedPaths\|\|\[\]\)/);
 });
+
+// Final targeted review (bd25bcc): directory protection without a trailing slash, and the reserved
+// regression-test acceptance slot for maintenance fixes.
+test('a protected path covers its descendants with or without a trailing slash, at every enforcement point',async()=>{
+ const {pathCovers}=await import('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+ for(const p of ['js/vendor','js/vendor/','JS/Vendor']){
+  for(const covered of ['js/vendor','js/vendor/','js/vendor/lib.js','js/vendor/a/b.js','JS/Vendor/Lib.js'])
+   assert.equal(pathCovers(p,covered),true,p+' covers '+covered);
+  for(const sibling of ['js/vendor.js','js/vendorx/a.js','js/','js','js/app.js'])
+   assert.equal(pathCovers(p,sibling),false,p+' does not cover '+sibling);
+ }
+ // intake: the owner names the directory without a slash, in all three languages
+ for(const message of ['Fix the Archive tab without touching js/vendor','Φτιάξε το Archive χωρίς να πειράξεις το js/vendor',
+  'Ftiaxe to Archive xoris na peirakseis to js/vendor']){
+  const authority=ownerAuthority(message,{directorId:LUNA});
+  assert.deepEqual([authority.writes,[...authority.protectedPaths]],[true,['js/vendor']],message);
+  const spec={title:'t',summary:'s',acceptance:['a'],requiredTests:['festival_revisit'],
+   allowedPaths:['js/vendor/','js/vendor/lib.js','js/vendor.js','js/app.js'],maxFiles:3};
+  const planned=protectSpec(spec,authority);
+  assert.deepEqual(planned.allowedPaths,['js/vendor.js','js/app.js'],'descendants leave the scope, siblings stay');
+  const mission=s=>({id:'33333333-3333-4333-8333-333333333333',project_id:'listening',goal:'x',spec:s,policy:{executionMode:'task_v1',authority}});
+  assert.equal(taskWritesAllowed(mission(planned)),true);
+  for(const inside of ['js/vendor/','js/vendor/lib.js','js/vendor'])
+   assert.equal(taskWritesAllowed(mission({...planned,allowedPaths:[inside]})),false,inside);
+ }
+ // a directory protected WITH a slash also covers a scope entry written without one
+ const slash=ownerAuthority('Fix the Archive tab, leave js/vendor/ unchanged',{directorId:LUNA});
+ assert.throws(()=>protectSpec({title:'t',summary:'s',acceptance:['a'],requiredTests:['festival_revisit'],
+  allowedPaths:['js/vendor'],maxFiles:1},slash),/task_scope_protected/);
+ // pull request: files beneath a slash-less protected directory are refused
+ const {makeTaskGithub}=await import('../supabase/functions/paperworld-task-dispatch/github.mjs');
+ const pr=files=>makeTaskGithub({token:'synthetic_github_token_0000000000000',
+  fetcher:async()=>({ok:true,status:200,json:async()=>files.map(filename=>({filename,status:'modified'}))})});
+ await assert.rejects(pr(['js/vendor/lib.js']).assertScopedChanges('listening',5,['js/'],5,['js/vendor']),/file_policy_denied/);
+ await assert.rejects(pr(['JS/Vendor/a/b.js']).assertScopedChanges('listening',5,['js/'],5,['js/vendor']),/file_policy_denied/);
+ assert.deepEqual(await pr(['js/vendor.js']).assertScopedChanges('listening',5,['js/'],5,['js/vendor']),['js/vendor.js']);
+});
+test('a maintenance fix always keeps the regression-test criterion without dropping owner criteria',()=>{
+ const {REGRESSION_CRITERION:R}=X;
+ const authority=ownerAuthority('Luna, check the Archive tab and fix what is broken',{directorId:LUNA});
+ const finding={problem:'The Archive tab shows an empty list after a reload when the cache is stale'};
+ const plan=acceptance=>protectSpec({title:'t',summary:'s',acceptance,requiredTests:['festival_revisit'],
+  allowedPaths:['js/'],maxFiles:3},authority,finding).acceptance;
+ const words=list=>list.join(' ');
+ // fewer than five: appended
+ assert.deepEqual([...plan(['A shows items','B keeps order'])],['A shows items','B keeps order',R]);
+ // exactly five: still present, every owner criterion kept, never more than five
+ const five=['List shows after reload','Order is newest first','Empty state only when empty','No console errors','Works offline'];
+ const got=[...plan(five)];
+ assert.equal(got.length,5);assert.equal(got.at(-1),R);
+ for(const c of five)assert.ok(words(got).includes(c),c);
+ assert.ok(got.every(c=>c.length<=240)&&new Set(got).size===got.length);
+ // the planner already wrote it: no duplicate, nothing folded needlessly
+ assert.deepEqual([...plan(['a1','a2',R,'a4','a5'])],['a1','a2','a4','a5',R]);
+ // five long criteria that cannot be folded within 240 characters: refused, never silently dropped
+ assert.throws(()=>plan(five.map(c=>c.padEnd(200,'.'))),/task_acceptance_full/);
+ // no finding: owner criteria unchanged
+ assert.deepEqual([...protectSpec({title:'t',summary:'s',acceptance:five,requiredTests:['festival_revisit'],
+  allowedPaths:['js/'],maxFiles:3},authority).acceptance],five);
+ // the planner prompt reserves the slot
+ assert.match(X.maintenancePlanPrompt(null),/at most 4 acceptance criteria/);
+});

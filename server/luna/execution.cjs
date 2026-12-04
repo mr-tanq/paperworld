@@ -47,6 +47,7 @@ function maintenancePlanPrompt(source){
   '\nIf you can name a concrete code fault, wrap the normal coding specification in JSON as '+
   '{"finding":{"problem":"concrete fault and when it occurs","path":"optional supplied file","line":1,"quote":"optional exact entire source line without its line label"},"task":{...}}. '+
   'Only cite path, line and quote when the line is in the supplied context. The Developer must reproduce the fault with an automated test. '+
+  'Give at most 4 acceptance criteria: the server always adds the regression-test criterion as the fifth. '+
   'If no concrete fault is established, return {"finding":null}.';
 }
 // A0: the finding is the planner's claim. Its citation, when present, must match the fetched blob (provenance);
@@ -72,6 +73,23 @@ function maintenancePlan(raw,source){
   return {spec:JSON.stringify(task),reference,problem:finding.problem.trim()};
  }catch(_){return null}
 }
+const REGRESSION_CRITERION='An automated test reproduces the reported fault and passes after the fix';
+// The regression-test criterion always has a reserved slot. When the planner already used all five, the owner's
+// criteria are folded pairwise (shortest adjacent pair first, joined with "; ") so that none is dropped; when they
+// cannot be folded within the 240-character limit the plan is refused and the request stays an investigation.
+function withRegressionCriterion(acceptance){
+ const items=acceptance.filter(x=>x!==REGRESSION_CRITERION);
+ while(items.length>4){
+  let best=-1,size=Infinity;
+  for(let i=0;i+1<items.length;i++){
+   const n=items[i].length+2+items[i+1].length;
+   if(n<=240&&n<size){best=i;size=n}
+  }
+  if(best<0)throw Error('task_acceptance_full');
+  items.splice(best,2,items[best]+'; '+items[best+1]);
+ }
+ return [...items,REGRESSION_CRITERION];
+}
 // Protected areas leave the writable scope, and the restriction is written into the Developer's brief.
 // A maintenance fix must reproduce the fault in a test; the claim itself is unverified until that passes.
 function protectSpec(spec,authority,finding){
@@ -83,8 +101,7 @@ function protectSpec(spec,authority,finding){
  if(authority?.noMerge)notes.push('Owner restriction: the owner merges this change.');
  if(finding)notes.push('Reported fault (unverified): '+finding.problem);
  const tail=notes.length?'\n\n'+notes.join(' '):'';
- const acceptance=finding&&spec.acceptance.length<5?[...spec.acceptance,
-  'An automated test reproduces the reported fault and passes after the fix']:[...spec.acceptance];
+ const acceptance=finding?withRegressionCriterion([...spec.acceptance]):[...spec.acceptance];
  return Object.freeze({...spec,allowedPaths:Object.freeze(allowedPaths),acceptance:Object.freeze(acceptance),
   summary:tail?(spec.summary.slice(0,Math.max(0,800-tail.length))+tail).slice(0,800):spec.summary});
 }
@@ -99,4 +116,4 @@ function investigationPrompt(task){
   (task.report?.kind==='diagnostics'?'Identify diagnostic observations by their run #ID and generation date. ':'')+
   JSON.stringify({state:task.state,request:task.goal,report:task.report});
 }
-module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan,protectSpec,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine};
+module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan,protectSpec,REGRESSION_CRITERION,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine};

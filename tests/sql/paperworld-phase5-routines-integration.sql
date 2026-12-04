@@ -181,6 +181,39 @@ BEGIN
    'listening','x','draft',jsonb_build_object('authority',w||'{"noMerge":false}')); ok:=false;
  EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_invalid'; END;
  ASSERT ok,'noMerge is only ever true';
+ -- 3c. A protected path covers itself and its descendants with or without a trailing slash; siblings stay writable.
+ INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000010','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/vendor"]'))),
+  ('a0000000-0000-4000-8000-000000000011','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/vendor/"]'))),
+  ('a0000000-0000-4000-8000-000000000012','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/vendor"]'))),
+  ('a0000000-0000-4000-8000-000000000013','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["js/vendor"]'))),
+  ('a0000000-0000-4000-8000-000000000014','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','[]')||'{"mode":"maintenance","finding":{"problem":"x","diagnosis":"unverified"}}')),
+  ('a0000000-0000-4000-8000-000000000015','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','[]')||'{"mode":"maintenance","finding":{"problem":"x","diagnosis":"unverified"}}'));
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000010',jsonb_set(spec,'{allowedPaths}','["js/vendor/lib.js"]')); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_protected_path'; END;
+ ASSERT ok,'"js/vendor" without a slash covers its descendants';
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000011',jsonb_set(spec,'{allowedPaths}','["js/vendor"]')); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_protected_path'; END;
+ ASSERT ok,'"js/vendor/" covers the directory written without a slash';
+ BEGIN ok:=NOT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000012',jsonb_set(spec,'{allowedPaths}','["js/vendor/a/b.js"]'));
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_protected_path'; END;
+ ASSERT ok,'deep descendants are covered too';
+ ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000013',jsonb_set(spec,'{allowedPaths}','["js/vendor.js","js/vendorx/"]')),
+  'siblings that share a prefix stay writable';
+ -- 3d. A maintenance fix of a reported fault must keep the regression-test acceptance criterion.
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000014',
+  jsonb_set(spec,'{acceptance}','["a","b","c","d","e"]')); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_regression_test'; END;
+ ASSERT ok,'a finding without the regression-test criterion is refused';
+ ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000015',
+  jsonb_set(spec,'{acceptance}','["a; b","c","d","e","An automated test reproduces the reported fault and passes after the fix"]')),
+  'a finding with the regression-test criterion plans';
  -- 4. Immutable: not changed, removed, or added later.
  BEGIN UPDATE paperworld_autonomous_missions_v5 SET policy=jsonb_set(policy,'{authority,writes}','false')
   WHERE id='a0000000-0000-4000-8000-000000000001'; ok:=false;

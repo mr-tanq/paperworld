@@ -111,6 +111,25 @@ authority. Tests: `tests/shared-autonomy-a0-restrictions.test.cjs`. It covers ev
 joined with and/or, in English, Greek and Greeklish; separate clauses; explicit write prohibitions; unknown and
 unsafe targets; exact paths and the PR file check; preserved autonomy; and `noMerge`.
 
+**Protected path matching (one rule everywhere).** A protected path covers itself and everything beneath it, whether
+or not the owner wrote a trailing slash. `js/vendor` is treated as both a file and a directory, so it covers
+`js/vendor` and `js/vendor/a/b.js`; `js/vendor.js` is a sibling and stays writable. The same rule (`pathCovers`)
+applies at every enforcement point:
+- intake (`protectSpec`);
+- the stored-authority check (`taskWritesAllowed`);
+- the SQL trigger (`rtrim(...,'/')` comparison);
+- the pull request's changed files (`assertScopedChanges`).
+
+**Regression-test criterion for maintenance fixes.**
+- The planner is asked for at most 4 acceptance criteria, and the server always adds the regression-test criterion
+  in the fifth slot.
+- If the planner still returns five, adjacent owner criteria are folded (shortest pair first, joined with "; ")
+  so that none is lost.
+- If they cannot be folded within 240 characters, the plan is refused and the request stays a read-only
+  investigation.
+- The SQL trigger refuses to plan a mission whose authority carries a `finding` without that criterion
+  (`execution_authority_regression_test`).
+
 ### Request modes
 
 `lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.
