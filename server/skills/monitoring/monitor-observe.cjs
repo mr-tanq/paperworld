@@ -16,7 +16,9 @@
  * Owner token for every read (RLS); service role only for the two RPCs.
  * No model call, no merge, no deploy, no automatic rollback.
  * L17: Directors and switches come from the reviewed per-Director registry. Crow is unchanged; Luna additionally
- * needs PAPERWORLD_LUNA_EVOLUTION=on and her own database row (paperworld_skill_evolution_directors_v1). */
+ * needs PAPERWORLD_LUNA_EVOLUTION=on and her own database row (paperworld_skill_evolution_directors_v1). The row is
+ * read here first AND again by both RPCs inside the database ('director_disabled'), so closing it mid-request stops
+ * the request at the database boundary (fail closed: 403, nothing recorded after that point). */
 const {createSupabaseGuard}=require('../../supabase-identity-guard.cjs');
 const {makeSkillEvolution}=require('../skill-evolution-view.cjs');
 const {rollbackEvidence}=require('./version-monitor.cjs');
@@ -76,6 +78,8 @@ function makeMonitorObserve({fetcher=globalThis.fetch,guard,env=process.env,secr
   try{
    for(const m of activeFor[data.directorId](env))if(m.source==='skill'){
     const r=await rpc('paperworld_skill_observe_active_v1',{p_owner:who.ownerId,p_director:data.directorId,p_skill:m.name,p_version:m.version,p_sha:m.contentSha256});
+    // The database re-checks the Director's gate inside the call: closed while this request was in flight -> stop.
+    if(r?.state==='director_disabled')return deny(403,'director_proposals_disabled');
     for(const x of r?.recorded||[])recorded.push({skill:m.name,event:x.event});
    }
    const evo=await evolution.handle({headers,body:JSON.stringify({directorId:data.directorId})});
@@ -85,6 +89,7 @@ function makeMonitorObserve({fetcher=globalThis.fetch,guard,env=process.env,secr
     const reg=(mon.comparisons||[]).find(c=>c.state==='regression'&&c.reason===mon.reason);if(!reg)continue;
     const r=await rpc('paperworld_skill_rollback_propose_v1',{p_owner:who.ownerId,p_proposal:mon.proposalId,p_active_sha:sk.active.contentSha256,
      p_evidence:rollbackEvidence(reg,{deployedSeq:mon.deployedSeq,epochs:mon.epochs})});
+    if(r?.state==='director_disabled')return deny(403,'director_proposals_disabled');
     rollbacks.push({skill:sk.name,state:String(r?.state||'error').slice(0,40)});
    }
   }catch(_){return deny(503,'observe_failed','observe')}

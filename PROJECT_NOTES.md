@@ -1971,3 +1971,11 @@ Details: `docs/LUNA_INTELLIGENCE_STAGE2.md`.
 **Synthetic eval set:** 12 cases, 4 per Luna skill. No AI calls.
 
 Details, activation sequence and rollback: `docs/LUNA_INTELLIGENCE_STAGE3.md`.
+
+**Review fixes for #383 (2026-12-04):**
+- **Feedback on Luna's real results.** `lunaRunsForResults` reads `paperworld_luna_outcomes_v1`. `skill-feedback.js` is Director-specific: Luna's eight reasons and no note. Controls appear on her chat replies, ideas, task plans and investigations, never on Matt's summary; the DB also refuses Luna's reasons there. Feedback is optional, with no prompts.
+- **Evidence surfaces.** Only the production surfaces that select a Luna skill count: daily-idea, task-planning and investigation. Chat is excluded as `noSkillSurface`. The PostgreSQL integration test now uses the real handlers and the real owner-feedback path. It found a bug, fixed here: the Matt-summary counter.
+- **Autonomy.** Objective verified outcomes and owner ratings are reported as separate columns. Thresholds are unchanged, and validators are never outcomes. Future trusted evaluations are listed in docs §3; none is enabled.
+- **Gates at the DB boundary.** The Director gate is checked inside the observe, rollback-propose and submit RPCs (`director_disabled`, mapped to 403). This is tested with the gate closed mid-request. Crow is unchanged.
+- **Evaluation integrity.** A fail that becomes inconclusive is unresolved, not fixed. An inconclusive required check blocks release review.
+- **Daily-idea brief.** It is now a hash of the approved memory, not the week.

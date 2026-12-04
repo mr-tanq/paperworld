@@ -1512,4 +1512,45 @@ DO $$ BEGIN
  ASSERT (SELECT proposals_enabled FROM public.paperworld_skill_evolution_directors_v1 WHERE director_id='listening-director')=false;
 END $$;
 RESET ROLE;
+-- v10 (review): the Director gate INSIDE the observation, rollback-proposal and submission RPCs; Crow unchanged.
+DO $$
+DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';S constant text:=repeat('5',64);lp uuid;cp uuid;r jsonb;e text;
+BEGIN
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=true;
+ -- a Luna proposal exists (stored while her row was ON), then her row is closed
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=true WHERE director_id='listening-director';
+ INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES (O1,'listening-director','investigation-diagnosis',public.paperworld_amsterdam_week()-35,'1.0',S,'skill_weakness','attributed','{}') RETURNING id INTO lp;
+ -- ON: the RPCs do not refuse Luna for the gate (they go on to their own checks)
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'listening-director','investigation-diagnosis','1.0',S)->>'state'='observed';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,lp,S,'{}')->>'state'<>'director_disabled';
+ -- the owner closes the gate (e.g. while a server request is in flight): every RPC refuses at its own boundary
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=false WHERE director_id='listening-director';
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'listening-director','investigation-diagnosis','1.0',S)->>'state'='director_disabled';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,lp,S,'{}')->>'state'='director_disabled';
+ ASSERT public.paperworld_skill_proposal_submit_v1(O1,jsonb_build_object('director_id','listening-director','skill_name','investigation-diagnosis','outcome','candidate'),
+  '{}'::jsonb,'{}'::jsonb)->>'state'='director_disabled';
+ -- Crow: never 'director_disabled' (the global switch alone governs it, as in V2)
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'studio-director','songwriting','1.0',S)->>'state'='observed';
+ SELECT id INTO cp FROM public.paperworld_skill_proposals_v1 WHERE director_id='studio-director' LIMIT 1;
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,cp,S,'{}')->>'state'<>'director_disabled';
+ ASSERT public.paperworld_skill_proposal_submit_v1(O1,jsonb_build_object('director_id','studio-director','skill_name','songwriting','outcome','candidate'),
+  '{}'::jsonb,'{}'::jsonb)->>'state'<>'director_disabled';
+ -- the global switch still wins for everyone
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'studio-director','songwriting','1.0',S)->>'state'='disabled';
+ DELETE FROM public.paperworld_skill_proposals_v1 WHERE id=lp;
+END $$;
+-- Feedback on Matt's summary of a Luna report: a verdict only (summary satisfaction), never Luna's reasons.
+-- (the guard is the insert trigger every feedback path goes through; checked on a Matt-authored Luna run)
+DO $$ DECLARE e text;R constant uuid:='d9d9d9d9-0000-4000-8000-00000000000d';O1 constant uuid:='11111111-1111-4111-8111-111111111111'; BEGIN
+ ASSERT (SELECT result_author FROM public.paperworld_skill_runs_v1 WHERE run_id=R)='matt';
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,note,source) VALUES (R,O1,'needs_work',array['not_useful'],NULL,'owner');
+  RAISE EXCEPTION 'Luna reasons on Matt summary';
+ EXCEPTION WHEN raise_exception THEN GET STACKED DIAGNOSTICS e=MESSAGE_TEXT; ASSERT e='skill_feedback_summary_reasons',e; END;
+ INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,note,source) VALUES (R,O1,'useful','{}',NULL,'owner');
+ ASSERT (SELECT row(summary_satisfaction,owner_satisfaction,skill_evidence) FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R)
+  =row('useful'::text,'not_applicable'::text,false);
+ ASSERT (SELECT owner_verdict FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id=R) IS NULL,'never Luna satisfaction';
+END $$;
 SELECT 'skill ledger sql ok';

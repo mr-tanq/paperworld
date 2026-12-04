@@ -159,7 +159,9 @@ test('real PostgreSQL: Luna runs, links, verdicts, exact hints and explicit feed
  await settled();
  const [rd]=runOf(D);
  assert.deepEqual([rd.surface,rd.turn_kind,rd.result_author,rd.result_kind,rd.result_link_status],['delegation','report','matt','delegated_report','linked']);
- assert.deepEqual(JSON.parse(psql("select public.paperworld_skill_run_feedback('"+rd.run_id+"','needs_work',array['not_useful'])::text",{role:'authenticated',sub:O})).state,'needs_work');
+ // (v10) Luna's reasons are refused on Matt's summary; the verdict alone is summary satisfaction
+ assert.throws(()=>psql("select public.paperworld_skill_run_feedback('"+rd.run_id+"','needs_work',array['not_useful'])::text",{role:'authenticated',sub:O}),/skill_feedback_summary_reasons/);
+ assert.deepEqual(JSON.parse(psql("select public.paperworld_skill_run_feedback('"+rd.run_id+"','needs_work','{}')::text",{role:'authenticated',sub:O})).state,'needs_work');
  const od=outcome(rd.run_id);
  assert.deepEqual([od.owner_satisfaction,od.summary_satisfaction,od.skill_evidence,od.owner_reasons],['not_applicable','needs_work',false,null]);
 

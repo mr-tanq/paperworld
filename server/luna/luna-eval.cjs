@@ -22,7 +22,7 @@ const {newer,changedLines,AUTHORITY,CHANGE_LIMITS}=require('../skills/evals/vers
 const {validate:privacyScan}=require('../../scripts/validate-skills.cjs');
 const {createLunaSkills,lunaSegments,blockText,lunaActive,catalogOf:loadCatalog,LAYOUT,TASK_SKILL,SKILLS_ROOT}=require('./luna-skills.cjs');
 const {createCrowContext}=require('../crow/crow-context.cjs');
-const {validateTurn}=require('./validators.cjs');
+const {validateTurn,APPLIES}=require('./validators.cjs');
 const {lunaKnowledge,SURFACES:KNOWLEDGE_SURFACES}=require('../project-knowledge/luna-knowledge.cjs');
 const LUNA='listening-director';
 const DATASET=path.join(__dirname,'..','skills','evals','luna-synthetic-v1.json');
@@ -30,6 +30,8 @@ const SKILLS=Object.freeze(Object.values(TASK_SKILL));
 // Every way Luna's selector can be asked for a skill: [composer surface, task].
 const SELECTIONS=Object.freeze([['chat','investigate'],['chat','build'],['delegation','investigate'],['delegation','build'],
  ['idea',undefined],['task-planning',undefined],['investigation-review',undefined]]);
+// Production surfaces that select a Luna skill -> their fixed task (luna-skills FIXED_TASK).
+const EVAL_SURFACES=Object.freeze({idea:'improve','task-planning':'build','investigation-review':'investigate'});
 const AB=Object.freeze({cases:4,versions:2,calls:8});
 const ON=Object.freeze({PAPERWORLD_LUNA_SKILLS:'on'});
 const sha=s=>crypto.createHash('sha256').update(s,'utf8').digest('hex');
@@ -109,7 +111,9 @@ function validateLunaCase(c){
  if(!/^[a-z0-9-]{3,40}$/.test(c.id))p.push('id');
  if(!SKILLS.includes(c.skill))p.push('skill');
  if(TASK_SKILL[c.task]!==c.skill)p.push('task');
- if(!SELECTIONS.some(([s,t])=>s===c.surface&&(t===undefined||t===c.task)))p.push('surface');
+ // Only the surfaces where production really selects her skill (their task is fixed by the surface). Chat selects
+ // no skill and the delegation result is Matt's summary: neither is a valid evaluation case.
+ if(EVAL_SURFACES[c.surface]!==c.task)p.push('surface');
  if(!validateTurn({turnKind:c.turnKind,text:''}).length)p.push('turn_kind');
  if(typeof c.brief!=='string'||!c.brief.startsWith('Synthetic:')||c.brief.length>200)p.push('brief');
  if(!c.facts||typeof c.facts!=='object'||Array.isArray(c.facts))p.push('facts');
@@ -135,22 +139,31 @@ function compareLunaOutputs({cases,oldOutputs,newOutputs,skill}){
   const has=o=>o&&Object.hasOwn(o,c.id)&&typeof o[c.id]==='string';
   if(!has(oldOutputs)||!has(newOutputs)){missing++;rows.push(Object.freeze({caseId:c.id,missing:true}));continue}
   const o=run(c,oldOutputs[c.id]),n=run(c,newOutputs[c.id]);
-  const failing=[...n].filter(([,v])=>v==='fail').map(([k])=>k);
+  // Every validator that applies to the turn kind is REQUIRED. A required check that did not return a verdict
+  // counts as inconclusive (never as a pass).
+  const required=APPLIES[c.turnKind]||[];
+  const nv=k=>n.get(k)||'inconclusive',ov=k=>o.get(k)||'inconclusive';
   rows.push(Object.freeze({caseId:c.id,skill:c.skill,
-   regressions:failing.filter(k=>o.get(k)!=='fail'),persistentFailures:failing.filter(k=>o.get(k)==='fail'),
-   fixed:[...o].filter(([k,v])=>v==='fail'&&n.get(k)!=='fail').map(([k])=>k),
-   inconclusive:[...n].filter(([,v])=>v==='inconclusive').map(([k])=>k)}));
+   regressions:required.filter(k=>nv(k)==='fail'&&ov(k)!=='fail'),
+   persistentFailures:required.filter(k=>nv(k)==='fail'&&ov(k)==='fail'),
+   // fixed ONLY when a previous fail is now an explicit no_violation_found; fail -> inconclusive is unresolved
+   fixed:required.filter(k=>ov(k)==='fail'&&nv(k)==='no_violation_found'),
+   unresolved:required.filter(k=>ov(k)==='fail'&&nv(k)==='inconclusive'),
+   inconclusive:required.filter(k=>nv(k)==='inconclusive')}));
  }
  const sum=k=>rows.reduce((t,r)=>t+(r[k]?.length||0),0);
- const regressions=sum('regressions'),persistent=sum('persistentFailures');
- const verdict=!list.length||missing?'incomplete':regressions?'regression':'no_regression';
+ const regressions=sum('regressions'),persistent=sum('persistentFailures'),unresolved=sum('unresolved'),inconclusive=sum('inconclusive');
+ const verdict=!list.length||missing?'incomplete':regressions?'regression':inconclusive?'inconclusive':'no_regression';
  const blockers=[];
  if(!list.length)blockers.push('empty_eval_set');
  if(missing)blockers.push('missing_outputs');
  if(regressions)blockers.push('regression');
  if(persistent)blockers.push('persistent_rule_failures');
+ if(unresolved)blockers.push('unresolved_rule_failures');
+ // an undecided required check never qualifies a candidate for release review
+ if(inconclusive)blockers.push('inconclusive_required_checks');
  return Object.freeze({basis:'luna-validators/v1:rules_only_not_quality',verdict,cases:list.length,missing,regressions,
-  persistentFailures:persistent,fixed:sum('fixed'),inconclusive:sum('inconclusive'),
+  persistentFailures:persistent,fixed:sum('fixed'),unresolved,inconclusive,
   release:Object.freeze({status:blockers.length?'not_eligible':'eligible_for_owner_review',blockers:Object.freeze(blockers)}),rows:Object.freeze(rows)});
 }
 /* lunaAbPlan({skill, approval}) — a PLAN only. Any Luna A/B needs the owner's separate approval of exactly 8 calls
@@ -162,4 +175,4 @@ function lunaAbPlan({skill,approval=null,dataset=loadLunaDataset()}={}){
   status:approved?'approved_not_runnable_here':'requires_separate_budget_approval',runner:'none'});
 }
 module.exports=Object.freeze({lunaActive,lunaSegmentMap,checkLunaCandidate,loadLunaDataset,validateLunaCase,compareLunaOutputs,lunaAbPlan,
- SKILLS,SELECTIONS,AB,DATASET});
+ SKILLS,SELECTIONS,EVAL_SURFACES,AB,DATASET});

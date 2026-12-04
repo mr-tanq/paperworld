@@ -107,6 +107,8 @@ on:
       - 'tests/integration/luna-ledger-postgres.cjs'
       # Luna Intelligence Stage 3 (L17): Skills Evolution for Luna.
       - 'tests/luna-evolution.test.cjs'
+      - 'tests/luna-feedback.test.cjs'
+      - 'tests/browser/luna-feedback.browser.cjs'
       - 'tests/integration/luna-evolution-postgres.cjs'
       - 'tests/fixtures/luna-behavior-baselines.json'
       - 'scripts/luna-behavior-golden.cjs'
@@ -377,6 +379,7 @@ jobs:
             tests/luna-validators.test.cjs \
             tests/luna-outcomes.test.cjs \
             tests/luna-evolution.test.cjs \
+            tests/luna-feedback.test.cjs \
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
@@ -508,6 +511,8 @@ jobs:
         run: node tests/browser/dave-dashboard.browser.cjs
       - name: Luna health dashboard on phone and desktop viewports (synthetic fixtures)
         run: node tests/browser/luna-dashboard.browser.cjs
+      - name: Luna optional feedback on her real results, never on Matt's summary (phone viewport, synthetic)
+        run: node tests/browser/luna-feedback.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)

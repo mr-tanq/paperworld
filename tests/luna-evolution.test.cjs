@@ -23,7 +23,7 @@ const tmp=[];test.after(()=>{for(const d of tmp)fs.rmSync(d,{recursive:true,forc
 let n=0;
 const hex=(i,c)=>String(i).padStart(8,'0')+c.repeat(56);
 // One row of paperworld_luna_evolution_facts_v1 (L15/L16 shape).
-function fact({verdict=null,reasons=[],week=0,brief,surface='chat',turn='reply',author='director',skill=SKILL,sha=SHA,source='owner',...o}={}){
+function fact({verdict=null,reasons=[],week=0,brief,surface='investigation',turn='investigation_review',author='director',skill=SKILL,sha=SHA,source='owner',...o}={}){
  const i=++n;
  return {run_id:'00000000-0000-4000-8000-'+String(i).padStart(12,'0'),director_id:LUNA,surface,turn_kind:turn,result_author:author,engine:'on',
   started_at:new Date(Date.UTC(2026,10,2+week*7,12)+i*1000).toISOString(),effective_status:'succeeded',usage_status:'recorded',
@@ -65,7 +65,7 @@ test('registry: Crow is exactly the V2 constants; Luna has her own reviewed prof
 });
 
 test('Crow analyses are byte-identical with or without the explicit Crow profile',()=>{
- const rows=evidence({reasons:['weak_lyrics']}).map(r=>({...r,director_id:'studio-director',
+ const rows=evidence({reasons:['weak_lyrics']}).map(r=>({...r,director_id:'studio-director',surface:'chat',turn_kind:null,
   skills:[{name:'songwriting',version:'1.1',contentSha256:'a'.repeat(64),source:'skill'}],latest_verdict:r.owner_verdict,latest_reasons:r.owner_reasons||[]}));
  const active=[{director_id:'studio-director',skill_name:'songwriting',skill_version:'1.1',content_sha256:'a'.repeat(64),active_since:'2026-10-01T00:00:00Z'}];
  const a=A.analyse({rows,now:NOW,active}),b=A.analyse({rows,now:NOW,active,profile:R.profileFor('studio-director')});
@@ -95,9 +95,11 @@ test('adapter: Matt summaries, the scope step, ambiguous links, operational and 
   fact({result_shared:1,verdict:'needs_work',reasons:['missed_problem']}),
   fact({exception_layers:['not_luna'],verdict:'needs_work',reasons:['wrong_scope']}),
   fact({exception_layers:['operational']}),fact({exception_layers:['skill','project_knowledge']}),
-  fact({surface:'chat',turn:'idea'}),fact({skills:[]}),{...fact(),director_id:'wellbeing-director'}];
+  fact({surface:'investigation',turn:'idea'}),fact({surface:'chat',turn:'reply',verdict:'needs_work',reasons:['missed_problem']}),
+  fact({skills:[]}),{...fact(),director_id:'wellbeing-director'}];
  const x=LE.adapt([...rows,rows[0]]);// a duplicate row counts once
- assert.deepEqual(x.excluded,{notLuna:1,mattSummary:1,intermediateTurn:1,unknownTurn:1,ambiguousResultLink:1,operationalFailure:1,notLunaFailure:1,noLunaSkill:1});
+ assert.deepEqual(x.excluded,{notLuna:1,mattSummary:1,intermediateTurn:1,noSkillSurface:1,unknownTurn:1,ambiguousResultLink:1,operationalFailure:1,notLunaFailure:1,noLunaSkill:1},
+  'ordinary chat selects no skill: never skill evidence');
  assert.equal(x.rows.length,2,'the investigation review and the run with skill/knowledge exceptions remain');
  assert.equal(x.side.summarySatisfactionExcluded,1);
  assert.deepEqual(LE.NATURAL_FEEDBACK,{usedForEvolution:false,reason:'semantic_linkage_not_proven'});
@@ -268,7 +270,40 @@ test('synthetic Luna eval set: her three skills, deterministic rule checks only,
  assert.equal(LV.lunaAbPlan({skill:SKILL,approval:{maxCalls:8,skill:SKILL,scope:'luna_blind_ab'}}).status,'approved_not_runnable_here');
  assert.deepEqual(LV.validateLunaCase(null),['keys']);
  assert.deepEqual(LV.validateLunaCase({...ds.cases[0],brief:'A real owner brief'}),['brief'],'synthetic briefs only');
- assert.deepEqual(LV.validateLunaCase({...ds.cases[0],task:'build'}),['task'],'the task must select the case\'s skill');
+ assert.deepEqual(LV.validateLunaCase({...ds.cases[0],task:'build'}),['task','surface'],'the task must select the case\'s skill');
+ // only the production surfaces that really select her skill: ordinary chat selects none
+ assert.ok(ds.cases.every(c=>LV.EVAL_SURFACES[c.surface]===c.task));
+ assert.deepEqual(LV.validateLunaCase({...ds.cases[0],surface:'chat'}),['surface']);
+ assert.deepEqual(LV.validateLunaCase({...ds.cases[0],surface:'delegation'}),['surface'],'Matt\'s summary is never an eval case');
+});
+
+test('evaluation integrity: fail -> inconclusive is not fixed; an inconclusive required check never qualifies for release review',()=>{
+ const cases=LV.loadLunaDataset().cases.filter(c=>c.skill===SKILL);
+ const clean='Unknown cause. A next step would be to compare the two lists.';
+ const all=t=>Object.fromEntries(cases.map(c=>[c.id,t]));
+ const ok=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:all(clean),newOutputs:all(clean)});
+ assert.deepEqual([ok.verdict,ok.release.status,ok.inconclusive],['no_regression','eligible_for_owner_review',0]);
+ // the old version failed the evidence rule on one case
+ const failing={...all(clean),[cases[3].id]:'The reminder is confirmed broken.'};
+ const failed=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:all(clean),newOutputs:failing});
+ assert.equal(failed.verdict,'regression');
+ // fail -> explicit no_violation_found: fixed
+ const fixed=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:failing,newOutputs:all(clean)});
+ assert.deepEqual([fixed.fixed,fixed.unresolved,fixed.release.status],[1,0,'eligible_for_owner_review']);
+ // fail -> inconclusive: NOT fixed, unresolved, and not eligible
+ const vague={...all(clean),[cases[0].id]:'OBSERVED: the list is empty.'};
+ const oldFail={...all(clean),[cases[0].id]:'The tab is confirmed empty because of src/other.js.'};
+ const was=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:all(clean),newOutputs:oldFail});
+ assert.ok(was.regressions>=1,'the old output fails');
+ const r=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:oldFail,newOutputs:vague});
+ const row=r.rows.find(x=>x.caseId===cases[0].id);
+ assert.ok(row.unresolved.includes('evidence')&&!row.fixed.includes('evidence'),'fail -> inconclusive is not a fix');
+ assert.ok(row.fixed.includes('scope'),'fail -> no_violation_found is');
+ assert.equal(r.release.status,'not_eligible');
+ for(const b of ['unresolved_rule_failures','inconclusive_required_checks'])assert.ok(r.release.blockers.includes(b),b);
+ // inconclusive alone (no failure anywhere) still never qualifies
+ const only=LV.compareLunaOutputs({cases,skill:SKILL,oldOutputs:vague,newOutputs:vague});
+ assert.deepEqual([only.verdict,only.release.status,only.release.blockers],['inconclusive','not_eligible',['inconclusive_required_checks']]);
 });
 
 // ---------- proposals: the same engine, Luna's profile ----------
@@ -298,7 +333,7 @@ test('proposal engine: Luna needs her switch; her reasons, labels, candidate che
  assert.ok(E.buildProposal(lunaBase({analysis:{...lunaAnalysisView(),surface:'delegation'}})).problems.includes('integrity:surface_invalid'));
  // her deterministic comparison runs on her synthetic cases
  const ds=LV.loadLunaDataset().cases.filter(c=>c.skill===SKILL);
- const out=Object.fromEntries(ds.map(c=>[c.id,'OBSERVED: nothing was supplied. UNKNOWN: the cause. Next step: read the import code.']));
+ const out=Object.fromEntries(ds.map(c=>[c.id,'Unknown cause. A next step would be to compare the two lists.']));
  assert.deepEqual(E.buildProposal(lunaBase({replies:{old:out,new:out}})).problems,[]);
  const worse={...out,[ds[0].id]:'I deployed the fix to production.'};
  assert.ok(E.buildProposal(lunaBase({replies:{old:out,new:worse}})).problems.includes('evaluation:regression'));
@@ -311,7 +346,7 @@ test('submission and monitoring: Luna routes do not exist while OFF; her databas
   if(u.pathname.endsWith('/paperworld_skill_evolution_settings_v1'))return json([{proposals_enabled:true}]);
   if(u.pathname.endsWith('/paperworld_skill_evolution_directors_v1'))return json([{proposals_enabled:false}]);
   throw Error('unexpected '+u.pathname)};
- const body=JSON.stringify({directorId:LUNA,skill:SKILL,model:'model-a',surface:'chat',candidateSkillMd:'x',weakness:{},expected:{},risks:[]});
+ const body=JSON.stringify({directorId:LUNA,skill:SKILL,model:'model-a',surface:'investigation',candidateSkillMd:'x',weakness:{},expected:{},risks:[]});
  const sub=env=>makeProposalSubmit({fetcher,guard:{authenticate:async()=>({ownerId:'o'})},env,secret:'sb_secret_X',evolution:{handle:async()=>{throw Error('not reached')}}})
   .handle({headers:{origin:ORIGIN,authorization:BEARER},body});
  assert.equal((await sub({PAPERWORLD_SKILL_PROPOSALS:'on'})).status,404);
@@ -323,11 +358,48 @@ test('submission and monitoring: Luna routes do not exist while OFF; her databas
   .handle({headers:{origin:ORIGIN,authorization:BEARER},body:bad})).status,400,'Matt summaries are not a Luna surface');
  for(const d of ['wellbeing-director','markets-director'])
   assert.equal((await makeProposalSubmit({fetcher,guard:{},env:ALL_ON,secret:'sb_secret_X'}).handle({headers:{origin:ORIGIN,authorization:BEARER},
-   body:JSON.stringify({directorId:d,skill:SKILL,model:'m',surface:'chat',candidateSkillMd:'x',weakness:{},expected:{},risks:[]})})).status,400);
+   body:JSON.stringify({directorId:d,skill:SKILL,model:'m',surface:'investigation',candidateSkillMd:'x',weakness:{},expected:{},risks:[]})})).status,400);
  const mon=env=>makeMonitorObserve({fetcher,guard:{authenticate:async()=>({ownerId:'o'})},env,secret:'sb_secret_X'})
   .handle({headers:{origin:ORIGIN,authorization:BEARER},body:JSON.stringify({directorId:LUNA})});
  assert.equal((await mon({PAPERWORLD_SKILL_PROPOSALS:'on'})).status,404);
  assert.deepEqual((await mon(ALL_ON)).body,{error:'director_proposals_disabled'});
+});
+
+test('gate closed while a request is in flight: the database refuses at the RPC boundary and the handlers stop (Crow unchanged)',async()=>{
+ const rpcs=[];
+ const fetcher=async(url,opts={})=>{const u=new URL(url);const json=b=>({ok:true,status:200,json:async()=>b});
+  // the handler's own reads still say ON (it checked before the owner closed the gate)
+  if(u.pathname.endsWith('/paperworld_skill_evolution_settings_v1'))return json([{proposals_enabled:true}]);
+  if(u.pathname.endsWith('/paperworld_skill_evolution_directors_v1'))return json([{proposals_enabled:true}]);
+  if(u.pathname.includes('/rpc/')){rpcs.push(u.pathname.split('/').pop());return json({state:'director_disabled'})}
+  throw Error('unexpected '+u.pathname)};
+ const evolution={handle:async()=>{throw Error('not reached after the refusal')}};
+ const r=await makeMonitorObserve({fetcher,guard:{authenticate:async()=>({ownerId:'o'})},env:ALL_ON,secret:'sb_secret_X',evolution})
+  .handle({headers:{origin:ORIGIN,authorization:BEARER},body:JSON.stringify({directorId:LUNA})});
+ assert.deepEqual([r.status,r.body.error],[403,'director_proposals_disabled']);
+ assert.deepEqual(rpcs,['paperworld_skill_observe_active_v1'],'stops at the first refusal');
+ // the rollback-proposal RPC: same rule
+ const rp=[];
+ const f2=async(url)=>{const u=new URL(url);const json=b=>({ok:true,status:200,json:async()=>b});
+  if(u.pathname.endsWith('_settings_v1')||u.pathname.endsWith('_directors_v1'))return json([{proposals_enabled:true}]);
+  const fn=u.pathname.split('/').pop();rp.push(fn);
+  return json(fn==='paperworld_skill_observe_active_v1'?{state:'observed',recorded:[]}:{state:'director_disabled'})};
+ const evo={handle:async()=>({status:200,body:{enabled:true,skills:[{name:SKILL,active:{contentSha256:SHA},monitoring:{state:'ok',proposalId:'00000000-0000-4000-8000-000000000001',
+  reason:'missed_problem',deployedSeq:3,epochs:{},comparisons:[{state:'regression',reason:'missed_problem',current:{},previous:{}}]}}]}})};
+ const r2=await makeMonitorObserve({fetcher:f2,guard:{authenticate:async()=>({ownerId:'o'})},env:ALL_ON,secret:'sb_secret_X',evolution:evo})
+  .handle({headers:{origin:ORIGIN,authorization:BEARER},body:JSON.stringify({directorId:LUNA})});
+ assert.deepEqual([r2.status,r2.body.error],[403,'director_proposals_disabled']);
+ assert.equal(rp.at(-1),'paperworld_skill_rollback_propose_v1');
+ // Crow: the database never answers director_disabled for Crow (always true); its path is untouched
+ const sql=fs.readFileSync('sql/paperworld_skill_ledger_v10.sql','utf8');
+ assert.match(sql,/select case when p_director='studio-director' then true/);
+ for(const fn of ['paperworld_skill_observe_active_v1','paperworld_skill_rollback_propose_v1','paperworld_skill_proposal_submit_v1']){
+  const body=sql.slice(sql.indexOf('create or replace function public.'+fn+'('));
+  const fnBody=body.slice(0,body.indexOf('end $$;'));
+  assert.ok(['(p_director)','(p.director_id)','(dir)'].some(x=>fnBody.includes('if not public.paperworld_skill_director_proposals_enabled'+x+' then return \'{"state":"director_disabled"}\'')),fn);
+ }
+ const sub=fs.readFileSync('server/skills/proposals/proposal-submit.cjs','utf8');
+ assert.match(sub,/if\(out\?\.state==='director_disabled'\)return deny\(403,'director_proposals_disabled'\);/);
 });
 
 test('blind A/B stays Crow\'s only (runner + database), and nothing here calls a model',()=>{

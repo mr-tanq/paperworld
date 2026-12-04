@@ -114,6 +114,8 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
    if(!r?.ok)return deny(503,'store_failed','store');
    out=await r.json();
   }catch(_){return deny(503,'store_failed','store')}
+  // The database re-reads the Director's gate inside the call: closed while this request was in flight.
+  if(out?.state==='director_disabled')return deny(403,'director_proposals_disabled');
   if(out?.state!=='presented')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
   return {status:200,body:{state:'presented',id:out.id}};
  }

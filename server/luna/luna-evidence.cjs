@@ -31,10 +31,13 @@ const FIELDS='run_id,director_id,surface,turn_kind,result_author,engine,started_
  'owner_verdict,owner_reasons,feedback_source,result_shared,validator_fail,validator_inconclusive,validator_no_violation_found,'+
  'exception_layers,tentative_hints';
 // The turn that is the owner-facing result of each Luna surface (one per independent request).
-const RESULT_TURN=Object.freeze({chat:'reply','daily-idea':'idea','task-planning':'task_spec',investigation:'investigation_review'});
+// Ordinary chat is not here: production chat selects no Luna skill, so its replies are never skill evidence
+// (excluded as noSkillSurface; the owner may still rate them, which is recorded as owner satisfaction only).
+const RESULT_TURN=Object.freeze({'daily-idea':'idea','task-planning':'task_spec',investigation:'investigation_review'});
+const NO_SKILL_SURFACES=Object.freeze(['chat']);
 // Exception layers that mean "not a Luna result to learn from" (never a Luna weakness).
 const NOT_LEARNABLE=Object.freeze({operational:'operationalFailure',not_luna:'notLunaFailure'});
-const ADAPTER_EXCLUSIONS=Object.freeze(['notLuna','mattSummary','intermediateTurn','unknownTurn','ambiguousResultLink',
+const ADAPTER_EXCLUSIONS=Object.freeze(['notLuna','mattSummary','intermediateTurn','noSkillSurface','unknownTurn','ambiguousResultLink',
  'operationalFailure','notLunaFailure','noLunaSkill']);
 // Natural (conversational) feedback is NOT used for evolution. Stage 2 binds a hint to the reply it follows by
 // message identity and order, but the hint's MEANING is a conservative lexical guess about a free-form message
@@ -48,7 +51,7 @@ const num=v=>Number.isSafeInteger(v)&&v>=0?v:0;
 function adapt(input){
  const excluded=Object.fromEntries(ADAPTER_EXCLUSIONS.map(k=>[k,0]));
  const side={validator:{fail:0,inconclusive:0,noViolationFound:0,runsWithFail:0},
-  verified:{},tentativeHints:0,summarySatisfactionExcluded:0,explicitRatings:0};
+  verified:{},tentativeHints:0,summarySatisfactionExcluded:0,explicitRatings:0,coverage:{}};
  const out=[],seen=new Set();
  for(const r of Array.isArray(input)?input:[]){
   if(!r||typeof r!=='object'||typeof r.run_id!=='string'||seen.has(r.run_id))continue;
@@ -59,8 +62,11 @@ function adapt(input){
   side.validator.noViolationFound+=num(r.validator_no_violation_found);if(vf)side.validator.runsWithFail++;
   const vc=typeof r.verified_correctness==='string'?r.verified_correctness:'not_checked';side.verified[vc]=(side.verified[vc]||0)+1;
   side.tentativeHints+=num(r.tentative_hints);
-  if(r.result_author!=='director'){excluded.mattSummary++;if(r.owner_verdict)side.summarySatisfactionExcluded++;continue}
+  // Matt's summary: the view never carries its verdict as Luna's (owner_verdict is NULL); that the owner rated it
+  // is visible only as feedback_source, and is counted apart as summary satisfaction.
+  if(r.result_author!=='director'){excluded.mattSummary++;if(r.feedback_source==='owner')side.summarySatisfactionExcluded++;continue}
   if(r.turn_kind==='investigation_scope'){excluded.intermediateTurn++;continue}
+  if(NO_SKILL_SURFACES.includes(r.surface)){excluded.noSkillSurface++;continue}
   if(!Object.hasOwn(RESULT_TURN,r.surface)||RESULT_TURN[r.surface]!==r.turn_kind){excluded.unknownTurn++;continue}
   if(num(r.result_shared)>0){excluded.ambiguousResultLink++;continue}
   const layers=Array.isArray(r.exception_layers)?r.exception_layers:[];
@@ -73,6 +79,16 @@ function adapt(input){
   // A rating: explicit owner feedback on Luna's own result, nothing else.
   const explicit=r.feedback_source==='owner'&&(r.owner_verdict==='useful'||r.owner_verdict==='needs_work');
   if(explicit)side.explicitRatings++;
+  // Coverage, per skill, kept in two separate columns that are never added together:
+  //  objective  - a trusted verifier set verified_correctness ('verified' | 'not_verified'); validators never do;
+  //  subjective - an explicit owner rating.
+  for(const name of new Set(skills.map(x=>x.name))){
+   const c=side.coverage[name]||(side.coverage[name]={eligible:0,objective:{checked:0,verified:0,notVerified:0},subjective:{rated:0}});
+   c.eligible++;
+   if(r.verified_correctness==='verified'||r.verified_correctness==='not_verified'){c.objective.checked++;
+    c.objective[r.verified_correctness==='verified'?'verified':'notVerified']++}
+   if(explicit)c.subjective.rated++;
+  }
   out.push({run_id:r.run_id,director_id:r.director_id,surface:r.surface,engine:r.engine,started_at:r.started_at,
    effective_status:r.effective_status,usage_status:r.usage_status,usage_reconciliation:r.usage_reconciliation,skills,
    fallbacks:Array.isArray(r.fallbacks)?r.fallbacks:null,result_link_status:r.result_link_status,run_purpose:r.run_purpose,
@@ -124,12 +140,17 @@ function report({adapted,analyses=[],profile}){
 }
 /* collection(analyses) -> per skill: the most advanced comparable group's progress toward the thresholds (no
  * request to rate every answer: the bar is 10 explicit ratings and at least half of the independent requests). */
-function collection(analyses,skills){
+const OBJECTIVE_BASIS=Object.freeze({counts:'reported_only',thresholdsUse:'explicit_owner_ratings',
+ note:'objective_outcomes_never_lower_or_replace_thresholds; lexical_validators_are_not_outcomes'});
+function collection(analyses,skills,coverage={}){
  return Object.freeze(skills.map(name=>{
+  const cv=coverage[name]||{eligible:0,objective:{checked:0,verified:0,notVerified:0},subjective:{rated:0}};
   const list=analyses.filter(a=>a.skill_name===name);
   const best=list.slice().sort((x,y)=>y.independentRequests-x.independentRequests||y.rated-x.rated)[0]||null;
-  return Object.freeze({skill:name,groups:list.length,best:best?{model:best.model,surface:best.surface,active:best.active,
+  return Object.freeze({skill:name,groups:list.length,
+   coverage:Object.freeze({eligible:cv.eligible,objective:Object.freeze({...cv.objective}),subjective:Object.freeze({...cv.subjective}),basis:OBJECTIVE_BASIS}),
+   best:best?{model:best.model,surface:best.surface,active:best.active,
    independentRequests:best.independentRequests,rated:best.rated,distinctWeeks:best.distinctWeeks,outcome:best.outcome,missing:best.missing}:null});
  }));
 }
-module.exports=Object.freeze({adapt,classify,report,collection,FIELDS,RESULT_TURN,ADAPTER_EXCLUSIONS,NATURAL_FEEDBACK});
+module.exports=Object.freeze({adapt,classify,report,collection,FIELDS,RESULT_TURN,NO_SKILL_SURFACES,ADAPTER_EXCLUSIONS,NATURAL_FEEDBACK,OBJECTIVE_BASIS});

@@ -14,13 +14,20 @@
 --     (owner token, RLS). Satisfaction is explicit owner feedback (source 'owner') on Luna's OWN result only; Matt's
 --     summaries carry no owner_verdict; a result linked to more than one run is flagged (result_shared > 0);
 --     tentative hints and validator verdicts are counts beside it, never a rating.
+--  6. the per-Director gate is also enforced INSIDE the observation RPC (paperworld_skill_observe_active_v1) and the
+--     rollback-proposal RPC (paperworld_skill_rollback_propose_v1) and the submission RPC
+--     (paperworld_skill_proposal_submit_v1): 'director_disabled', read inside the call, so a
+--     gate closed while a request is in flight stops it at the database, not only in the HTTP handler.
+--  7. feedback on Matt's summary of a Luna report may carry a verdict only (summary satisfaction), never Luna's reasons.
 -- PRIVACY: codes, hashes, counts and ids only. Owners read only their own rows (RLS).
 -- ROLLBACK (keeps every row): drop view public.paperworld_luna_evolution_facts_v1; drop trigger
 --   paperworld_skill_proposal_director_guard on public.paperworld_skill_proposals_v1; drop trigger
 --   paperworld_skill_analysis_director_guard on public.paperworld_skill_analysis_v1; drop trigger
 --   paperworld_skill_ab_director_guard on public.paperworld_skill_evaluations_v1; re-run v8's
 --   paperworld_skill_last_used_sha, paperworld_skill_first_use, paperworld_skill_observe_active_v1 and
---   paperworld_skill_rollback_evidence_problem; re-add v4's analysis surface check (only after deleting Luna-surface
+--   paperworld_skill_rollback_evidence_problem and paperworld_skill_rollback_propose_v1; re-run v6's
+--   paperworld_skill_proposal_submit_v1; re-run v9's
+--   paperworld_skill_feedback_reason_guard; re-add v4's analysis surface check (only after deleting Luna-surface
 --   snapshots); drop table public.paperworld_skill_evolution_directors_v1 and the v10 functions.
 --   The fastest switch-off needs no SQL: update public.paperworld_skill_evolution_directors_v1 set proposals_enabled=false.
 begin;
@@ -101,6 +108,9 @@ declare p public.paperworld_skill_proposals_v1%rowtype;r public.paperworld_skill
  cutoff timestamptz;bv text;bsha text;other timestamptz;bat timestamptz;
 begin
  if not public.paperworld_skill_proposals_enabled() then return '{"state":"disabled"}'::jsonb; end if;
+ -- L17: the per-Director gate at THIS boundary (Crow: always true, unchanged). Read inside the call, so a gate closed
+ -- while a request is in flight stops it here, whatever the server checked before.
+ if not public.paperworld_skill_director_proposals_enabled(p_director) then return '{"state":"director_disabled"}'::jsonb; end if;
  if p_sha !~ '^[0-9a-f]{64}$' or p_version !~ '^\d+\.\d+(\.\d+)?$' then return '{"state":"bad_request"}'::jsonb; end if;
  perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('paperworld_skill_observe:'||p_owner::text||':'||p_director||':'||p_skill,0));
  -- The first BASELINE (once, only while the skill has no activation at all), from REAL production use:
@@ -212,4 +222,130 @@ left join public.paperworld_skill_run_latest_feedback_v1 lf on lf.run_id=s.run_i
 where r.turn_kind is not null and r.run_purpose='production' and r.director_id='listening-director';
 revoke all on public.paperworld_luna_evolution_facts_v1 from public,anon;
 grant select on public.paperworld_luna_evolution_facts_v1 to authenticated,service_role;
+-- ---------- 6. the per-Director gate at the rollback-proposal boundary ----------
+-- v8's function, with one added check (the Director's gate, read inside the call). Crow's path is unchanged.
+-- The owner's rollback DECISION (paperworld_skill_rollback_decide_v1) is deliberately not gated by Director: it only
+-- records an owner choice in the safe direction (a person opens a Git revert PR) and stays under the global switch.
+create or replace function public.paperworld_skill_rollback_propose_v1(p_owner uuid,p_proposal uuid,p_active_sha text,p_evidence jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare p public.paperworld_skill_proposals_v1%rowtype;dep public.paperworld_skill_evolution_v1%rowtype;rj public.paperworld_skill_rollbacks_v1%rowtype;rid uuid;bad text;
+begin
+ if not public.paperworld_skill_proposals_enabled() then return '{"state":"disabled"}'::jsonb; end if;
+ select * into p from public.paperworld_skill_proposals_v1 where id=p_proposal and owner_id=p_owner for update;
+ if not found then return '{"state":"not_found"}'::jsonb; end if;
+ -- L17: the proposal's Director must still be enabled when the rollback is proposed (Crow: always true).
+ if not public.paperworld_skill_director_proposals_enabled(p.director_id) then return '{"state":"director_disabled"}'::jsonb; end if;
+ select * into dep from public.paperworld_skill_evolution_v1 where proposal_id=p.id and event='deployed' order by seq desc limit 1;
+ if not found then return '{"state":"not_deployed"}'::jsonb; end if;
+ if exists(select 1 from public.paperworld_skill_evolution_v1 e where e.proposal_id=p.id and e.event='rolled_back' and e.seq>dep.seq)
+  then return '{"state":"already_rolled_back"}'::jsonb; end if;
+ -- Only while THIS deployment is the latest activation, and the new hash is what is loaded and what really ran last.
+ if public.paperworld_skill_latest_activation(p.owner_id,p.director_id,p.skill_name) is distinct from dep.seq
+  or p_active_sha is distinct from p.to_content_sha256
+  or public.paperworld_skill_last_used_sha(p.owner_id,p.director_id,p.skill_name) is distinct from p.to_content_sha256
+ then return '{"state":"not_active"}'::jsonb; end if;
+ bad:=public.paperworld_skill_rollback_evidence_problem(p,dep,p_evidence);
+ if bad is not null then return jsonb_build_object('state','bad_evidence','problem',bad); end if;
+ if exists(select 1 from public.paperworld_skill_rollbacks_v1 r where r.proposal_id=p.id and r.status in ('proposed','approved'))
+  then return '{"state":"rollback_open"}'::jsonb; end if;
+ -- After a rejection: 28 days, AND at least 10 new rated requests in the same epoch (never the same evidence again).
+ select * into rj from public.paperworld_skill_rollbacks_v1 where proposal_id=p.id and status='rejected' order by decided_at desc limit 1;
+ if found then
+  if rj.decided_at>now()-interval '28 days' then return jsonb_build_object('state','rollback_cooldown','until',rj.decided_at+interval '28 days'); end if;
+  if rj.deployed_seq=dep.seq and public.paperworld_skill_jint(p_evidence->'current','rated')<public.paperworld_skill_jint(rj.evidence->'current','rated')+10
+   then return '{"state":"no_new_evidence"}'::jsonb; end if;
+ end if;
+ insert into public.paperworld_skill_rollbacks_v1(owner_id,proposal_id,director_id,skill_name,from_version,from_content_sha256,to_version,to_content_sha256,deployed_seq,evidence)
+ values (p.owner_id,p.id,p.director_id,p.skill_name,p.to_version,p.to_content_sha256,p.from_version,p.from_content_sha256,dep.seq,p_evidence) returning id into rid;
+ insert into public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256,proposal_id,reason_code)
+ values (p.owner_id,p.director_id,p.skill_name,'rollback_proposed',p.to_version,p.to_content_sha256,p.id,'monitor_regression_on_comparable_data');
+ return jsonb_build_object('state','proposed','id',rid);
+end $$;
+revoke all on function public.paperworld_skill_rollback_propose_v1(uuid,uuid,text,jsonb) from public,anon,authenticated;
+grant execute on function public.paperworld_skill_rollback_propose_v1(uuid,uuid,text,jsonb) to service_role;
+-- The same check inside the proposal-submission RPC (v6's function plus one line): a clean refusal, not an error.
+create or replace function public.paperworld_skill_proposal_submit_v1(p_owner uuid,p_analysis jsonb,p_proposal jsonb,p_details jsonb)
+returns jsonb language plpgsql security definer set search_path='' as $$
+declare aid uuid;pid uuid;wk date;dir text;sk text;rsn text;ex public.paperworld_skill_analysis_v1%rowtype;e jsonb;
+begin
+ if not public.paperworld_skill_proposals_enabled() then return '{"state":"disabled"}'::jsonb; end if;
+ if p_owner is null or not exists(select 1 from auth.users where id=p_owner) then return '{"state":"bad_owner"}'::jsonb; end if;
+ dir:=p_analysis->>'director_id';sk:=p_analysis->>'skill_name';
+ -- L17: the per-Director gate, read inside the call (Crow: always true). Also enforced by the insert triggers.
+ if not public.paperworld_skill_director_proposals_enabled(dir) then return '{"state":"director_disabled"}'::jsonb; end if;
+ -- Concurrent submits for the same owner/Director/skill (any model, surface or week) run one after the other.
+ perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('paperworld_skill_proposal:'||p_owner::text||':'||coalesce(dir,'')||':'||coalesce(sk,''),0));
+ -- ---- every refusal BEFORE anything is written ----
+ if p_analysis->>'outcome' is distinct from 'candidate' then return '{"state":"not_a_candidate"}'::jsonb; end if;
+ wk:=(p_proposal->>'week')::date;
+ if wk is distinct from public.paperworld_amsterdam_week() then return '{"state":"bad_week"}'::jsonb; end if;
+ e:=p_proposal->'evidence';rsn:=e->>'reason';
+ -- Integrity: proposal = snapshot (Director, skill, version, hash), evidence = snapshot counts, hashes = content.
+ if p_proposal->>'director_id' is distinct from dir or p_proposal->>'skill_name' is distinct from sk
+  or p_proposal->>'from_version' is distinct from p_analysis->>'skill_version' or p_proposal->>'from_content_sha256' is distinct from p_analysis->>'content_sha256'
+  or p_proposal->>'to_content_sha256' is null or p_proposal->>'to_content_sha256'=p_analysis->>'content_sha256'
+  or (e->>'rated') is distinct from (p_analysis->>'rated') or (e->>'independentRequests') is distinct from (p_analysis->>'independent_requests')
+  or (e->>'runs') is distinct from (p_analysis->>'runs') or (e->>'distinctWeeks') is distinct from (p_analysis->>'distinct_weeks')
+  or (e->>'model') is distinct from (p_analysis->>'model') or (e->>'surface') is distinct from (p_analysis->>'surface')
+  or rsn is null or (e->>'attributed') is distinct from (p_analysis->'reason_counts'->rsn->>'attributed')
+  or (e->>'distinctBriefs') is distinct from (p_analysis->'reason_counts'->rsn->>'distinctBriefs')
+  or (p_analysis->>'rated')::int>(p_analysis->>'independent_requests')::int or (p_analysis->>'independent_requests')::int>(p_analysis->>'runs')::int
+  or (p_proposal->>'diff_sha256') is distinct from public.paperworld_sha256_text(p_details->>'diff')
+  or (p_details->>'public_draft_sha256') is distinct from public.paperworld_sha256_text(p_details->>'public_draft')
+ then return '{"state":"integrity"}'::jsonb; end if;
+ if exists(select 1 from public.paperworld_skill_proposals_v1 p where p.owner_id=p_owner and p.director_id=dir and p.skill_name=sk
+   and p.status='rejected' and p.cooldown_until>public.paperworld_amsterdam_today()) then return '{"state":"cooldown_after_rejection"}'::jsonb; end if;
+ if exists(select 1 from public.paperworld_skill_proposals_v1 p left join public.paperworld_skill_proposal_details_v1 d on d.proposal_id=p.id
+   where p.owner_id=p_owner and p.director_id=dir and p.skill_name=sk
+   and (p.status in ('draft','presented') or (p.status='approved' and coalesce(d.apply_status,'not_approved')<>'approved')))
+  then return '{"state":"open_proposal"}'::jsonb; end if;
+ if exists(select 1 from public.paperworld_skill_proposals_v1 p where p.owner_id=p_owner and p.director_id=dir and p.skill_name=sk and p.week=wk)
+  then return '{"state":"already_proposed_this_week"}'::jsonb; end if;
+ -- ---- writes: snapshot (never changing one that a proposal already uses), proposal, details, text v1, history ----
+ select * into ex from public.paperworld_skill_analysis_v1 where owner_id=p_owner and director_id=dir and skill_name=sk
+  and content_sha256=p_analysis->>'content_sha256' and model=p_analysis->>'model' and surface=p_analysis->>'surface' and week=wk for update;
+ if found and exists(select 1 from public.paperworld_skill_proposals_v1 p where ex.id=any(p.analysis_ids)) then
+  return '{"state":"snapshot_in_use"}'::jsonb; end if;
+ if found then delete from public.paperworld_skill_analysis_v1 where id=ex.id; end if;
+ insert into public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,
+  independent_requests,rated,distinct_weeks,distinct_briefs,reason_counts,thresholds,outcome,analyzer_version)
+ values (p_owner,dir,sk,p_analysis->>'skill_version',p_analysis->>'content_sha256',p_analysis->>'model',p_analysis->>'surface',wk,
+  (p_analysis->>'runs')::int,(p_analysis->>'independent_requests')::int,(p_analysis->>'rated')::int,(p_analysis->>'distinct_weeks')::int,
+  (p_analysis->>'distinct_briefs')::int,p_analysis->'reason_counts',p_analysis->'thresholds','candidate',p_analysis->>'analyzer_version')
+ returning id into aid;
+ insert into public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,target_layer,week,from_version,from_content_sha256,to_version,
+  to_content_sha256,diff_sha256,category,attribution,evidence,analysis_ids,status)
+ values (p_owner,dir,sk,'skill',wk,p_analysis->>'skill_version',p_analysis->>'content_sha256',p_proposal->>'to_version',p_proposal->>'to_content_sha256',
+  p_proposal->>'diff_sha256','skill_weakness','attributed',e,array[aid],'presented')
+ returning id into pid;
+ insert into public.paperworld_skill_proposal_details_v1(proposal_id,owner_id,engine_version,verification,diff,private_document,public_draft,
+  public_draft_sha256,evaluation,expected,risks,rollback)
+ values (pid,p_owner,p_details->>'engine_version','server_verified',p_details->>'diff',p_details->>'private_document',p_details->>'public_draft',
+  p_details->>'public_draft_sha256',p_details->'evaluation',p_details->'expected',p_details->'risks',p_details->'rollback');
+ insert into public.paperworld_skill_public_text_versions_v1(proposal_id,version,owner_id,public_text,public_text_sha256)
+ values (pid,1,p_owner,p_details->>'public_draft',p_details->>'public_draft_sha256');
+ insert into public.paperworld_skill_evolution_v1(owner_id,director_id,skill_name,event,version,content_sha256,proposal_id,reason_code)
+ values (p_owner,dir,sk,'proposed',p_analysis->>'skill_version',p_analysis->>'content_sha256',pid,'developer_authored_server_verified');
+ return jsonb_build_object('state','presented','id',pid,'analysis_id',aid);
+end $$;
+revoke all on function public.paperworld_skill_proposal_submit_v1(uuid,jsonb,jsonb,jsonb) from public,anon,authenticated;
+grant execute on function public.paperworld_skill_proposal_submit_v1(uuid,jsonb,jsonb,jsonb) to service_role;
+-- ---------- 7. feedback on Matt's summary of a Luna report: a verdict only, never Luna's reasons ----------
+-- Feedback on a delegated report (result_author 'matt') is about Matt's summary. Luna's reasons there would read as
+-- a judgement of her work, so the database refuses them (the verdict alone stays summary satisfaction, as in v9).
+create or replace function public.paperworld_skill_feedback_reason_guard()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare d text;a text;
+begin
+ select r.director_id,r.result_author into d,a from public.paperworld_skill_runs_v1 r where r.run_id=new.run_id;
+ if d='listening-director' then
+  if not (new.reasons <@ array['unclear_task','wrong_scope','missed_problem','unverified_claim','insufficient_evidence',
+   'repeated_idea','not_useful','other']::text[]) or new.note is not null then raise exception 'skill_feedback_reasons'; end if;
+  if a='matt' and cardinality(new.reasons)>0 then raise exception 'skill_feedback_summary_reasons'; end if;
+ elsif not (new.reasons <@ array['ignored_brief','wrong_style','weak_lyrics','incomplete_package','too_long','other']::text[]) then
+  raise exception 'skill_feedback_reasons';
+ end if;
+ return new;
+end $$;
+revoke all on function public.paperworld_skill_feedback_reason_guard() from public,anon,authenticated;
 commit;

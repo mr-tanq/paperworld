@@ -90,7 +90,7 @@ const EXCLUDED={failed:'απέτυχαν',stale:'κόλλησαν',running:'δε
  unknownVersion:'άγνωστη έκδοση',privateDirector:'ιδιωτικός Director',evaluationRun:'εκτέλεση αξιολόγησης',badRow:'μη έγκυρη εγγραφή',
  // L17 (Luna): never Luna evidence
  notLuna:'όχι της Luna',mattSummary:'σύνοψη του Matt (όχι η αναφορά της Luna)',intermediateTurn:'ενδιάμεσο βήμα διερεύνησης',unknownTurn:'άγνωστο είδος αποτελέσματος',
- ambiguousResultLink:'αμφίσημη σύνδεση αποτελέσματος',operationalFailure:'τεχνική αποτυχία',notLunaFailure:'αποτυχία άλλου (Developer, tests, budget)',
+ noSkillSurface:'συνομιλία χωρίς skill',ambiguousResultLink:'αμφίσημη σύνδεση αποτελέσματος',operationalFailure:'τεχνική αποτυχία',notLunaFailure:'αποτυχία άλλου (Developer, tests, budget)',
  noLunaSkill:'χωρίς skill της Luna'};
 const SINCE={evolution_history:'από το ιστορικό εξέλιξης',first_observed_run:'τουλάχιστον από την πρώτη καταγεγραμμένη εκτέλεσή της',
  history_mismatch:'άγνωστο: το ιστορικό δεν συμφωνεί με την ενεργή έκδοση',runs_incomplete:'άγνωστο: ελλιπή δεδομένα',
@@ -139,7 +139,11 @@ function lunaView(l){
  const s=l.side||{},v=s.validator||{};
  return {collection:(l.collection||[]).map(c=>({title:title(c.skill),icon:ICON[c.skill]||'✦',
    text:c.best?fmt(c.best.independentRequests)+' από 20 αιτήματα · '+fmt(c.best.rated)+' από 10 δικές σου αξιολογήσεις · '+fmt(c.best.distinctWeeks)+' από 2 εβδομάδες'+
-    ' ('+(SURFACE[c.best.surface]||c.best.surface)+')':'Καμία εκτέλεση που να μετράει ακόμα.'})),
+    ' ('+(SURFACE[c.best.surface]||c.best.surface)+')':'Καμία εκτέλεση που να μετράει ακόμα.',
+   // Two separate columns, never added together: objective verified outcomes vs your explicit ratings.
+   coverage:c.coverage?'Αντικειμενικά επαληθευμένα: '+fmt(c.coverage.objective?.checked)+' από '+fmt(c.coverage.eligible)+
+    ' · Δικές σου αξιολογήσεις: '+fmt(c.coverage.subjective?.rated)+' από '+fmt(c.coverage.eligible)+
+    ' (τα όρια μετρούν μόνο τις αξιολογήσεις σου)':null})),
   items:(l.report?.items||[]).map(x=>{const r=Array.isArray(x.reasons)?x.reasons:x.reason?[x.reason]:[];
    return (LUNA_ITEM[x.code]||x.code)+(x.skill?' · '+title(x.skill):'')+(r.length?' · «'+r.map(y=>REASON[y]||y).join('», «')+'»':'')+
     (num(x.count)!==null?' · '+fmt(x.count):'')+(num(x.runs)!==null?' · '+fmt(x.runs)+' εκτελέσεις':'')}),
@@ -223,7 +227,7 @@ function evolutionSection(evo){
   const l=el('div','pw-pp-evo-group pw-pp-luna');
   l.append(el('p','pw-pp-meta','Συλλογή στοιχείων: δεν χρειάζεται να αξιολογείς κάθε απάντηση· αρκούν 10 αξιολογήσεις και τουλάχιστον οι μισές από τα αιτήματα.'+
    (v.luna.skillsActive?'':' Οι skills της Luna είναι κλειστές: καμία υποψήφια αλλαγή.')));
-  for(const c of v.luna.collection)l.append(el('p','pw-pp-meta',c.icon+' '+c.title+': '+c.text));
+  for(const c of v.luna.collection){l.append(el('p','pw-pp-meta',c.icon+' '+c.title+': '+c.text));if(c.coverage)l.append(el('p','pw-pp-meta',c.coverage))}
   const ex=el('div','pw-pp-luna-items');
   if(v.luna.undetermined)ex.append(el('p','pw-pp-meta','Χωρίς αναφορά: ελλιπή δεδομένα.'));
   else if(!v.luna.items.length)ex.append(el('p','pw-pp-meta','Τίποτα που να θέλει την προσοχή σου.'));

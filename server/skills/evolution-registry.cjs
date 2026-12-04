@@ -43,7 +43,9 @@ const LUNA_PREFERENCE=Object.freeze(['not_useful']);
 // novelty method is weak: counted and shown, never a candidate on its own.
 const LUNA_KNOWLEDGE=Object.freeze(['repeated_idea']);
 // Luna's own production turns that can be evidence. Delegation is Matt's summary (result_author 'matt'): never.
-const LUNA_SURFACES=Object.freeze(['chat','daily-idea','task-planning','investigation']);
+// Only the production surfaces whose turn carries a Luna skill: ordinary chat selects none (no explicit task) and
+// the delegation result is Matt's summary. Evidence and proposals are about these three alone.
+const LUNA_SURFACES=Object.freeze(['daily-idea','task-planning','investigation']);
 const LUNA_LABELS=Object.freeze({unclear_task:'Ασαφής εργασία',wrong_scope:'Λάθος εύρος',missed_problem:'Έχασε το πρόβλημα',
  unverified_claim:'Ανεπιβεβαίωτος ισχυρισμός',insufficient_evidence:'Ανεπαρκή τεκμήρια',repeated_idea:'Επαναλαμβανόμενη ιδέα',
  not_useful:'Δεν ήταν χρήσιμο',other:'Άλλο'});

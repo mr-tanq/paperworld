@@ -891,6 +891,21 @@
     '&result_link_status=eq.linked&effective_status=in.(succeeded,failed)&result_message_id=in.('+ids.join(',')+')');
    return (Array.isArray(rows)?rows:[]).filter(r=>SKILL_UUID.test(r?.run_id||'')&&ids.includes(r.result_message_id));
   }
+  // L17: Luna's OWN results that can take her optional feedback: a chat reply (by message id), or a daily idea, a
+  // task specification or an investigation review (by the row it produced). Never Matt's summary (result_author
+  // 'matt'), never the investigation's scope step. Owner token (RLS); ids, turn kind and the latest choice only.
+  const LUNA_TURNS=['reply','idea','task_spec','investigation_review'];
+  async function lunaRunsForResults({messageIds=[],refIds=[]}={}){
+   const m=[...new Set((messageIds||[]).filter(id=>SKILL_UUID.test(id)))].slice(0,50);
+   const r=[...new Set((refIds||[]).filter(id=>SKILL_UUID.test(id)))].slice(0,50);
+   if(!m.length&&!r.length)return [];
+   const or=[m.length?'result_message_id.in.('+m.join(',')+')':null,r.length?'result_ref_id.in.('+r.join(',')+')':null].filter(Boolean).join(',');
+   const rows=await withAuth('/rest/v1/paperworld_luna_outcomes_v1?select=run_id,turn_kind,result_message_id,result_ref_kind,result_ref_id,owner_satisfaction,owner_reasons'+
+    '&director_id=eq.listening-director&result_author=eq.director&result_link_status=eq.linked&technical_status=in.(succeeded,failed)'+
+    '&turn_kind=in.('+LUNA_TURNS.join(',')+')&or=('+or+')');
+   return (Array.isArray(rows)?rows:[]).filter(x=>SKILL_UUID.test(x?.run_id||'')&&LUNA_TURNS.includes(x.turn_kind)&&
+    (m.includes(x.result_message_id)||r.includes(x.result_ref_id)));
+  }
   // Owner feedback on one result: recorded through the database RPC only.
   async function skillRunFeedback({runId,verdict,reasons=[],note=null}={}){
    if(!SKILL_UUID.test(runId||'')||!['useful','needs_work'].includes(verdict))throw Error('Bad feedback');
@@ -1454,7 +1469,7 @@
    listDismissed,dismissItem,restoreItem,listProposals,decideProposal,shopBuild,listShopResearch,listShopProducts,listMikeHoldings,listMikeDays,mikeLive,lunaHealth,lunaSync,lunaSetFindingStatus,lunaFindingTasks,lunaFindingTaskFor,lunaTaskPreview,lunaCreateTask,lunaFindingChain,lunaVerifyFix,lunaMonitor,lunaMonitorControl,lunaPipeline,lunaPipelineControl,savePushSubscription,deletePushSubscription,prepareImport,importTasks,
    listMissions,createMission,setMissionStatus,deleteMission,
    createAutonomousMission,listAutonomousMissions,redoAutonomousMission,autonomousControllerStatus,simulateAutonomousMission,launchCopilotPilot,
-   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,skillRunFeedback,
+   previewRoutine,listRoutines,createRoutine,changeRoutine,updateRoutine,systemHealth,nativeSkillsProbe,skillPassport,skillEvolution,skillProposals,skillProposalDecide,skillProposalPublicText,skillProposalApply,skillAbPrepare,skillAbNext,skillAbApproveCost,skillAbChoose,skillAbFinalize,skillAbCancel,skillMonitorObserve,skillRollbackDecide,skillRunsForMessages,lunaRunsForResults,skillRunFeedback,
    listDirectorMemory,verifiedMemoryReviewer,reviewDirectorMemory,proposeDirectorHistory,previewImportedDirectorMemory,approveImportedDirectorMemory,agentMessages,sendAgentNote,askDirector,proposeDirectorCorrection,beginGithubLink,githubLinkStatus,askMatt,delegateMatt,delegateMattWorker,delegatePokemonWorker,sourceFactWorker,mattJobHistory,teamHandoffHistory,diagnoseMattSession,
    listListeningProposals,rejectListeningProposal,publishListeningProposal,
    listPokemonProposals,rejectPokemonProposal,publishPokemonProposal,

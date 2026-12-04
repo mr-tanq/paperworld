@@ -211,7 +211,7 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   return {status:200,body:{...out,data:{...out.data,runsRead:runs.rawRows},excludedRuns:res.excludedRuns+adapterExcluded,
    excluded:{...res.excluded,...adapted.excluded},exclusionReasons:[...EXCLUSIONS,...lunaEvidence.ADAPTER_EXCLUSIONS],
    luna:{evidence:'paperworld_luna_evolution_facts_v1',reasons:profile.reasons,side:adapted.side,naturalFeedback:lunaEvidence.NATURAL_FEEDBACK,
-    collection:lunaEvidence.collection(lunaAnalyses,active.map(a=>a.skill_name)),
+    collection:lunaEvidence.collection(lunaAnalyses,active.map(a=>a.skill_name),adapted.side.coverage),objectiveBasis:lunaEvidence.OBJECTIVE_BASIS,
     categories:Object.fromEntries(lunaAnalyses.map(x=>[x.skill_name+'|'+x.model+'|'+x.surface+'|'+x.content_sha256,lunaEvidence.classify(x,profile)])),
     report:runs.complete?lunaEvidence.report({adapted,analyses:lunaAnalyses,profile}):{items:[],notifications:false,published:false,undetermined:true},
     skillsActive:active.every(a=>a.source==='skill')}}};
