@@ -141,7 +141,7 @@ async function handOff(message){
    psql("insert into public.paperworld_autonomous_missions_v5(id,owner_id,project_id) values ('"+r+"','"+OE+"','listening')");
    return {state:'planned',missionId:r,title:'Synthetic task'}}},
   mattThreadLookup:async()=>TM,fetcher:serverFetch,outcomeLedger:ledger,lunaOutcomes:outcomes,budgetVerified:()=>true,clientFactory:s.factory});
- const r=await api.handle({headers:HEADERS,body:JSON.stringify({agentId:LUNA,threadId:TL,requestId,message,consent:CONSENT})});
+ const r=await api.handle({headers:HEADERS,body:JSON.stringify({agentId:LUNA,threadId:TL,requestId,message:'Authorize code changes: '+message,consent:CONSENT})});
  assert.equal(r.status,200,JSON.stringify(r.body));
  return requestId;
 }

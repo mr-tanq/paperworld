@@ -349,7 +349,9 @@ END $$;
 DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; BEGIN
  PERFORM t.ctl(o,'disable');
  ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='unavailable';
+ PERFORM t.ctl(o,'clear_kill');
  PERFORM t.ctl(o,'enable');
+ DELETE FROM public.paperworld_luna_inspections_v1 WHERE owner_id=o AND kind='app_inspection';
  ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='claimed';
  ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='pending';
  ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'data_health') IN ('claimed','verified');

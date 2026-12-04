@@ -5,7 +5,7 @@ function normalized(message){
 }
 export function lunaMode(message){
  const text=normalized(message);
- if(/(?:read[ -]?only|\b(?:no|without|don.t|do not|never|avoid|only|investigat\w*|diagnos\w*)\b|μην|χωρις|μονο|καμια|καθολου|διερευν|ελεγχ)/u.test(text))
+ if(/(?:read[ -]?only|friends[ -]edition|untouched|unchanged|δεν θα αλλαξ|ανεπαφ|αμεταβλητ|\b(?:no|without|don.t|do not|never|avoid|only|investigat\w*|diagnos\w*)\b|μην|χωρις|μονο|καμια|καθολου|διερευν|ελεγχ)/u.test(text))
   return 'read_only';
  return /^(?:authorize code changes|εγκρινω αλλαγες κωδικα)\s*[:：]\s*\S/u.test(text)?
   'code_change':'read_only';

@@ -135,7 +135,7 @@ test('real PostgreSQL: Luna runs, links, verdicts, exact hints and explicit feed
  assert.equal(q("select 1 from public.paperworld_skill_run_hints_v1 where owner_id='"+O+"'").length,1);
 
  // 4. hand-off: reply + task-planning run linked to the real mission; usage split between the two
- const H=await chat({message:'Please hand this over.',reply:'I will hand this over. START_DEVELOPER_TASK',canDelegate:true});
+ const H=await chat({message:'Authorize code changes: fix the concert list.',reply:'I will hand this over. START_DEVELOPER_TASK',canDelegate:true});
  const [rh]=runOf(H).filter(x=>x.turn_kind==='reply');
  const [rp]=q("select * from public.paperworld_skill_runs_v1 where result_ref_id='"+H+"' and turn_kind='task_spec'");
  assert.ok(rh&&rp);
