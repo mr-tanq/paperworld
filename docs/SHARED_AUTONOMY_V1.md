@@ -130,6 +130,35 @@ applies at every enforcement point:
 - The SQL trigger refuses to plan a mission whose authority carries a `finding` without that criterion
   (`execution_authority_regression_test`).
 
+### Production hotfix: diagnostics request classified as conversation (2026-12-04)
+
+**What happened.** The real acceptance request asked Luna to investigate *χρησιμοποιώντας* Data Health and App
+Inspector, and said *«Μην κάνεις αλλαγές στον κώδικα και μην ξεκινήσεις Developer task»*. It was classified as
+ordinary conversation, so no investigation mission was created. Luna then asked the owner to run the workflows,
+although fresh, digest-verified reports were already stored.
+
+**What the hotfix changes.** All changes are in `luna-mode.mjs`:
+- Diagnostics requests also recognise «χρησιμοποιώντας», «μέσω», «εξέτασε», "using", "via", "examine", and the
+  Greeklish forms. «Κάνε» counts only as an imperative, so the question «Τι κάνει το App Inspector;» no longer
+  triggers a workflow.
+- "A negated make + a change noun" is a restriction: «μην κάνεις αλλαγές», «να μην γίνει καμία αλλαγή»,
+  «min kaneis allages». Its object is classified structurally, like every other restriction.
+- «Μην ξεκινήσεις Developer task» and "do not start a developer task" mean the whole request is read-only.
+- A negation after "and/και" starts a new restriction. Restriction objects are captured in a lookahead, so a
+  later restriction is never swallowed by an earlier one.
+
+**Review fix (PR #385).**
+- The request and denial verbs are built from **one list per language**, so every verb that can request a diagnostic
+  can also be denied: «Μην εξετάσεις το Data Health», "Do not inspect the App Inspector", «Min xrhsimopoiiseis…».
+- Informational questions ask *about* a diagnostic and never request a run: "How do I use Data Health?",
+  «Τι είναι…», «Pws douleuei…». Requests phrased as questions still run: "Can you run…", «Μπορείς να τρέξεις…»,
+  «Τι δείχνει το τελευταίο…».
+
+**Boundaries.** No boundary was relaxed: every new form can only make a request *more* restricted, or ask for a
+read-only diagnostic. The exact production request is pinned in `tests/luna-diagnostics-intent.test.cjs`. That file
+also runs it end to end through the real intake and the real Luna Health service. Neither the tests nor the change
+make an AI call or a network call.
+
 ### Request modes
 
 `lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.

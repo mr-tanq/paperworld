@@ -2040,3 +2040,18 @@ Exact protected files are enforced on the PR's changed files, and "do not merge"
 **Final targeted A0 review.**
 - Protected paths now cover their descendants with or without a trailing slash. `js/vendor` covers `js/vendor/…`, while `js/vendor.js` stays writable. One shared rule, `pathCovers`, is used at intake, in `taskWritesAllowed`, in the SQL trigger and in the PR file check.
 - Maintenance fixes always keep the regression-test criterion. Its slot is reserved, and owner criteria are folded rather than dropped. The plan is refused if they do not fit, and SQL refuses a finding without the criterion.
+
+**A0 production hotfix (2026-12-04 16:29 UTC acceptance failure).** The exact owner request was classified as conversation, so no investigation was started.
+
+Fix (classification only):
+- `diagnosticKinds()` recognises «χρησιμοποιώντας», «μέσω», "using" and similar forms;
+- «μην κάνεις αλλαγές» counts as a restriction;
+- «μην ξεκινήσεις Developer task» makes the request read-only.
+
+The request is pinned as a fixture with an end-to-end test (real intake and real Luna Health, synthetic DB):
+- fresh reports produce a completed mission with evidence, and the reply comes from the investigation-review surface;
+- with stale reports, the server requests each workflow once.
+
+Found separately, not part of the hotfix:
+- **Mike's daily notification in Luna's thread.** `mike-watch` and `paperworld-watch` pick "the thread of the latest engine-v1 mission", which can be a Luna finding task in Luna's thread. Confirmed on 3/12 22:37.
+- **Duplicated reply text.** The stored reply is a single row with no repeated lines, so the duplication is client-side rendering.
