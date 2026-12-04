@@ -6,7 +6,8 @@
 'use strict';
 const {createRepoReader}=require('./listening-repo-reader.cjs');
 const {listeningCategory}=require('./v5-source-fact-worker.cjs');
-const {lunaMode,diagnosticKinds}=require('./luna/execution.cjs');
+const {taskWritesAllowed}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {lunaMode,diagnosticKinds,explicitReadOnly,maintenancePlan}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
@@ -62,9 +63,19 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    '&id=eq.'+task.missionId+'&status=eq.completed&report->>reviewedAt=is.null','PATCH',
    {report:{...task.report,reviewedAt:new Date().toISOString()}});
  }
+ async function maintenanceEvidence(message){
+  const packet=await createRepoReader({fetcher}).read(listeningCategory(message));
+  if(packet.readOnly!==true||packet.files.some(file=>! /^[a-f0-9]{40}$/.test(file.sha||'')))
+   throw Error('source_unverified');
+  return {kind:'static_repository',verified:true,repository:packet.repository,ref:packet.ref,
+   files:packet.files.map(({path,sha,lines})=>{
+    const end=lines.length<=2000?lines.length:Math.max(0,lines.lastIndexOf('\n',2000));
+    return {path,sha,excerpt:lines.slice(0,end)};
+   })};
+ }
  // This execution path has no checkout, shell, mutation adapter or GitHub token.
  // A durable claim precedes network reads/diagnostics and prevents request replays.
- async function investigate({ownerId,threadId,requestId,message,token}){
+ async function investigate({ownerId,threadId,requestId,message,token,source}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
    typeof message!=='string'||!message.trim()||message.length>1200)throw Error('task_identity_invalid');
   const scope=investigationScope(ownerId,threadId)+'&id=eq.'+requestId;
@@ -108,12 +119,8 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   }
   let report,state;
   try{
-    const category=listeningCategory(message);
-    const packet=await createRepoReader({fetcher}).read(category);
-    if(packet.readOnly!==true||packet.files.some(file=>! /^[a-f0-9]{40}$/.test(file.sha||'')))
-     throw Error('source_unverified');
-    report={kind:'static_repository',verified:true,repository:packet.repository,ref:packet.ref,
-     files:packet.files.map(({path,sha,lines})=>({path,sha,excerpt:lines.slice(0,1000)}))};
+   report=source===undefined?await maintenanceEvidence(message):source;
+   if(!report)throw Error('source_unverified');
    state='completed';
   }catch(_){state='failed';report={verified:false,error:'investigation_unavailable'}}
   const [stored]=await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.working','PATCH',
@@ -121,16 +128,28 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   if(stored?.status!==state||stored.id!==requestId)throw Error('investigation_result_unconfirmed');
   return {...base,state,report:stored.report};
  }
- async function submit({ownerId,threadId,requestId,directorId,message,modelOutput,token}={}){
+ async function submit({ownerId,threadId,requestId,directorId,message,modelOutput,token,source}={}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
     !CODING.has(directorId)||typeof message!=='string'||
     !message.trim()||message.length>1200)throw Error('task_identity_invalid');
   const luna=directorId==='listening-director';
-  if(luna&&lunaMode(message)==='read_only')return investigate({ownerId,threadId,requestId,message,token});
+  const mode=luna?lunaMode(message):'code_change';
+  if(!luna&&explicitReadOnly(message))return {state:'analysis_only'};
+  if(mode==='read_only')return investigate({ownerId,threadId,requestId,message,token});
+  if(mode==='conversation')return {state:'analysis_only'};
   if(!await available())return Object.freeze({state:'disabled'});
-  const projectId=directorId==='listening-director'?'listening':'pokemon';
-  // Never take a project ID, owner, repository, roles or permissions from AI.
-  const spec=parseModelSpec(modelOutput,{projectId,directorId});
+  const projectId=luna?'listening':'pokemon';
+  const finding=mode==='maintenance'?maintenancePlan(modelOutput,source):null;
+  if(mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,token,source});
+  // Model output proposes the bounded spec. The owner goal and source reader determine execution policy.
+  let spec;
+  try{spec=parseModelSpec(finding?.spec||modelOutput,{projectId,directorId})}
+  catch(error){
+   if(mode==='maintenance')return investigate({ownerId,threadId,requestId,message,token,source});
+   throw error;
+  }
+  const execution=luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
+   {lunaExecution:'code_change'}):{};
   const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
   const lookup=async()=>{
    const rows=await query('paperworld_autonomous_missions_v5?'+
@@ -147,7 +166,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    if(prior.owner_id!==ownerId||prior.thread_id!==threadId||
     prior.project_id!==projectId||prior.goal!==message)
     throw Error('task_replay_scope_conflict');
-   if(luna&&prior.policy?.lunaExecution!=='code_change')throw Error('legacy_write_authorization_required');
+   if(luna&&!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
    if(prior.status!=='draft'&&prior.status!=='planned')
     return acknowledge(prior);
   }
@@ -159,7 +178,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     const created=await query('paperworld_autonomous_missions_v5','POST',{
      id:mission.id,owner_id:ownerId,thread_id:threadId,
      project_id:mission.projectId,goal:mission.goal,status:'draft',
-     policy:{...mission.policy,...(luna?{lunaExecution:'code_change'}:{})}});
+     policy:{...mission.policy,...execution}});
     if(!Array.isArray(created)||created.length!==1||
       created[0].id!==requestId||created[0].owner_id!==ownerId||
       created[0].thread_id!==threadId||created[0].status!=='draft')
@@ -170,7 +189,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     prior=await lookup();
     if(!prior||prior.owner_id!==ownerId||prior.thread_id!==threadId||
      prior.project_id!==projectId||prior.goal!==message)throw err;
-    if(luna&&prior.policy?.lunaExecution!=='code_change')throw Error('legacy_write_authorization_required');
+    if(luna&&!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
     if(prior.status!=='draft'&&prior.status!=='planned')
      return acknowledge(prior);
    }
@@ -203,6 +222,6 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    requiredTests:spec.requiredTests,repository:spec.repository,
    autoMerge:false,autoDeploy:false});
  }
- return Object.freeze({available,submit,investigate,readyInvestigation,investigationReviewed});
+ return Object.freeze({available,submit,investigate,maintenanceEvidence,readyInvestigation,investigationReviewed});
 }
 module.exports=Object.freeze({makeMattTaskIntake});

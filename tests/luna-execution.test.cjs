@@ -12,7 +12,8 @@ const json=value=>Response.json(value);
 
 test('read-only mode ignores model authority and never uses coding RPCs or a GitHub mutation',async()=>{
  for(const message of ['Investigate missing artwork. Do not edit any code.',
-  'Διερεύνησε τις εικόνες χωρίς αλλαγές στον κώδικα.', 'Take a look and see what you can do.']){
+  'Διερεύνησε τις εικόνες χωρίς αλλαγές στον κώδικα.', 'Τσέκαρε το TicketSwap χωρίς αλλαγές στον κώδικα',
+  'Θέλω μόνο ένα report']){
   let row;
   const calls=[];
   const fetcher=async(url,args)=>{
@@ -41,7 +42,7 @@ test('read-only mode ignores model authority and never uses coding RPCs or a Git
   assert.ok(calls.some(([host])=>host==='api.github.com'));
  }
 });
-test('only explicit current owner consent authorizes coding, and restrictive language wins',()=>{
+test('standing authorization accepts actionable maintenance and explicit restrictions override it',()=>{
  assert.equal(lunaMode('Authorize code changes: fix the concert list.'),'code_change');
  assert.equal(lunaMode('Εγκρίνω αλλαγές κώδικα: διόρθωσε τη λίστα.'),'code_change');
  assert.equal(lunaMode('Authorize code changes: investigate only.'),'read_only');
@@ -53,6 +54,69 @@ test('only explicit current owner consent authorizes coding, and restrictive lan
  assert.deepEqual(diagnosticKinds('Check the data freshness'),['data_health']);
  assert.equal(lunaMode('Authorize code changes: check production health'),'read_only');
  assert.deepEqual(diagnosticKinds('What does App Inspector do?'),[]);
+});
+test('exact TicketSwap behavior and equivalent Greeklish and English intents',()=>{
+ const requests=[
+  ['Το TicketSwap έχει πρόβλημα, για τσέκαρέ το','maintenance'],
+  ['Φτιάξε το TicketSwap','code_change'],
+  ['Τσέκαρε το TicketSwap χωρίς αλλαγές στον κώδικα','read_only'],
+  ['Θέλω μόνο ένα report','read_only'],
+  ['Τρέξε το Data Health και το App Inspector','read_only'],
+  ['Τι πιστεύεις για το TicketSwap;','conversation'],
+  ['To TicketSwap exei provlima, gia tsekare to','maintenance'],
+  ['Ftiaxe to TicketSwap','code_change'],
+  ['Tsekare to TicketSwap xoris allages ston kodika','read_only'],
+  ['Thelo mono ena report','read_only'],
+  ['Ti pisteveis gia to TicketSwap?','conversation'],
+  ['TicketSwap is broken, can you check it?','maintenance'],
+  ['Fix TicketSwap','code_change'],
+  ['Check TicketSwap without changing any files','read_only'],
+  ['I want only a report','read_only'],
+  ['What do you think about TicketSwap?','conversation'],
+  ['Take a look and see what you can do.','conversation']
+ ];
+ for(const [request,mode] of requests)assert.equal(lunaMode(request),mode,request);
+ assert.deepEqual(diagnosticKinds(requests[4][0]),['data_health','app_inspection']);
+});
+test('maintenance has a bounded coding mission only after a concrete citation matches retrieved source',async()=>{
+ const message='Το TicketSwap έχει πρόβλημα, για τσέκαρέ το';
+ const quote='return pendingTickets.length < 0;';
+ const path='js/ticketswap-check.js',sha='a'.repeat(40);
+ const task={title:'Fix invalid TicketSwap ticket check',summary:'A valid ticket count cannot be negative.',
+  allowedPaths:['js/'],requiredTests:['festival_revisit'],acceptance:['Valid counts are accepted'],maxFiles:1};
+ for(const [decision,expectWrite] of [
+  [{finding:{path,line:1,quote,problem:'The test rejects every possible ticket count.'},task},true],
+  [{finding:{path,line:1,quote:'return fabricatedCount <= 0;',problem:'Claims an issue in source that is not present.'},task},false],
+  [{finding:{path,line:1,quote,problem:'The test rejects every possible ticket count.'},task:{...task,allowedPaths:['.github/']}},false],
+  [{finding:null},false]
+ ]){
+  const calls=[];
+  const file=Buffer.from(quote);
+  let row;
+  const intake=makeMattTaskIntake({secret:'sb_secret_synthetic',enabled:()=>true,fetcher:async(url,args)=>{
+   const u=new URL(url);
+   if(u.hostname==='api.github.com'){
+    assert.equal(args.method,'GET');
+    return json({type:'file',path:u.pathname.split('/contents/')[1],encoding:'base64',size:file.length,content:file.toString('base64'),sha});
+   }
+   calls.push(u.pathname);
+   if(u.pathname.endsWith('_controller_v5'))return json([{engine:'v1',dispatch_enabled:true,live_adapters:['copilot_agent']}]);
+   if(u.pathname.endsWith('_plan_task')||u.pathname.endsWith('_queue_task'))return json(true);
+   assert.ok(u.pathname.endsWith('_missions_v5'));
+   if(args.method==='POST')row=JSON.parse(args.body);
+   if(args.method==='PATCH')row={...row,...JSON.parse(args.body)};
+   return json(row?[row]:[]);
+  }});
+  const source=await intake.maintenanceEvidence(message);
+  const out=await intake.submit({ownerId,threadId,requestId,directorId:'listening-director',message,source,
+   modelOutput:JSON.stringify(decision)});
+  assert.equal(out.state,expectWrite?'queued':'completed');
+  assert.equal(calls.some(url=>url.includes('_queue_task')),expectWrite);
+  if(expectWrite){
+   assert.equal(row.policy.lunaExecution,'maintenance_fix');
+   assert.deepEqual(row.policy.lunaFinding,{path,sha,line:1});
+  }else assert.equal(row.policy.executionMode,'read_only');
+ }
 });
 test('acknowledgements distinguish durable states, evidence and pending diagnostics',()=>{
  const statuses=['planned','queued','working','reported','failed','verified'];

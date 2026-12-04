@@ -23,7 +23,7 @@ const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
-const {lunaMode,diagnosticKinds,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds,explicitReadOnly,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
@@ -154,12 +154,17 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    let canDelegate=false;
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
    const isLuna=agentId==='listening-director';
-   const readOnly=isLuna&&lunaMode(data.message)==='read_only';
+   const mode=isLuna?lunaMode(data.message):null;
    const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token};
-   const research=readOnly?(await readyInvestigation(intake,investigationInput)||
-    (wantsInvestigation(data.message)||diagnosticKinds(data.message).length?await investigate(intake,investigationInput):null)):null;
+   const mayReuseReport=mode==='conversation'||diagnosticKinds(data.message).length>0;
+   const source=mode==='maintenance'?await loadMaintenanceEvidence(intake,data.message):undefined;
+   if(isLuna)canDelegate=canDelegate&&(mode==='code_change'||(mode==='maintenance'&&!!source));
+   else if(explicitReadOnly(data.message)||wantsInvestigation(data.message))canDelegate=false;
+   let research=isLuna&&mode!=='code_change'?
+    (mode==='maintenance'&&canDelegate?null:(mayReuseReport?await readyInvestigation(intake,investigationInput):null)||
+     (mode==='read_only'||mode==='maintenance'?
+      await investigate(intake,{...investigationInput,source}):null)):null;
    const review=isReview(research);
-   if(readOnly||wantsInvestigation(data.message))canDelegate=false;
    const crow=agentId==='studio-director'?crowContext('chat'):null;
    // Crow resolves references to the owner's own catalogue against curated
    // context + APPROVED memory only, separating known facts from inference.
@@ -172,7 +177,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const luna=isLuna?lunaSkills(review?'investigation-review':'chat'):null;
    const {text:basePrompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
-   const prompt=basePrompt+investigationPrompt(research);
+   const prompt=basePrompt+investigationPrompt(research)+(canDelegate?maintenancePrompt(source):'');
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    // L15: Luna's own reply turn (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
    if(luna)lunaRun=outcomes.begin({ownerId,surface:review?'investigation-review':'chat',requestKey:review?research.missionId:data.requestId,model:priced[0].id,prompt,brief:research?.goal||data.message,luna});
@@ -194,7 +199,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    let taskMission=research?.missionId?{id:research.missionId,title:research.title,
     status:research.state,mode:research.mode}:null,aiTurns=1;
    const markerPresent=content.includes(TASK_MARKER);
-   const handoff=canDelegate&&markerPresent;
+   const handoff=canDelegate&&(markerPresent||mode==='code_change');
    if(markerPresent)content=content.split(TASK_MARKER).join('').trim();
    // L16: what Luna's model actually wrote (before any server-authored sentence is appended); validated in memory only.
    const lunaText=content;
@@ -206,7 +211,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      const ask=data.message.trim();
      const goal=isLuna?ask:ownerGoal(previous,ask);
      const specLuna=agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
-     const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna});
+     const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna})+
+      (source?maintenancePlanPrompt(source):'');
      // L15: Luna's task specification is its own run; its usage is reconciled from the session's totals
      // BEFORE this turn (mark), so the reply turn above is never counted twice.
      if(specLuna){
@@ -220,24 +226,32 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      if(planRun?.enabled){
       await planRun.settle(session);
       if(typeof spec?.data?.content==='string'&&spec.data.content.trim())planRun.done();else planRun.fail('empty_task_spec');
-      planRun.check({facts:lunaFacts.taskSpec(spec?.data?.content)});
+      const parsed=source?maintenancePlan(spec?.data?.content,source)?.spec:spec?.data?.content;
+      if(parsed||!source)planRun.check({facts:lunaFacts.taskSpec(parsed)});
      }
-     const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,
+     const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,token,source,
       directorId:agentId,message:goal,modelOutput:spec?.data?.content});
      if(!task.missionId||task.state==='disabled')throw Error('task_not_queued');
      taskMission={id:task.missionId,title:task.title,status:task.state,mode:task.mode};
-     planRun?.linkRef({id:task.missionId,created:true});
-     content+='\n\n'+(isLuna?missionAcknowledgement(task):task.state==='queued'?'Το ανέθεσα στον Developer: «'+task.title+'». '+
+     planRun?.linkRef({id:task.missionId,created:task.mode!=='read_only'});
+     if(isLuna)content=(task.mode==='read_only'?'Δεν επιβεβαιώθηκε συγκεκριμένη βλάβη για διόρθωση. ':'')+
+      missionAcknowledgement(task);
+     else content+='\n\n'+(task.state==='queued'?'Το ανέθεσα στον Developer: «'+task.title+'». '+
       'Θα το ψάξει, θα το διορθώσει και θα ελεγχθεί. Ο Matt θα σου πει τι βρήκαμε μόλις τελειώσει.':
       'Ετοίμασα την εργασία «'+task.title+'» για τον Developer· θα ξεκινήσει μόλις υπάρξει διαθέσιμο όριο.');
     }catch(_){
      // A failed hand-off is not a Luna reply failure: only her specification turn, if it did not complete, failed.
      planRun?.linkRef({created:false});
-     content+='\n\nΔεν μπόρεσα να το αναθέσω στον Developer αυτή τη στιγμή. Πες το στον Matt και θα το αναλάβει.';
+     if(isLuna)content='Δεν ξεκίνησε εργασία κώδικα.';
+     else content+='\n\nΔεν μπόρεσα να το αναθέσω στον Developer αυτή τη στιγμή. Πες το στον Matt και θα το αναλάβει.';
     }
    }
+   if(mode==='maintenance'&&!handoff&&!research){
+    research=await investigate(intake,{...investigationInput,source});
+    if(research.missionId)taskMission={id:research.missionId,title:research.title,status:research.state,mode:'read_only'};
+   }
    if(research)content+='\n\n'+missionAcknowledgement(research);
-   else if(readOnly&&markerPresent)content=missionAcknowledgement({mode:'read_only',state:'unconfirmed'});
+   else if(isLuna&&!canDelegate&&markerPresent)content='Δεν ξεκίνησε εργασία κώδικα.';
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
    lunaRun?.check({text:lunaText,facts:research?lunaFacts.executionReview(research):lunaFacts.reply({executed:['queued','planned'].includes(taskMission?.status)?['task_'+taskMission.status]:[]})});
@@ -269,7 +283,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     executed:true,model:priced[0].id,requestId:data.requestId,
     persisted,persistedExcerpt:persisted&&content.trim().length>
      (agentId==='studio-director'?6000:2000),
-    execution:research?'read_only':taskMission?'task_'+taskMission.status:actions.length?'owner_actions':'chat_only',aiTurns,
+    execution:research||taskMission?.mode==='read_only'?'read_only':taskMission?'task_'+taskMission.status:actions.length?'owner_actions':'chat_only',aiTurns,
     ...(taskMission?{taskMission}:{}),...(actions.length?{actions}:{}),
     ...(tool.actionError?{actionError:tool.actionError}:{})}};
   }catch(error){

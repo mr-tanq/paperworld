@@ -2,7 +2,7 @@
  * No unattended work, scheduling, AI calls, billing, or GitHub writes here.
  */
 'use strict';
-const {taskWritesAllowed}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {taskWritesAllowed,trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
 const crypto=require('node:crypto');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
@@ -144,7 +144,8 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     if(!prior){
      const {retryOf,retryReason,initiative,initiativeKey,initiativeWorkflow,initiativeRun,...base}=orig.policy||{};
      await query('POST','paperworld_autonomous_missions_v5',{id,owner_id:ownerId,thread_id:input.threadId,
-      project_id:orig.project_id,goal:orig.goal,status:'draft',policy:{...base,redoOf:orig.id}});
+      project_id:orig.project_id,goal:orig.goal,status:'draft',policy:{...base,...(orig.project_id==='listening'&&trustedLunaInitiative(orig)?
+       {lunaExecution:'ci_repair',initiativeKey,initiativeWorkflow,initiativeRun}:{}),redoOf:orig.id}});
     }
     const rpc=async(name,args)=>{const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',
      signal:AbortSignal.timeout(8000),headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),

@@ -109,10 +109,25 @@ test('read-only, ambiguous and queued legacy missions cannot call GitHub even wi
   {goal:'Investigate only; do not modify files',policy:{executionMode:'read_only'}},
   {goal:'Διερεύνησε χωρίς αλλαγές στον κώδικα',policy:{lunaExecution:'code_change'}},
   {goal:'Take a look and see what you can do'},
-  {policy:{maxAiCalls:1}}
+  {goal:'Το TicketSwap έχει πρόβλημα, για τσέκαρέ το',policy:{maxAiCalls:1}},
+  {goal:'Φτιάξε το TicketSwap',policy:{redoOf:'e952a859-603c-474f-920b-cd6aa8ece0c8'}}
  ]){
   const f=fixture(args);
   assert.equal((await (await f.invoke()).json()).reason,'write_authorization_required');
   assert.equal(f.calls.some(c=>c.url.includes('api.github.com')||c.url.includes('paperworld_v5_begin_effect')),false);
+ }
+});
+
+test('standing authorization preserves natural legacy fixes and verified CI-origin repairs',async()=>{
+ const ci={initiative:true,initiativeWorkflow:'73',initiativeKey:'ci:73:'+'a'.repeat(40),
+  initiativeRun:'https://github.com/mr-tanq/concerts/actions/runs/404'};
+ for(const args of [
+  {goal:'Φτιάξε το TicketSwap',policy:{}},
+  {goal:'Fix the ticket matching.',policy:{lunaExecution:'code_change'}},
+  {goal:'Η Luna είδε ότι απέτυχε η αυτόματη εργασία «Sync». Βρες την αιτία και διόρθωσέ την.',policy:ci}
+ ]){
+  const f=fixture(args);
+  assert.equal((await (await f.invoke()).json()).state,'agent_assigned');
+  assert.equal(f.calls.filter(c=>c.url.includes('paperworld_v5_begin_effect')).length,1);
  }
 });

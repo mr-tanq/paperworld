@@ -42,7 +42,7 @@ function create({enabled=true,route='{"director":"listening-director","action":"
 const params={headers:{origin:'https://mr-tanq.github.io',
  authorization:'Bearer abcdefghijklmnop'},
  body:JSON.stringify({threadId:THREAD,requestId:REQUEST,
- message:'Authorize code changes: improve Listening Mirror recommendations',consent:CONSENT})};
+ message:'Φτιάξε το TicketSwap',consent:CONSENT})};
 test('one natural Messenger request routes Matt, plans once and queues a durable task',async()=>{
  const f=create();const r=await f.gateway.handle(params);
  assert.equal(r.status,200,JSON.stringify(r.body));
@@ -78,4 +78,14 @@ test('model cannot request build execution for studio',async()=>{
  assert.equal(r.body.delegated,false);
  assert.equal(r.body.routeStatus,'unresolved');
  assert.equal(f.calls.length,0);
+});
+
+test('a semantic build misclassification does not authorize an opinion or a read-only request',async()=>{
+ for(const message of ['Τι πιστεύεις για το TicketSwap;','Τσέκαρε το TicketSwap χωρίς αλλαγές στον κώδικα']){
+  const f=create();
+  const r=await f.gateway.handle({...params,body:JSON.stringify({...JSON.parse(params.body),message})});
+  assert.equal(r.status,200);
+  assert.equal(f.calls.length,0);
+  assert.equal(r.body.taskMission,undefined);
+ }
 });
