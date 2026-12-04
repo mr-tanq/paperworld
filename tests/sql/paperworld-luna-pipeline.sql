@@ -23,6 +23,12 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
 \ir ../../sql/paperworld_luna_pipeline_v1.sql
 \ir ../../sql/paperworld_luna_pipeline_v1.sql
 
+-- Minimal mission shape for the L18 trigger; Task Engine itself has its own integration suite.
+CREATE TABLE public.paperworld_autonomous_missions_v5(id int PRIMARY KEY,policy jsonb NOT NULL,engine text,
+ owner_id uuid,project_id text,status text,report jsonb,created_at timestamptz not null default now(),updated_at timestamptz);
+\ir ../../sql/paperworld_luna_execution_v1.sql
+\ir ../../sql/paperworld_luna_execution_v1.sql
+
 CREATE SCHEMA t;
 CREATE FUNCTION t.as_owner(o uuid) RETURNS void LANGUAGE sql AS $$ SELECT set_config('request.jwt.claim.sub',o::text,false) $$;
 CREATE FUNCTION t.ctl(o uuid,a text) RETURNS jsonb LANGUAGE plpgsql AS $$ DECLARE r jsonb; BEGIN
@@ -295,6 +301,12 @@ DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; r jsonb; i uuid; B
  ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424243,1)->>'usable')::boolean,'stored but not applied: not usable';
  ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424244,1)->>'usable')::boolean,'not digest-verified: not usable';
  ASSERT NOT (public.paperworld_luna_pipeline_stored_v1(o,'luna-data-health.yml',424245,1)->>'usable')::boolean,'older than 48 h: not usable';
+ ASSERT public.paperworld_luna_diagnostic_report_v1(o,'data_health')->>'runId'='424242';
+ ASSERT public.paperworld_luna_diagnostic_report_v1('22222222-2222-4222-8222-222222222222','data_health') IS NULL;
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'data_health')='verified';
+ DELETE FROM public.paperworld_luna_inspections_v1 WHERE run_id=424242;
+ ASSERT coalesce((public.paperworld_luna_diagnostic_report_v1(o,'data_health')->>'runId')::bigint,0)
+  NOT BETWEEN 424243 AND 424245,'stale, unapplied and digest-unverified reports are excluded';
  DELETE FROM public.paperworld_luna_inspections_v1 WHERE run_id BETWEEN 424242 AND 424245;
 END $$;
 
@@ -333,3 +345,23 @@ DO $$ BEGIN
  ASSERT NOT EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='cron'),'no pg_cron needed or created';
 END $$;
 \echo 'Luna L6.1 pipeline SQL OK'
+
+-- L18: owner pipeline controls, per-kind cooldown, private RPCs and immutable read-only mode.
+DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; BEGIN
+ PERFORM t.ctl(o,'disable');
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='unavailable';
+ PERFORM t.ctl(o,'clear_kill');
+ PERFORM t.ctl(o,'enable');
+ DELETE FROM public.paperworld_luna_inspections_v1 WHERE owner_id=o AND kind='app_inspection';
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='claimed';
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='pending';
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'data_health') IN ('claimed','verified');
+ PERFORM t.ctl(o,'kill');
+ ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='unavailable';
+ ASSERT NOT has_function_privilege('authenticated','public.paperworld_luna_diagnostic_claim_v1(uuid,text)','EXECUTE');
+ ASSERT NOT has_function_privilege('anon','public.paperworld_luna_diagnostic_report_v1(uuid,text)','EXECUTE');
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,policy,engine) VALUES(1,'{"executionMode":"read_only"}',NULL);
+ PERFORM t.raises($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1' WHERE id=1$q$,'luna_read_only_engine_denied');
+ PERFORM t.raises($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy='{"executionMode":"task_v1"}' WHERE id=1$q$,'luna_read_only_mode_immutable');
+END $$;
+\echo 'Luna L18 diagnostic and read-only SQL OK'

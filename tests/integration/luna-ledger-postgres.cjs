@@ -81,7 +81,7 @@ const outcomes=createLunaOutcomes({ledger,env:{PAPERWORLD_LUNA_OUTCOMES:'on',PAP
 const settled=async()=>{for(let i=0;i<4;i++){await drainLedgers(5000);await new Promise(r=>setTimeout(r,20))}};
 const id=()=>crypto.randomUUID();
 
-async function chat({agentId='listening-director',thread=TL,message,reply='Synthetic Luna reply.',canDelegate=false,requestId=id(),saveNote=true}){
+async function chat({agentId='listening-director',thread=TL,message,reply='Synthetic Luna reply.',canDelegate=false,requestId=id(),saveNote=true,research=null}){
  const {makeDirectorChat,CONSENT}=require('../../server/director-direct-chat.cjs');
  if(saveNote)say(thread,message);// the app stores the owner's message first (js/cloud.js askDirector)
  const s=sdk([reply,SPEC]);
@@ -89,13 +89,18 @@ async function chat({agentId='listening-director',thread=TL,message,reply='Synth
   guard:{authenticate:async()=>({ownerId:O}),ownsThread:async()=>true},
   memoryLoader:{load:async a=>memoryOf(a.actor,PROJECT[a.actor])},threadRecall:{load:async()=>({text:'',messageCount:0})},
   replyPersistence:{save:async({requestId:r})=>store(r,thread)},
-  taskIntake:{available:async()=>canDelegate,submit:async({requestId:r})=>{
+  taskIntake:{available:async()=>canDelegate,readyInvestigation:async()=>research,submit:async({requestId:r})=>{
    psql("insert into public.paperworld_autonomous_missions_v5(id,owner_id,project_id) values ('"+r+"','"+O+"','listening')");
    return {state:'planned',missionId:r,title:'Synthetic task'}}},
   mattThreadLookup:async()=>TMATT,fetcher,outcomeLedger:ledger,lunaOutcomes:outcomes,budgetVerified:()=>true,clientFactory:s.factory});
  const r=await api.handle({headers:HEADERS,body:JSON.stringify({agentId,threadId:thread,requestId,message,consent:CONSENT})});
  await settled();
  assert.equal(r.status,200,JSON.stringify(r.body));
+ if(research){
+  assert.equal(r.body.aiTurns,1,'an existing authorized turn delivers the evidence');
+  assert.match(s.prompts[0],/LUNA SKILL investigation-diagnosis/);
+  assert.match(s.prompts[0],/"runId":731/);
+ }
  return requestId;
 }
 const runOf=requestId=>q("select r.* from public.paperworld_skill_runs_v1 r where r.owner_id='"+O+"' and (r.result_message_id='"+requestId+"' or r.result_ref_id='"+requestId+"')");
@@ -135,7 +140,7 @@ test('real PostgreSQL: Luna runs, links, verdicts, exact hints and explicit feed
  assert.equal(q("select 1 from public.paperworld_skill_run_hints_v1 where owner_id='"+O+"'").length,1);
 
  // 4. hand-off: reply + task-planning run linked to the real mission; usage split between the two
- const H=await chat({message:'Please hand this over.',reply:'I will hand this over. START_DEVELOPER_TASK',canDelegate:true});
+ const H=await chat({message:'Authorize code changes: fix the concert list.',reply:'I will hand this over. START_DEVELOPER_TASK',canDelegate:true});
  const [rh]=runOf(H).filter(x=>x.turn_kind==='reply');
  const [rp]=q("select * from public.paperworld_skill_runs_v1 where result_ref_id='"+H+"' and turn_kind='task_spec'");
  assert.ok(rh&&rp);
@@ -193,6 +198,25 @@ test('real PostgreSQL: Luna runs, links, verdicts, exact hints and explicit feed
    {surface:'investigation',turn_kind:'investigation_scope',result_ref_kind:'agent_job',result_link_status:'linked'}]);
  assert.deepEqual(q("select o.model_calls from public.paperworld_luna_outcomes_v1 o join public.paperworld_skill_runs_v1 r using(run_id) where r.result_ref_id='"+J+"'"),
   [{model_calls:1},{model_calls:1}],'never the Worker or Matt calls');
+
+ // L18: a completed diagnostic is reviewed on the next authorized Luna turn.
+ // Only the stored Luna message is a result, and artifact provenance does not set verified correctness.
+ const oldSkills=process.env.PAPERWORLD_LUNA_SKILLS;
+ process.env.PAPERWORLD_LUNA_SKILLS='on';
+ try{
+  const reviewTask={missionId:id(),state:'completed',mode:'read_only',goal:'Run Data Health.',
+   title:'Synthetic diagnostic investigation',report:{kind:'diagnostics',verified:true,
+    evidence:{data_health:{kind:'data_health',runId:731,generatedAt:new Date().toISOString(),checks:[]}}}};
+  const reviewId=await chat({message:'What is the status?',research:reviewTask,reply:'I checked the dated report from run #731.'});
+  const [storedReview]=runOf(reviewId);
+  assert.deepEqual([storedReview.surface,storedReview.turn_kind,storedReview.result_author,storedReview.result_kind,storedReview.result_link_status],
+   ['investigation','investigation_review','director','director_reply','linked']);
+  assert.equal(storedReview.skills[0].name,'investigation-diagnosis');
+  const [evidence]=q("select effective_status,verified_correctness,owner_verdict,validator_fail from public.paperworld_luna_evolution_facts_v1 where run_id='"+storedReview.run_id+"'");
+  assert.deepEqual(evidence,{effective_status:'succeeded',verified_correctness:'not_checked',owner_verdict:null,validator_fail:0});
+ }finally{
+  if(oldSkills===undefined)delete process.env.PAPERWORLD_LUNA_SKILLS;else process.env.PAPERWORLD_LUNA_SKILLS=oldSkills;
+ }
 
  // 8. Crow: written exactly as before; still in the Passport/evolution facts; never in Luna's outcomes
  const C=await chat({agentId:'studio-director',thread:TCROW,message:'Write a short synthetic verse.'});

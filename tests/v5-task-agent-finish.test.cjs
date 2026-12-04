@@ -39,7 +39,7 @@ function fixture({minutes,previous={},prTimeline=[],title='Fix concerts',head=HE
    if(u.pathname.endsWith('/paperworld_autonomous_effects_v5'))
     return json(u.searchParams.get('step_id')?[{step_id:steps[1].id,state:'done',confirmed_at:new Date(T0).toISOString()}]:[]);
    if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))
-    return json([{id:mission,owner_id:owner,engine:'v1',project_id:'listening',status:'working',spec,policy:{}}]);
+    return json([{id:mission,owner_id:owner,engine:'v1',project_id:'listening',status:'working',goal:'Authorize code changes: fix the fixture',spec,policy:{lunaExecution:'code_change'}}]);
    if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);
   }
   if(u.hostname==='api.github.com'&&method==='GET'){

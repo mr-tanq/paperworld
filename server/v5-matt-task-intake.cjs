@@ -4,6 +4,10 @@
  * token: this module writes only owner-scoped drafts + trusted SQL RPCs.
  */
 'use strict';
+const {createRepoReader}=require('./listening-repo-reader.cjs');
+const {listeningCategory}=require('./v5-source-fact-worker.cjs');
+const {taskWritesAllowed,ownerAuthority}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {diagnosticKinds,maintenancePlan,protectSpec}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
@@ -21,7 +25,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    headers:{apikey:secret,...(secret.startsWith('eyJ')?
     {Authorization:'Bearer '+secret}:{}),
     Accept:'application/json','Content-Type':'application/json',
-    ...(method==='POST'?{Prefer:'return=representation'}:{})},
+    ...(method!=='GET'?{Prefer:'return=representation'}:{})},
    ...(body===undefined?{}:{body:JSON.stringify(body)})
   });
   if(!response?.ok)throw Error('task_store_unavailable');
@@ -36,15 +40,124 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    Array.isArray(rows[0].live_adapters)&&
    rows[0].live_adapters.includes('copilot_agent');
  }
- async function submit({ownerId,threadId,requestId,directorId,message,modelOutput}={}){
+ const investigationScope=(ownerId,threadId)=>'owner_id=eq.'+ownerId+'&thread_id=eq.'+threadId+
+  '&project_id=eq.listening&policy->>executionMode=eq.read_only';
+ async function readyInvestigation({ownerId,threadId,message}){
+  if(!configured||![ownerId,threadId].every(x=>UUID.test(x||'')))return null;
+  const since=new Date(Date.now()-86400000).toISOString();
+  const expected=diagnosticKinds(message);
+  const scope=expected.length?'&report->kinds=cs.'+encodeURIComponent(JSON.stringify(expected)):'';
+  const [row]=await query('paperworld_autonomous_missions_v5?'+investigationScope(ownerId,threadId)+scope+
+   '&status=eq.completed&report->>kind=eq.diagnostics&report->>reviewedAt=is.null&updated_at=gte.'+since+
+   '&select=id,goal,status,report&order=updated_at.desc&limit=1');
+  const reports=Object.values(row?.report?.evidence||{});
+  if(row?.report?.verified!==true||!reports.length||reports.some(report=>
+   !(Date.parse(report.generatedAt)>Date.now()-48*3600000)))return null;
+  return {missionId:row.id,goal:row.goal,mode:'read_only',
+   state:row.status,title:'Listening Mirror investigation',report:row.report};
+ }
+ async function investigationReviewed({ownerId,threadId,task}){
+  if(!task||task.report?.kind!=='diagnostics'||task.report.verified!==true||
+   ![ownerId,threadId,task.missionId].every(x=>UUID.test(x||'')))return;
+  await query('paperworld_autonomous_missions_v5?'+investigationScope(ownerId,threadId)+
+   '&id=eq.'+task.missionId+'&status=eq.completed&report->>reviewedAt=is.null','PATCH',
+   {report:{...task.report,reviewedAt:new Date().toISOString()}});
+ }
+ async function maintenanceEvidence(message){
+  const packet=await createRepoReader({fetcher}).read(listeningCategory(message));
+  if(packet.readOnly!==true||packet.files.some(file=>! /^[a-f0-9]{40}$/.test(file.sha||'')))
+   throw Error('source_unverified');
+  return {kind:'static_repository',verified:true,repository:packet.repository,ref:packet.ref,
+   files:packet.files.map(({path,sha,lines})=>{
+    const end=lines.length<=2000?lines.length:Math.max(0,lines.lastIndexOf('\n',2000));
+    return {path,sha,excerpt:lines.slice(0,end)};
+   })};
+ }
+ // This execution path has no checkout, shell, mutation adapter or GitHub token.
+ // A durable claim precedes network reads/diagnostics and prevents request replays.
+ async function investigate({ownerId,threadId,requestId,message,token,source}){
+  if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
+   typeof message!=='string'||!message.trim()||message.length>1200)throw Error('task_identity_invalid');
+  const scope=investigationScope(ownerId,threadId)+'&id=eq.'+requestId;
+  const kinds=diagnosticKinds(message);
+  const base={missionId:requestId,projectId:'listening',mode:'read_only',title:'Listening Mirror investigation',goal:message};
+  const mission=missionSpec({id:requestId,ownerId,threadId,projectId:'listening',goal:message});
+  const initial=kinds.length?'verifying':'working';
+  const read=async()=>{const [row]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report');
+   return row?.goal===message?{...base,state:row.status,report:row.report}:null};
+  try{
+   const [created]=await query('paperworld_autonomous_missions_v5','POST',{
+    id:requestId,owner_id:ownerId,thread_id:threadId,project_id:'listening',goal:message,
+    status:initial,policy:{...mission.policy,executionMode:'read_only'},
+    ...(kinds.length?{report:{kind:'diagnostics',kinds,verified:false,diagnosticState:'pending'}}:{})});
+   if(created?.id!==requestId||created.status!==initial)throw Error('investigation_claim_unconfirmed');
+  }catch(error){
+   const existing=await read();
+   if(!existing)throw error;
+   return existing;
+  }
+  if(kinds.length){
+   // The mission is durable before invoking the owner-authenticated pipeline.
+   // Lost HTTP responses never justify a second dispatch.
+   if(typeof token!=='string'||!token)throw Error('diagnostic_owner_missing');
+   let unavailable=false;
+   try{
+    const res=await fetcher(BASE+'/functions/v1/paperworld-luna-health',{
+     method:'POST',redirect:'error',signal:AbortSignal.timeout(49000),
+     headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
+     body:JSON.stringify({action:'diagnostic',kinds})
+    });
+    unavailable=res?.status===401||res?.status===403||(res?.ok&&(await res.json()).state==='unavailable');
+   }catch(_){}
+   if(unavailable){
+    await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.verifying','PATCH',
+     {status:'failed',report:{kind:'diagnostics',kinds,verified:false,diagnosticState:'unavailable'}});
+   }
+   const existing=await read();
+   if(!existing)throw Error('investigation_result_unconfirmed');
+   return existing;
+  }
+  let report,state;
+  try{
+   report=source===undefined?await maintenanceEvidence(message):source;
+   if(!report)throw Error('source_unverified');
+   state='completed';
+  }catch(_){state='failed';report={verified:false,error:'investigation_unavailable'}}
+  const [stored]=await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.working','PATCH',
+   {status:state,report,updated_at:new Date().toISOString()});
+  if(stored?.status!==state||stored.id!==requestId)throw Error('investigation_result_unconfirmed');
+  return {...base,state,report:stored.report};
+ }
+ async function submit({ownerId,threadId,requestId,directorId,message,request=message,modelOutput,token,source}={}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
     !CODING.has(directorId)||typeof message!=='string'||
-    !message.trim()||message.length>1200)throw Error('task_identity_invalid');
+    !message.trim()||message.length>1200||typeof request!=='string'||!request.trim()||request.length>1200)throw Error('task_identity_invalid');
+  const luna=directorId==='listening-director';
+  // A0: the owner's current message is interpreted once, here. Every later stage enforces this stored decision.
+  // Joey keeps his standing hand-off (this call means his Director or Matt's router chose the Developer).
+  // `request` is the owner's CURRENT message; `message` may add earlier owner context for the Developer's brief.
+  const authority=ownerAuthority(request,{directorId,routed:!luna});
+  const mode=authority.mode;
+  if(!luna&&!authority.writes)return {state:'analysis_only'};
+  if(mode==='read_only')return investigate({ownerId,threadId,requestId,message,token});
+  if(!authority.writes)return {state:'analysis_only'};
   if(!await available())return Object.freeze({state:'disabled'});
-  const projectId=directorId==='listening-director'?'listening':'pokemon';
-  // Never take a project ID, owner, repository, roles or permissions from AI.
-  const spec=parseModelSpec(modelOutput,{projectId,directorId});
-  const scope='select=id,owner_id,thread_id,project_id,goal,status,spec';
+  const projectId=luna?'listening':'pokemon';
+  // Luna's maintenance check becomes code only when her planner names a concrete fault. A quoted line that
+  // matches the fetched file is provenance for that claim, never proof that the diagnosis is right: the
+  // Developer's regression test and trusted verification decide that.
+  const finding=luna&&mode==='maintenance'?maintenancePlan(modelOutput,source):null;
+  if(luna&&mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,token,source});
+  let spec;
+  try{spec=protectSpec(parseModelSpec(finding?.spec||modelOutput,{projectId,directorId}),authority,finding)}
+  catch(error){
+   if(luna&&mode==='maintenance')return investigate({ownerId,threadId,requestId,message,token,source});
+   throw error;
+  }
+  const execution={...(luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
+   {lunaExecution:'code_change'}):{}),
+   authority:{...authority,...(finding?{finding:{problem:finding.problem,provenance:finding.reference,diagnosis:'unverified'}}:{})}};
+  const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
   const lookup=async()=>{
    const rows=await query('paperworld_autonomous_missions_v5?'+
     scope+'&id=eq.'+requestId+'&limit=1');
@@ -52,7 +165,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   };
   const acknowledge=existing=>Object.freeze({
    state:existing.status==='draft'?'planned':existing.status,
-   missionId:requestId,projectId,title:existing.spec?.title||spec.title,
+   missionId:requestId,projectId,mode:luna?'code_change':undefined,report:existing.report,title:existing.spec?.title||spec.title,
    autoMerge:false,autoDeploy:false,replayed:true
   });
   let prior=await lookup();
@@ -60,6 +173,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    if(prior.owner_id!==ownerId||prior.thread_id!==threadId||
     prior.project_id!==projectId||prior.goal!==message)
     throw Error('task_replay_scope_conflict');
+   if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
    if(prior.status!=='draft'&&prior.status!=='planned')
     return acknowledge(prior);
   }
@@ -71,7 +185,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     const created=await query('paperworld_autonomous_missions_v5','POST',{
      id:mission.id,owner_id:ownerId,thread_id:threadId,
      project_id:mission.projectId,goal:mission.goal,status:'draft',
-     policy:mission.policy});
+     policy:{...mission.policy,...execution}});
     if(!Array.isArray(created)||created.length!==1||
       created[0].id!==requestId||created[0].owner_id!==ownerId||
       created[0].thread_id!==threadId||created[0].status!=='draft')
@@ -82,6 +196,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     prior=await lookup();
     if(!prior||prior.owner_id!==ownerId||prior.thread_id!==threadId||
      prior.project_id!==projectId||prior.goal!==message)throw err;
+    if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
     if(prior.status!=='draft'&&prior.status!=='planned')
      return acknowledge(prior);
    }
@@ -105,15 +220,15 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     ['queued','running','working','verifying','completed','paused_budget','needs_you'].includes(after.status))
     return acknowledge(after);
    return Object.freeze({
-   state:'planned',missionId:requestId,projectId,title:spec.title,
+   state:'planned',mode:luna?'code_change':undefined,missionId:requestId,projectId,title:spec.title,
    message:'The task is planned but not queued. No Worker started.',
    autoMerge:false,autoDeploy:false});
   }
-  return Object.freeze({state:'queued',missionId:requestId,projectId,
+  return Object.freeze({state:'queued',mode:luna?'code_change':undefined,missionId:requestId,projectId,
    directorId,title:spec.title,acceptance:spec.acceptance,
    requiredTests:spec.requiredTests,repository:spec.repository,
    autoMerge:false,autoDeploy:false});
  }
- return Object.freeze({available,submit});
+ return Object.freeze({available,submit,investigate,maintenanceEvidence,readyInvestigation,investigationReviewed});
 }
 module.exports=Object.freeze({makeMattTaskIntake});

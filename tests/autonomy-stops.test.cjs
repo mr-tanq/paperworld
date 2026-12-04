@@ -48,8 +48,8 @@ function sweepFake({policy={},project='listening',enabled=true}={}){
   if(url.includes('paperworld_autonomous_missions_v5')){
    if(m==='POST'){created={...JSON.parse(o.body)};return json([created])}
    const q=new URL(url).searchParams;
-   if(q.get('status')==='in.(needs_you,failed)')return json([{id:MID,owner_id:OWNER,thread_id:THREAD,goal:'g',project_id:project,
-    status:'needs_you',spec:SPEC,policy,last_error:'effect_requires_reconciliation'}]);
+   if(q.get('status')==='in.(needs_you,failed)')return json([{id:MID,owner_id:OWNER,thread_id:THREAD,goal:'Authorize code changes: fix the fixture',project_id:project,
+    status:'needs_you',spec:SPEC,policy:{lunaExecution:'code_change',...policy},last_error:'effect_requires_reconciliation'}]);
    if(q.get('id'))return json(created&&q.get('id')==='eq.'+created.id?[{id:created.id,status:'draft'}]:[]);
   }
   return json([]);};

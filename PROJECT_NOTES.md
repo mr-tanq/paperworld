@@ -1979,3 +1979,64 @@ Details, activation sequence and rollback: `docs/LUNA_INTELLIGENCE_STAGE3.md`.
 - **Gates at the DB boundary.** The Director gate is checked inside the observe, rollback-propose and submit RPCs (`director_disabled`, mapped to 403). This is tested with the gate closed mid-request. Crow is unchanged.
 - **Evaluation integrity.** A fail that becomes inconclusive is unresolved, not fixed. An inconclusive required check blocks release review.
 - **Daily-idea brief.** It is now a hash of the approved memory, not the week.
+
+## L18 — Luna autonomy and execution safety
+
+- Production read-only audit of `e952a859-603c-474f-920b-cd6aa8ece0c8` found `task_v1` in `working`, one Copilot session reserved, and verification and reporting still pending at the initial lookup. The effect ledger confirms [issue #78](https://github.com/mr-tanq/concerts/issues/78) was created and assigned to Copilot. GitHub confirms [draft PR #79](https://github.com/mr-tanq/concerts/pull/79), branch `copilot/investigation-listening-mirror`, and one commit at `758d773`, with zero changed files. No production state was changed during the audit.
+- Before L18, Matt's semantic `build` route or Luna's `START_DEVELOPER_TASK` marker selected the task planner. Intake validated the repository and writable bounds, then `paperworld_v5_plan_task` and `paperworld_v5_queue_task` produced five leased steps. The dispatcher could create an issue, assign Copilot, wait for a PR, verify it, and report or merge under its existing controller. The contradictory fix promise came from hardcoded text in both Messenger handlers.
+- Luna uses the existing standing owner authorization, semantic project routing, and task controller. An actionable fix request can go straight to the bounded Developer workflow. A maintenance check first reads the allowlisted source. The planner can hand off a fix when it identifies a concrete fault and quotes an exact source line the server verifies against the fetched blob. If the evidence does not establish a repair, the request stays read-only. Source evidence cannot establish a live incident. Opinions and ambiguous requests have no coding authority. No authorization phrase or additional owner confirmation is required.
+- The server persists the execution mode and checks it against the original goal before dispatch, reconciliation, retries, or redo. Explicit read-only language and diagnostic requests override any model routing or marker. Legacy tasks with a clear repair request can continue, and historical CI repairs need verifiable watcher provenance. Ambiguous legacy rows, unconfirmed maintenance, and the audited mission and its retries or redos remain blocked. The watcher’s existing CI project allowlist and limits are unchanged. An already assigned external agent requires separate operator action.
+- Read-only missions use their own persisted mode and never enter an execution engine. The investigative client reads allowlisted Listening Mirror files using token-free GitHub GETs and supplies bounded, untrusted excerpts and blob identities to the existing Luna turn. This evidence is static. A failed read or unconfirmed database write is reported without a Developer fallback. The Messenger uses persisted state for acknowledgements.
+- One request can include Data Health and App Inspector. The mission stores the requested kinds and starts in `verifying`. A deferred L4 ingestion trigger reconciles applied, digest-verified evidence from the configured owner, including the report's stored checks. Partial evidence leaves the mission pending. The existing L6.1 attempt also looks for completed on-demand workflow runs when it has capacity, within the same revision, ingest gate and deadline. It does not change the cron or daily workflow states. An unresolved mission can expire after 36 hours at the next reconciliation.
+- Verified evidence is available on the mission as soon as ingestion commits. Luna sees it on the next owner-authorized Luna turn in the same thread, or immediately if all reports were already available. No reconciliation step opens a model session. Luna reviews the evidence with the existing `investigation-diagnosis` skill when the skill flag allows it. The saved reply is linked as Luna's investigation review, including when Matt delivers her words. The ledger records technical outcome and validator codes. Artifact provenance never sets `verified_correctness` for Luna's analysis, and Matt summaries remain excluded from Luna's evolution evidence.
+- Authorization audit. The existing configured owner session, L6.1 trigger credential, and GitHub read access for `GITHUB_COPILOT_USER_TOKEN` suffice for report lookup, scheduled collection and verified ingestion. No new credential is required for those operations. GitHub's workflow dispatch endpoint requires Actions write access to `mr-tanq/paperworld`. The documented ingestion grant establishes read access, and the task-engine permissions on other repositories do not establish this write grant. Deployments with a credential already approved for these workflows and their runner budget can configure it as `PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN`. There is no automatic fallback to the ingestion credential and no permission expansion. A new credential or additional runner spend needs separate approval. Without the optional credential, a pending mission waits for evidence from the existing scheduled or manual ingestion path.
+- Deployment order after review and separate authorization. Pause v1 dispatch while replacing the task dispatcher and assess any already-started external agents. Apply `sql/paperworld_luna_execution_v1.sql` after the L4/L6.1 stack and `sql/paperworld_luna_execution_ledger_v1.sql` after skill ledger v10. Deploy `paperworld-task-dispatch` before restarting v1, then deploy `paperworld-luna-health` with its existing `verify_jwt=false` configuration and deploy Render/Messenger. Leave `PAPERWORLD_LUNA_DIAGNOSTICS` unset for initial deployment. Set it to `on` on the Health Edge Function for verified report reuse and existing-pipeline reconciliation. Keep Luna proposals and A/B locked.
+- Rollback. Unset `PAPERWORLD_LUNA_DIAGNOSTICS` and remove its optional dispatch credential to stop new on-demand requests. Keep the write guard active or disable v1 dispatch before rolling back its code. To revert L18 diagnostics storage behavior, remove the deferred `paperworld_luna_reconcile_on_ingest_v1` trigger after disabling L18 delivery. The optional RPCs and receipts can remain inert. Keep the read-only mission trigger while read-only records exist. The ledger link change can remain in place for reviews already stored.
+
+## 2026-12-04 — Shared Autonomy V1, stage A0: #384 stabilisation (built, not applied, not deployed)
+
+The roadmap is approved: A0 hardening, A1 Shared Authority Contract, A2 Bounded Evidence Discovery, A3 Autonomous Execution Loop (Luna and Joey) and A4 village-wide integration. Only A0 is implemented, on the existing V5 Mission Engine. Dependencies, acceptance criteria, invariants, rollout and rollback for every stage are in `docs/SHARED_AUTONOMY_V1.md`.
+
+**A durable decision.** `ownerAuthority()` in `supabase/functions/paperworld-task-dispatch/luna-mode.mjs` interprets the owner's current message once, at intake. The result is stored as `policy.authority`:
+
+    {v:1, mode, writes, basis, protectedPaths[, finding]}
+
+- `taskWritesAllowed()` enforces only stored decisions and provenance in the dispatcher, recovery, retry, redo and the mission API. It never re-reads the goal for new missions.
+- `sql/paperworld_execution_authority_v1.sql` validates the decision and makes it immutable. It also prevents a non-write decision, or a protected path, from being planned into `engine='v1'`.
+
+**Audit counterexamples fixed.**
+- A whole-repository restriction is read-only: "leave the repository exactly as it is".
+- A scoped restriction ("without touching the CI configuration") protects `.github/` and keeps the repair.
+- "Get the Archive tab working again" is a repair request.
+- Joey's "investigate … and fix it" reaches the Developer through direct chat and through Matt.
+- Owner routines are accepted on their provenance after `queue_task` sets `task_v1`.
+- Maintenance no longer depends on the three-file reader.
+- A matching quote is recorded as provenance, with the diagnosis marked `unverified`. The task must include a reproducing test.
+- Each case is tested in English, Greek and Greeklish.
+- Joey's authority comes from the current message only. Earlier owner context may still appear in the brief.
+
+**Kept from L18.** Immutable read-only missions, verified diagnostic receipts, Data Health and App Inspector reconciliation, acknowledgements, the legacy-mission block, budgets, permissions and project isolation. Skills, goldens, the Outcome Ledger and evolution are unchanged.
+
+**Legacy rows.** Rows from before A0 have no stored decision. They get one conservative reading with the same intake rules; A1's reviewed backfill will remove this.
+
+**Activation.** Pause v1 dispatch, apply the L18 SQL and then `paperworld_execution_authority_v1.sql`, deploy `paperworld-task-dispatch`, then Render. No flags, credentials or schedules are needed.
+
+**Rollback.** Revert the code, or drop the trigger after disabling A0 intake. Stored decisions remain inert data.
+
+**Final A0 review (restriction handling).** `requestRestrictions()` now parses each restriction's whole object (until the next instruction) and classifies every list item:
+- the whole repository, or an unclear object → read-only;
+- a known area → protected path;
+- an exact path the owner named → protected exact path;
+- a product requirement or engine guarantee → no restriction;
+- anything else, or an unsafe path → fail closed and recorded as unresolved.
+
+Results on the review's counterexamples:
+- "without touching scripts and tests" protects both areas.
+- "do not write any files" is read-only.
+- Unknown targets such as "the database schema" no longer become unrestricted writes.
+
+Exact protected files are enforced on the PR's changed files, and "do not merge" is stored as `noMerge` and overrides auto-merge. The systematic tests are in `tests/shared-autonomy-a0-restrictions.test.cjs`.
+
+**Final targeted A0 review.**
+- Protected paths now cover their descendants with or without a trailing slash. `js/vendor` covers `js/vendor/…`, while `js/vendor.js` stays writable. One shared rule, `pathCovers`, is used at intake, in `taskWritesAllowed`, in the SQL trigger and in the PR file check.
+- Maintenance fixes always keep the regression-test criterion. Its slot is reserved, and owner criteria are folded rather than dropped. The plan is refused if they do not fit, and SQL refuses a finding without the criterion.

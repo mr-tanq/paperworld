@@ -44,11 +44,14 @@ CREATE TABLE auth.users(id uuid PRIMARY KEY);
 INSERT INTO auth.users VALUES ('${OWNER}');
 GRANT USAGE ON SCHEMA auth TO authenticated,service_role; GRANT EXECUTE ON FUNCTION auth.uid() TO authenticated,service_role;
 GRANT USAGE ON SCHEMA public TO authenticated,service_role;
+CREATE TABLE public.paperworld_autonomous_missions_v5(id int PRIMARY KEY, policy jsonb NOT NULL, engine text,
+ owner_id uuid,project_id text,status text,report jsonb,created_at timestamptz not null default now(),updated_at timestamptz);
 CREATE TABLE public.paperworld_agent_threads(id uuid PRIMARY KEY,owner_id uuid NOT NULL,agent_id text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid NOT NULL,owner_id uuid NOT NULL,role text NOT NULL,content text NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
 \\i sql/paperworld_luna_health_v1.sql
 \\i sql/paperworld_luna_monitor_v1.sql
-\\i sql/paperworld_luna_pipeline_v1.sql`);
+\\i sql/paperworld_luna_pipeline_v1.sql
+\\i sql/paperworld_luna_execution_v1.sql`);
  const asOwner=q=>psql(`begin; select set_config('request.jwt.claim.sub','${OWNER}',true); set local role authenticated; ${q}; commit;`);
 
  // ---------- synthetic reports and GitHub (today's scheduled runs, real clock) ----------
@@ -75,6 +78,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
   if(rpc){
    const b=JSON.parse(init.body);
    const sql={
+    paperworld_luna_reconcile_diagnostics_v1:()=>`select public.paperworld_luna_reconcile_diagnostics_v1(${lit(b.p_owner)}::uuid)`,
     paperworld_luna_pipeline_begin_v1:()=>`select public.paperworld_luna_pipeline_claim_v1(${lit(b.p_owner)}::uuid,${lit(day+'T'+simulated+':00Z')}::timestamptz)`,
     paperworld_luna_begin_ingest_v1:()=>`select public.paperworld_luna_begin_ingest_v1(${lit(b.p_owner)}::uuid)`,
     paperworld_luna_ingest_v1:()=>`select public.paperworld_luna_ingest_v1(${lit(b.p_owner)}::uuid,${lit(JSON.stringify(b.p_meta))}::jsonb,${lit(JSON.stringify(b.p_report))}::jsonb)`,
@@ -100,7 +104,7 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
   if((r=/^\/actions\/artifacts\/(\d+)\/zip$/.exec(p)))return {ok:false,status:302,headers:{get:k=>k==='location'?'https://storage.blob.core.windows.net/a/'+encodeURIComponent(fileOfRun(+r[1]-100)):null}};
   return j(404,{});
  };
- const env={PAPERWORLD_OWNER_ID:OWNER,PAPERWORLD_DISPATCH_TRIGGER_SECRET:SECRET,SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36)};
+ const env={PAPERWORLD_OWNER_ID:OWNER,PAPERWORLD_LUNA_DIAGNOSTICS:'on',PAPERWORLD_DISPATCH_TRIGGER_SECRET:SECRET,SUPABASE_SERVICE_ROLE_KEY:'eyJ'+'x'.repeat(40),GITHUB_COPILOT_USER_TOKEN:'ghp_'+'y'.repeat(36)};
  const {createLunaHealth}=await import('../supabase/functions/paperworld-luna-health/index.mjs');
  const fn=createLunaHealth({environment:k=>env[k],fetcher});
  // What the wake-up sends (paperworld_luna_pipeline_wakeup): the trigger secret and the fixed body.
@@ -122,6 +126,10 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  // 1. The owner's separate approval (SQL control as the signed-in owner).
  asOwner(`select public.paperworld_luna_pipeline_control_v1('enable')`);
 
+ psql(`insert into public.paperworld_autonomous_missions_v5(id,policy,owner_id,project_id,status,report)
+ values (1,'{"executionMode":"read_only"}','${OWNER}','listening','verifying',
+ '{"kind":"diagnostics","kinds":["data_health","app_inspection"],"verified":false,"diagnosticState":"pending"}')`);
+ const mission=()=>JSON.parse(psql('select to_jsonb(m) from public.paperworld_autonomous_missions_v5 m where id=1'));
  // 2. 06:07 — L2 completed, L3 still running: L2 is verified + stored, L3 waits; day stays open.
  w=await wake();
  assert.equal(w.due,true);assert.equal(w.status,200,JSON.stringify(w.body));
@@ -129,6 +137,9 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  assert.deepEqual(w.body.usable,{data_health:true,app_inspection:null},'re-read from L4: applied, digest-verified, fresh');
  let d=dayRow();assert.deepEqual([d.state,d.attempts,d.data_health,d.data_health_run_id,d.app_inspection],['waiting',1,'stored',9301,'running']);
  assert.equal(psql(`select string_agg(kind||':'||event,',' order by kind) from public.paperworld_luna_inspections_v1`),'data_health:schedule');
+ assert.equal(mission().status,'verifying');
+ assert.equal(mission().report.verified,false);
+ assert.deepEqual(Object.keys(mission().report.evidence),['data_health']);
  assert.ok(!calls.some(c=>c.url.includes('/actions/runs/9302/')),'a run that has not completed is never read further');
 
  // 3. 06:20 — the same wake-up again too soon: deduplicated by the database, no GitHub request.
@@ -156,6 +167,13 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
  d=dayRow();assert.deepEqual([d.state,d.attempts,d.app_inspection_run_id,d.data_health_usable,d.app_inspection_usable],['done',3,9302,true,true]);
  assert.equal(psql(`select string_agg(kind||':'||event||':'||applied,',' order by kind) from public.paperworld_luna_inspections_v1`),'app_inspection:schedule:true,data_health:schedule:true');
 
+ const completed=mission();
+ assert.equal(completed.status,'completed');
+ assert.equal(completed.report.verified,true);
+ assert.equal(completed.report.evidence.app_inspection.runId,9302);
+ assert.equal(completed.report.evidence.data_health.runId,9301);
+ assert.ok(completed.report.evidence.app_inspection.checks.length>0,'deferred reconciliation sees stored check rows');
+ assert.ok(calls.every(call=>!call.url.endsWith('/dispatches')),'the scheduler never dispatches');
  // 5. 07:37 — the day is done: no more attempts.
  simulated='07:37';w=await wake();assert.deepEqual(w.body,{state:'not_due',reason:'day_done'});
 

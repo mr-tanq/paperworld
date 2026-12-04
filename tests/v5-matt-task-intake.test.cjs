@@ -39,7 +39,7 @@ function setup({engine='v1',enabled=true,queue=true}={}){
  const intake=makeMattTaskIntake({fetcher,enabled:()=>enabled,
   secret:'sb_secret_synthetic_in_test_123456789012345'});
  const args={ownerId:OWNER,threadId:THREAD,requestId:REQUEST,
-  directorId:'listening-director',message:'Improve the festival recommendations',
+  directorId:'listening-director',message:'Authorize code changes: improve the festival recommendations',
   modelOutput:MODEL};
  return {intake,args,calls};
 }
@@ -105,7 +105,7 @@ test('request replay cannot cross ownership, thread, or goal boundaries',async()
  for(const modified of [
   {...args,ownerId:'44444444-4444-4444-8444-444444444444'},
   {...args,threadId:'55555555-5555-4555-8555-555555555555'},
-  {...args,message:'Change a different feature'}])
+  {...args,message:'Authorize code changes: change a different feature'}])
   await assert.rejects(intake.submit(modified),/task_replay_scope_conflict/);
  assert.equal(calls.filter(x=>x.method==='POST').length,3);
 });

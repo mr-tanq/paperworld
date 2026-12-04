@@ -1553,4 +1553,5 @@ DO $$ DECLARE e text;R constant uuid:='d9d9d9d9-0000-4000-8000-00000000000d';O1 
   =row('useful'::text,'not_applicable'::text,false);
  ASSERT (SELECT owner_verdict FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id=R) IS NULL,'never Luna satisfaction';
 END $$;
+\ir ../../sql/paperworld_luna_execution_ledger_v1.sql
 SELECT 'skill ledger sql ok';

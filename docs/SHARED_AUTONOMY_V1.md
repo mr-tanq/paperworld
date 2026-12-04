@@ -1,0 +1,304 @@
+# Paperworld Shared Autonomy V1
+
+Status: roadmap approved. **A0 is implemented** in PR #384 (`codex/l18-luna-execution-safety`). It is not
+applied, deployed or activated. A1–A4 are design only.
+
+**Goal.** Shared autonomy across every Director, Worker, project and feature. Today the work centres on Luna and
+TicketSwap; the roadmap generalises it. The owner states what they want in their own words. Work the owner has
+already authorised runs without special phrases or repeated confirmations. Every write stays bounded, verified and
+reversible.
+
+**One engine.** Everything reuses the V5 Mission Engine:
+- missions, steps, effects and leases (`paperworld_autonomous_*_v5`);
+- `paperworld_v5_plan_task`, `paperworld_v5_queue_task` and the `paperworld-task-dispatch` Edge Function;
+- the trusted verification workflow, the existing budgets and the sha-guarded merge rules.
+
+No stage adds a parallel execution engine.
+
+| Stage | Name | Depends on | Status |
+|---|---|---|---|
+| A0 | Stabilisation and hardening of PR #384 | #383 (L17), L18 | implemented, OFF/unapplied |
+| A1 | Shared Authority Contract | A0 | design only |
+| A2 | Bounded Evidence Discovery | A0, A1 | design only |
+| A3 | Autonomous Execution Loop across Luna and Joey | A1, A2 | design only |
+| A4 | Village-wide integration: Crow, Dave, James, Mike | A1, A3 | design only |
+
+## Security invariants (all stages)
+
+1. **Only the owner grants write authority.** The grant comes from the authenticated owner's current message, or
+   from a standing owner decision with server-side provenance: a configured routine, or a verified CI initiative.
+   None of the following ever grants writes:
+   - model output or a task marker;
+   - a historical message;
+   - a spec, or a Worker's report.
+2. **Interpret once, enforce everywhere.** Natural language is interpreted once, at intake. The decision is stored
+   on the mission (`policy.authority`) and cannot be changed afterwards. Dispatch, recovery, retries, redo and the
+   database enforce that stored decision. They do not interpret the goal text again.
+3. **Restrictions win.** A restriction on the whole repository makes the request read-only. A restriction on one
+   area protects that area. Any other constraint is passed to the Developer as a requirement. When a restriction
+   cannot be mapped safely, the system fails closed.
+4. **Read-only stays read-only.** A read-only mission never enters an execution engine. Its mode cannot be changed
+   (L18 trigger).
+5. **Provenance is not correctness.** A quoted source line, an artifact digest or a verified report proves where
+   evidence came from. It does not prove that a diagnosis is right. Correctness comes from reproducing tests and
+   trusted verification. Luna's analysis never sets `verified_correctness` from provenance.
+6. **Existing limits are unchanged.** Budgets, Copilot session caps, per-project path policy, project isolation,
+   `noAutoMerge`/`noAutoDeploy`, the sha-guarded merge and the auto-merge switch all stay as they are.
+7. **Skills and evolution are untouched.** This covers Crow and Luna Skills, the Outcome Ledger, evolution
+   thresholds, proposal gates and A/B locks.
+8. **Nothing turns on by itself.** No stage turns on schedules, cron, monitoring, new credentials, paid calls or
+   permissions. Each activation is a separate owner decision.
+
+---
+
+## A0 — Stabilisation and hardening of PR #384 (implemented)
+
+A0 keeps the valuable parts of L18:
+- immutable read-only missions and verified diagnostic receipts;
+- Data Health and App Inspector reconciliation;
+- accurate Messenger acknowledgements;
+- protection against the unsafe legacy mission `e952a859…`.
+
+It fixes the eight merge blockers from the architecture audit.
+
+### What changed
+
+| # | Audit counterexample | Fix |
+|---|---|---|
+| 1 | "Fix the Archive tab, but leave the repository exactly as it is" allowed code changes | Restrictions are parsed with their object. "Leave the repository/code/files as it is" (also "άφησε το repository ακριβώς όπως είναι", "afise to repository akrivws opws einai") is a whole-repository restriction, so the request is read-only. |
+| 2 | "Fix the Archive tab without touching the CI configuration" became fully read-only | A restriction on a recognised area becomes a **protected path**. CI → `.github/`. The other areas are tests, css, server, workers, scripts, scenes and js. Intake removes the protected area from the writable scope and writes "Owner restriction: do not modify …" into the brief. The DB trigger refuses any plan whose scope contains a protected path. Constraints that do not name an area ("without changing the layout") are product requirements, not repository restrictions. |
+| 3 | "Can you get the Archive tab working again?" became conversation | Requests to restore something count as repair requests: "get/make … working again", "να δουλεύει ξανά", "na douleuei ksana", "bring … back", "επανέφερε". An explicit prefix such as "Authorize code changes:" is still honoured, but never required. |
+| 4 | Joey's "Investigate why the battle scene freezes and fix it" was blocked | A repair verb after "and/και/kai" counts as a repair request. Joey's hand-off is removed only by a whole-repository restriction or a diagnostic request, not by the word "investigate". Matt's route plans Joey's explicit repairs even when the router chose `investigate`. Joey's brief may carry earlier owner context, but authority comes from the current message only (`request`). |
+| 5 | Owner-authorised Listening Mirror routines queued, then the dispatcher denied them | `paperworld_v5_queue_task` rewrites `executionMode` to `task_v1`, and the routine goal ("Έλεγξε…") never read as a code change. Routine missions are now accepted on their **provenance**: `source='routine'`, a routine UUID, the scheduled slot and a coding project. Their wording is never read. |
+| 6 | Maintenance depended on a three-file reader with 2,000-character excerpts | The reader is now optional planning context, not a gate. Luna can hand off maintenance without it. A finding may name a fault anywhere inside the project's allowed paths. Better discovery is A2. |
+| 7 | A matching quoted line was treated as diagnostic correctness | A citation is optional. When present it must match the fetched blob (`source_line_match`); a fabricated citation refuses the whole finding. The decision records `finding.diagnosis='unverified'`. The task gains the acceptance criterion "An automated test reproduces the reported fault and passes after the fix" and a "Reported fault (unverified)" brief. Correctness is decided by the Developer's test and trusted verification. |
+| 8 | Dispatch re-interpreted natural-language goals | `ownerAuthority()` runs once at intake. Its result `{v:1,mode,writes,basis,protectedPaths[,finding]}` is stored in `policy.authority`. `taskWritesAllowed()` reads only stored decisions and provenance: authority, routine, CI initiative, read-only/finding/legacy blocks. `sql/paperworld_execution_authority_v1.sql` makes the decision well-formed, immutable, and binding on `engine='v1'`. Rows created before A0 get one conservative reading with the same intake rules; this is documented as the only legacy fallback. |
+
+### Owner restrictions (final A0 review)
+
+`requestRestrictions()` handles restrictions by structure, not by a list of fixed phrases. It recognises three
+kinds of restriction:
+- a negated write verb: touch, change, modify, edit, write, delete, rename, commit or push, and their Greek and
+  Greeklish forms;
+- a "no changes / χωρίς αλλαγές / xoris allages" noun;
+- "leave/keep X as it is / άφησε X όπως είναι / afise X opws einai".
+
+For each restriction it:
+1. Takes the **whole object**, up to the end of the sentence or the start of a new instruction. In "… and fix the
+   tab", "…, just fix the bug" and "… και φτιάξε" the new instruction is never part of the object.
+2. Splits the object into list items: `,`, and, or, nor, και, ή, ούτε, kai, oute.
+3. Classifies **every** item:
+
+| Item | Effect |
+|---|---|
+| The whole repository: code, files, anything, κώδικας, αρχεία, τίποτα, kodikas, arxeia, tipota | Read-only |
+| An unclear object ("it", "αυτό", "to") | Read-only. The scope cannot be established |
+| A known area: CI, tests, css, server, workers, scripts, scenes, js | That area becomes a protected path |
+| An exact path the owner named (`js/archive.js`, `package.json`, `js/vendor/`), stored in lowercase | That exact path becomes a protected path |
+| A product requirement or minimal-change wording: layout, behaviour, "how X works", "anything else", "τίποτα άλλο" | Goes into the brief only. Writes stay authorised |
+| Something the engine already guarantees: main, production, secrets, deploy | Nothing to add |
+| Anything else, or an absolute or `..` path | **Fails closed** (read-only) and is recorded in `unresolved` |
+
+The protection is enforced at three levels:
+- Intake removes from the writable scope every entry that lies inside a protected directory or equals a protected
+  file.
+- The SQL trigger refuses such a plan.
+- The dispatcher refuses a pull request that changes a protected file or directory (case-insensitive), even when it
+  sits inside a writable directory. The issue brief and the retry brief list the protected paths.
+
+"Do not merge" is stored as `noMerge:true`. It outranks the global auto-merge switch without removing write
+authority. Tests: `tests/shared-autonomy-a0-restrictions.test.cjs`. It covers every combination of 1–3 areas
+joined with and/or, in English, Greek and Greeklish; separate clauses; explicit write prohibitions; unknown and
+unsafe targets; exact paths and the PR file check; preserved autonomy; and `noMerge`.
+
+**Protected path matching (one rule everywhere).** A protected path covers itself and everything beneath it, whether
+or not the owner wrote a trailing slash. `js/vendor` is treated as both a file and a directory, so it covers
+`js/vendor` and `js/vendor/a/b.js`; `js/vendor.js` is a sibling and stays writable. The same rule (`pathCovers`)
+applies at every enforcement point:
+- intake (`protectSpec`);
+- the stored-authority check (`taskWritesAllowed`);
+- the SQL trigger (`rtrim(...,'/')` comparison);
+- the pull request's changed files (`assertScopedChanges`).
+
+**Regression-test criterion for maintenance fixes.**
+- The planner is asked for at most 4 acceptance criteria, and the server always adds the regression-test criterion
+  in the fifth slot.
+- If the planner still returns five, adjacent owner criteria are folded (shortest pair first, joined with "; ")
+  so that none is lost.
+- If they cannot be folded within 240 characters, the plan is refused and the request stays a read-only
+  investigation.
+- The SQL trigger refuses to plan a mission whose authority carries a `finding` without that criterion
+  (`execution_authority_regression_test`).
+
+### Request modes
+
+`lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.
+
+| Mode | Meaning | Luna | Joey |
+|---|---|---|---|
+| `read_only` | Restriction on the whole repository, or an explicit Data Health / App Inspector request | Durable read-only investigation (L18) | Analysis only |
+| `code_change` | The owner asked for a change or repair (fix / repair / restore / build / "get it working again" / "investigate … and fix it") | Developer task | Developer task (marker or route) |
+| `maintenance` | A check of a reported problem ("TicketSwap is broken, can you check it?") | Developer task only if her planner names a concrete fault; otherwise read-only investigation | Standing hand-off as before L18 (marker or route) |
+| `conversation` | No work requested (opinions, open suggestions, complaints without a request) | Chat | Chat, unless Joey's Director or Matt's router hands it off |
+
+### Acceptance criteria (met)
+
+- Every audit counterexample has a regression test in English, Greek and Greeklish:
+  - `tests/shared-autonomy-a0.test.cjs`;
+  - Joey through Matt: `tests/v5-matt-task-messenger.test.cjs`;
+  - the real dispatcher: `tests/v5-task-dispatcher.test.cjs`;
+  - PostgreSQL: `tests/sql/paperworld-phase5-routines-integration.sql`.
+- Stored decisions are enforced in both directions:
+  - a write decision dispatches, whatever its goal says;
+  - a read-only decision never does, whatever its goal says.
+  - Protected paths, malformed and unknown-version decisions, read-only modes, finding tasks and the audited legacy
+    mission (including its retries and redos) are always refused.
+- Real `plan_task`/`queue_task` on PostgreSQL. A write decision survives the queue's policy merge byte for byte. A
+  read-only decision cannot enter `engine='v1'`. A protected path cannot be planned. The decision cannot be changed,
+  removed, or added to an older row.
+- All L18 tests still pass:
+  - immutable read-only missions and diagnostic receipts;
+  - reconciliation;
+  - acknowledgements;
+  - the legacy block.
+- No change to Crow or Luna goldens, skills, the Outcome Ledger, evolution or proposal gates.
+
+### Rollout (owner only, after review)
+
+1. Pause v1 dispatch (`dispatch_enabled=false`). Assess any external agent that has already started.
+2. Apply the L18 SQL as documented in PROJECT_NOTES (L18 section). Then apply
+   `sql/paperworld_execution_authority_v1.sql` after the V5 Task Engine and L18 SQL.
+3. Deploy `paperworld-task-dispatch` (it includes `luna-mode.mjs`), then Render/Messenger.
+4. Re-enable v1 dispatch. Routines keep running under `routines_start_work`.
+
+No flag is added. A0 tightens and fixes existing paths only.
+
+### Rollback
+
+- **Code.** Revert the PR commits for `luna-mode.mjs`, intake, chat and delegation. Missions that already store
+  `policy.authority` remain valid data.
+- **Database.** Drop the trigger with `drop trigger if exists paperworld_execution_authority_v1 on
+  public.paperworld_autonomous_missions_v5; drop function if exists public.paperworld_execution_authority_v1();`.
+  Disable A0 intake first, so no write decision is planned without its database guard.
+- **Fast stop.** Set `dispatch_enabled=false`, as for any Task Engine issue.
+
+---
+
+## A1 — Shared Authority Contract (next; not implemented)
+
+**Purpose.** Lift the A0 decision into one versioned contract that every Director and Worker uses. Today the
+intake decides for Luna and Joey only.
+
+**Scope.**
+- A `paperworld_execution_authority_v1` record per mission, or a policy schema. Each record carries:
+  - the decision;
+  - its basis: owner message, routine, CI initiative or owner-approved proposal;
+  - protected paths;
+  - the grant's project and capability.
+- Shared helpers in one module, used by intake, the dispatcher, the mission API, routines and initiatives.
+- A capability map per Director: code, read-only, owner actions and spend, built from the existing
+  `v5-autonomous-policy` registry.
+
+**Depends on.** A0.
+
+**Acceptance criteria.**
+- Each mission source writes the same contract: owner chat, Matt, routines, CI initiatives, redo and retry.
+- No caller re-derives authority from text after intake.
+- Backfilling historical rows is an explicit, reviewed SQL step, not inference at dispatch time.
+
+**Security invariants.**
+- Invariants 1–3 and 6 above.
+- The contract can only narrow what the existing project policy allows.
+
+**Rollout.**
+1. Write the contract alongside A0's `policy.authority` (dual-write).
+2. Switch readers to it.
+3. Remove the A0 legacy fallback after the backfill is reviewed.
+
+**Rollback.** Readers fall back to A0's `policy.authority`. The contract tables stay inert.
+
+## A2 — Bounded Evidence Discovery (not implemented)
+
+**Purpose.** Replace fixed per-category reader samples with bounded, auditable discovery over the whole allowed
+project scope. This finishes what A0 #6 started.
+
+**Scope.** Discovery reads only, with token-free GETs on allowlisted repositories. It covers the repository tree, a
+search within allowed paths, and the history of the cited file. Every packet records its blob SHA and is capped in
+files, bytes and calls. Discovery reuses the L18 investigation missions and the L4/L6.1 verified ingestion. There is
+no shell, checkout or write.
+
+**Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery.
+
+**Acceptance criteria.**
+- Faults outside the old three-file samples are found in synthetic repositories.
+- The caps and the allowlist are enforced and tested.
+- Evidence stays marked untrusted, and provenance never sets correctness.
+
+**Security invariants.**
+- Read-only (invariant 4); no credentials in packets; no user-supplied URLs or branches.
+- Bounded cost: there are no AI calls at discovery time.
+
+**Rollout.** Ship OFF behind a server flag, used only for read-only investigations. Then let it supply context to
+maintenance plans.
+
+**Rollback.** Turn the flag OFF. The A0 reader context still works, and maintenance never depended on it.
+
+## A3 — Autonomous Execution Loop across Luna and Joey (not implemented)
+
+**Purpose.** Close the loop for both coding Directors on the existing Mission Engine:
+1. a finding or request;
+2. a bounded plan;
+3. the Developer's fix;
+4. trusted verification, with the regression test required by A0 #7;
+5. a report;
+6. at most the existing retry, then `needs_you`.
+
+**Scope.**
+- Reuse the dispatcher retry and redo, the L9 verifier, the auto-merge switch and Matt's report.
+- Add trusted verification evidence that the reproducing test exists and passes.
+- Provide a Director-neutral acknowledgement and report.
+
+**Depends on.** A1 for the contract and A2 for the evidence.
+
+**Acceptance criteria.**
+- Each step has an end-to-end synthetic run on PostgreSQL for both projects.
+- No path skips verification.
+- A failed or zero-change agent run is never reported as fixed.
+- Budgets are unchanged.
+
+**Security invariants.** Invariants 1–6. Merge still requires the owner's auto-merge switch and a verified exact
+head.
+
+**Rollout.**
+1. Joey first: pokemon routines and explicit requests.
+2. Luna after one clean week.
+3. An owner switch for each Director.
+
+**Rollback.** Turn the owner switch off per Director. Missions fall back to `needs_you`.
+
+## A4 — Village-wide integration: Crow, Dave, James, Mike (not implemented)
+
+**Purpose.** Give non-coding Directors the same contract, with their own capabilities:
+- Crow: songs and Suno links;
+- Dave: wellbeing reminders, private data only;
+- James: shop, within his own budgets;
+- Mike: markets, read-only portfolio.
+
+**Scope.** Capabilities come from the A1 map. Owner actions still run in the owner's own app session. There are no
+new external writes, spending or trading.
+
+**Depends on.** A1 and A3.
+
+**Acceptance criteria.**
+- Each Director's authority is decided once and enforced durably.
+- Private data (Dave, Mike) never enters shared missions or the public repository.
+- Crow's golden cases and skills are byte-identical.
+
+**Security invariants.**
+- Invariants 1–8.
+- No financial action without an explicit owner decision.
+- Wellbeing data stays owner-only.
+
+**Rollout.** One Director at a time, each behind its own owner switch.
+
+**Rollback.** Turn that Director's switch off. A3 coding autonomy is unaffected.

@@ -60,7 +60,7 @@ test('Listening Mirror director is real routed AI turn and reports via Matt, wit
  assert.equal(out.body.aiTurns,3);
  assert.equal(seen.sent,3);
  assert.equal(seen.created.length,3);
- assert.equal(out.body.execution,'analysis_only');
+ assert.equal(out.body.execution,'read_only');
  assert.match(out.body.directorReport,/recommends investigating/);
  assert.match(out.body.content,/no changes have been made/);
  assert.ok(!JSON.stringify(out.body).includes('gho_VALID'));
@@ -254,6 +254,11 @@ test('AI may recommend a Worker but cannot trigger it or access sources in Direc
   const out=await gateway.handle({headers,body:requestBody(data)});
   assert.equal(out.status,200);
   assert.equal(out.body.delegated,true);
+  if(director==='listening-director'){
+   assert.equal(out.body.execution,'read_only');
+   assert.equal(out.body.workProposal,null);
+   continue;
+  }
   assert.equal(out.body.workProposal.workerId,expected);
   assert.equal(out.body.workProposal.directorId,director);
   assert.equal(out.body.workProposal.requiresSeparateConsent,true);

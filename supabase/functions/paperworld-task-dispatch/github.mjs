@@ -1,4 +1,5 @@
 import {extractTrustedJson,validateAttestation} from './artifact.mjs';
+import {protectedFile} from './luna-mode.mjs';
 /* GitHub operations for Paperworld Task Engine v1.
  * Pure dependency-injected adapter. No IO at import, no implicit retries.
  * The dispatcher MUST reserve a DB effect before createIssue/assign/dispatchVerify.
@@ -150,7 +151,7 @@ function makeTaskGithub({fetcher=fetch,token}={}){
   if(title&&!/^\[\s*wip\s*\]/i.test(title)&&lastStart<0)return {finished:true,signal:'title'};
   return {finished:false,signal:null};
  }
- async function assertScopedChanges(project,prNumber,allowedPaths,maxFiles){
+ async function assertScopedChanges(project,prNumber,allowedPaths,maxFiles,protectedPaths=[]){
   const rows=await api(project,'/pulls/'+prNumber+'/files?per_page=100');
   if(!Array.isArray(rows)||rows.length<1||rows.length>maxFiles)
    throw Error('file_count_denied');
@@ -159,6 +160,8 @@ function makeTaskGithub({fetcher=fetch,token}={}){
     f.filename.startsWith('.paperworld/')||f.filename.startsWith('assets/')||
     f.filename.startsWith('addons/')||
     !allowed.some(p=>f.filename.startsWith(p))||
+    // A0: files and directories the owner protected, with or without a trailing slash (shared pathCovers rule).
+    (Array.isArray(protectedPaths)&&protectedFile(f.filename,protectedPaths))||
     !['added','modified'].includes(f.status)))
     throw Error('file_policy_denied');
   return rows.map(f=>f.filename);

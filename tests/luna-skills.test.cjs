@@ -175,9 +175,9 @@ test('Stage 1: no new authority — the planner draft is never execution, L8 tas
 
 test('Stage 1: every Luna surface is wired to the selector with the explicit context named above',()=>{
  const read=f=>fs.readFileSync(path.join(__dirname,'..',f),'utf8');
- assert.match(read('server/director-direct-chat.cjs'),/const luna=agentId==='listening-director'\?lunaSkills\('chat'\):null;/);
+ assert.match(read('server/director-direct-chat.cjs'),/const luna=isLuna\?lunaSkills\(review\?'investigation-review':'chat'\):null;/);
  assert.match(read('server/director-direct-chat.cjs'),/const specLuna=agentId==='listening-director'\?lunaSkills\('task-planning',\{task:'build'\}\):null;/);
- assert.match(read('server/matt-delegation.cjs'),/lunaSkills\('delegation',\{task:routeAction===null\?undefined:routeAction\}\)/);
+ assert.match(read('server/matt-delegation.cjs'),/lunaSkills\(review\?'investigation-review':'delegation',\{task:review\?'investigate':routeAction===null\?undefined:routeAction\}\)/);
  assert.match(read('server/matt-delegation.cjs'),/routeAction=intent\?\.action\|\|null;/);
  assert.match(read('server/matt-delegation.cjs'),/const specLuna=route==='listening-director'\?lunaSkills\('task-planning',\{task:'build'\}\):null;/);
  assert.match(read('server/initiative-proposals.cjs'),/luna:d\.id==='listening-director'\?lunaSkills\('idea',\{task:'improve'\}\):null/);

@@ -1,6 +1,6 @@
 {
  "version": 1,
- "capturedOff": "main 2173b8a, before Luna Intelligence Stage 1",
+ "capturedOff": "main 2173b8a, before Luna Intelligence Stage 1; L18 refreshed affected Luna execution scenarios",
  "off": {
   "chat/absent-evidence#0": {
    "surface": "chat",
@@ -23,8 +23,8 @@
   "chat/delegate-capable#0": {
    "surface": "chat",
    "luna": true,
-   "sha256": "e963018cf52a86e425811b79f63f12e9d2932b6773f37635e6d0b444d4705e6c",
-   "length": 9319
+   "sha256": "2270a8278abbbe444451042a329c1d1d3692b6c45507501fb0979dc594d3d7fc",
+   "length": 9050
   },
   "chat/el/general#0": {
    "surface": "chat",
@@ -77,14 +77,14 @@
   "chat/task-handoff#0": {
    "surface": "chat",
    "luna": true,
-   "sha256": "87661aa788cce7d36fc1879bfeba0c31e4e8e1c4e75b53653ba3fb9134e9042d",
-   "length": 9343
+   "sha256": "8889b039903b8a0900ed16c97445cbbd6ba4320eb059d7953a995a6182f828e0",
+   "length": 9334
   },
   "chat/task-handoff#1": {
    "surface": "task-planning",
    "luna": true,
-   "sha256": "d36747fe7bbde125ac594e9816a96b99888a6f1dde2617300c390311a22e045b",
-   "length": 2216
+   "sha256": "57155ca4f6e71e65bf48f281bb5db235ef4ab84479fb6101fd08ffe4ed88fde4",
+   "length": 2207
   },
   "idea/empty#0": {
    "surface": "idea",
@@ -245,32 +245,32 @@
   "matt/build/intake-off#0": {
    "surface": "router",
    "luna": false,
-   "sha256": "30ad3c1aec1b421a26197f5454e8ce6adf1e63c9c40e0516cee68aab41a6e7cd",
-   "length": 4164
+   "sha256": "d671a5fd2b5e25da36c56020c10e7dd93e74463c9871c22ae112eb575eee5a8d",
+   "length": 4170
   },
   "matt/build/intake-off#1": {
    "surface": "delegation",
    "luna": true,
-   "sha256": "ea0e0dc9f3d5387fcd14cbb5ffef6d08117c39d5fa30750815db358fe84400bc",
-   "length": 9432
+   "sha256": "bcea5e990c4c74d31ec35cffd3fda62683f884612a257ae491a7d799df0767b0",
+   "length": 9435
   },
   "matt/build/intake-off#2": {
    "surface": "matt_summary",
    "luna": false,
-   "sha256": "69c77a9dfa6c7d58bcf21c4434259a01d25bf5beb4aee1fefe21563724ce7db0",
-   "length": 2514
+   "sha256": "57f3c8d9ba6bb1e17c9bbb566d37840451d77131c21e7afe518949fca687cd5c",
+   "length": 2517
   },
   "matt/build/planned#0": {
    "surface": "router",
    "luna": false,
-   "sha256": "30ad3c1aec1b421a26197f5454e8ce6adf1e63c9c40e0516cee68aab41a6e7cd",
-   "length": 4164
+   "sha256": "d671a5fd2b5e25da36c56020c10e7dd93e74463c9871c22ae112eb575eee5a8d",
+   "length": 4170
   },
   "matt/build/planned#1": {
    "surface": "task-planning",
    "luna": true,
-   "sha256": "b08e09bad5eede534591cf9e6178865cd835f79c87bbf1834370a08b44a5042e",
-   "length": 2204
+   "sha256": "57155ca4f6e71e65bf48f281bb5db235ef4ab84479fb6101fd08ffe4ed88fde4",
+   "length": 2207
   },
   "matt/consult#0": {
    "surface": "router",
@@ -389,14 +389,14 @@
   "matt/investigate#1": {
    "surface": "delegation",
    "luna": true,
-   "sha256": "f5cb1e6921da90c24b2fd0a2c8118718b88bc37fd7b31c4b2ba5bffe4db37f2a",
-   "length": 9454
+   "sha256": "5ef99a3964a199a5c71cc25501d86def7580e8a48ca40870295b21c41a90517b",
+   "length": 9734
   },
   "matt/investigate#2": {
    "surface": "matt_summary",
    "luna": false,
-   "sha256": "ada32b6045aab5f0c7f202aac70016c23eb0f7398a73eb90c0ffc87e7820fca4",
-   "length": 2536
+   "sha256": "f7b28d4e2e6aeb1ef6e511f6ace0b1dc69736d7b921a22c08fb2dc12d6d7da25",
+   "length": 2816
   },
   "matt/no-memory#0": {
    "surface": "router",
@@ -449,8 +449,8 @@
    "length": 9073
   },
   "chat/delegate-capable#0": {
-   "sha256": "e963018cf52a86e425811b79f63f12e9d2932b6773f37635e6d0b444d4705e6c",
-   "length": 9319
+   "sha256": "2270a8278abbbe444451042a329c1d1d3692b6c45507501fb0979dc594d3d7fc",
+   "length": 9050
   },
   "chat/el/general#0": {
    "sha256": "8ce617dcb67f05401a4747f3ce522ae3b976e58e2c70f123f4905be10b6c6f15",
@@ -485,12 +485,12 @@
    "length": 9184
   },
   "chat/task-handoff#0": {
-   "sha256": "87661aa788cce7d36fc1879bfeba0c31e4e8e1c4e75b53653ba3fb9134e9042d",
-   "length": 9343
+   "sha256": "8889b039903b8a0900ed16c97445cbbd6ba4320eb059d7953a995a6182f828e0",
+   "length": 9334
   },
   "chat/task-handoff#1": {
-   "sha256": "0008eb93424f865500595d5d0427134a9e1e72e52e65bb654f1ea5b37847b478",
-   "length": 2961
+   "sha256": "994196266b49ed7f2b39a9c7fdcf49713cedea0cf204499beab1f884697e7122",
+   "length": 2952
   },
   "idea/empty#0": {
    "sha256": "ede3597beda289f2ee59baa54d8760359ba8a7e85883983577f0b89ebf8f70e9",
@@ -597,24 +597,24 @@
    "length": 2477
   },
   "matt/build/intake-off#0": {
-   "sha256": "30ad3c1aec1b421a26197f5454e8ce6adf1e63c9c40e0516cee68aab41a6e7cd",
-   "length": 4164
+   "sha256": "d671a5fd2b5e25da36c56020c10e7dd93e74463c9871c22ae112eb575eee5a8d",
+   "length": 4170
   },
   "matt/build/intake-off#1": {
-   "sha256": "f1cf3fe42293f47aa33592fd457e396023ba2ac38ed480679c427d899e42fe13",
-   "length": 10177
+   "sha256": "a55a5d776e30fb711fcc7a28976695c971578923b769999c7126137a5961f084",
+   "length": 10180
   },
   "matt/build/intake-off#2": {
-   "sha256": "69c77a9dfa6c7d58bcf21c4434259a01d25bf5beb4aee1fefe21563724ce7db0",
-   "length": 2514
+   "sha256": "57f3c8d9ba6bb1e17c9bbb566d37840451d77131c21e7afe518949fca687cd5c",
+   "length": 2517
   },
   "matt/build/planned#0": {
-   "sha256": "30ad3c1aec1b421a26197f5454e8ce6adf1e63c9c40e0516cee68aab41a6e7cd",
-   "length": 4164
+   "sha256": "d671a5fd2b5e25da36c56020c10e7dd93e74463c9871c22ae112eb575eee5a8d",
+   "length": 4170
   },
   "matt/build/planned#1": {
-   "sha256": "ca971067c2da7a04b4ef181c58e5db85d6caee32d4d94068217f692a9a76b618",
-   "length": 2949
+   "sha256": "994196266b49ed7f2b39a9c7fdcf49713cedea0cf204499beab1f884697e7122",
+   "length": 2952
   },
   "matt/consult#0": {
    "sha256": "cc083ad0e664cd4bd0bcf46f388600ae8f667bc5a50a5ed92e1c6bb8924f72d2",
@@ -693,12 +693,12 @@
    "length": 4208
   },
   "matt/investigate#1": {
-   "sha256": "71877857aa050b0797aa692e061148f9d004753dd5518d10404d9c776bb0994b",
-   "length": 10584
+   "sha256": "2065cbe649b424d563bf386dd35888482846f13d3e5b7de5e7dd453e72c69c8d",
+   "length": 10864
   },
   "matt/investigate#2": {
-   "sha256": "ada32b6045aab5f0c7f202aac70016c23eb0f7398a73eb90c0ffc87e7820fca4",
-   "length": 2536
+   "sha256": "f7b28d4e2e6aeb1ef6e511f6ace0b1dc69736d7b921a22c08fb2dc12d6d7da25",
+   "length": 2816
   },
   "matt/no-memory#0": {
    "sha256": "d64fbc386409ccc5161b94ec438ab00fb5308c2f936e2404f1fb526aa6215eb7",

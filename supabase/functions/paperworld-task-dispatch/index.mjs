@@ -3,6 +3,7 @@
  * reservation. A verified PR is merged ONLY when the owner switched on
  * controller.auto_merge_verified and the trusted workflow proved its exact head.
  */
+import {taskWritesAllowed} from './luna-mode.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
 
@@ -123,6 +124,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    if(!UUID.test(e.mission_id)||e.reconcile_attempts>=6)continue;
    let m;
    try{m=await readMission(e.mission_id)}catch(_){continue}
+   if(!taskWritesAllowed(m))continue;
    if(m.status==='completed'||m.status==='cancelled')continue;
    const steps=await readSteps(m.id);
    const issueStep=steps.find(s=>s.capability==='create_issue');
@@ -185,10 +187,11 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   if(depth>=2||!AUTO_RETRY.includes(reason))
    return {state:'not_retried'};
   // Luna L8 finding tasks are not executable (the database also refuses it): never retried.
-  if(mission?.policy?.source==='luna_finding')return {state:'not_retried'};
+  if(!taskWritesAllowed(mission)||mission?.policy?.source==='luna_finding')return {state:'not_retried'};
   if(!UUID.test(mission.thread_id||'')||typeof mission.goal!=='string')return {state:'not_retried'};
   const id=await retryId(mission.id);
-  const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+'; at most '+
+  const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+
+   (mission.policy?.authority?.protectedPaths?.length?'; never modify: '+mission.policy.authority.protectedPaths.join(', '):'')+'; at most '+
    (mission.spec?.maxFiles||6)+' files. If the full change needs more, do only the most important part now and say what is left in the PR.';
   const previous=reason==='agent_files_out_of_scope'?
    '\n\nPrevious attempt'+(prNumber?' (PR #'+prNumber+')':'')+' changed files outside the allowed paths. Redo it. '+scope:
@@ -258,6 +261,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    !['create_issue','start_agent','await_agent','verify','report'].includes(step.capability))
    throw Error('invalid_task_claim');
   const mission=await readMission(step.mission_id);
+  if(!taskWritesAllowed(mission))return fail(step.step_id,worker,'write_authorization_required');
   const project=mission.project_id,spec=mission.spec;
   const config=taskProject(project);
   const steps=await readSteps(mission.id);
@@ -279,6 +283,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
      spec.acceptance.map((x,i)=>'- '+(i+1)+'. '+x).join('\n')+
      '\n\nRequired tests: '+spec.requiredTests.join(', ')+
      '\nAllowed paths: '+spec.allowedPaths.join(', ')+
+     (mission.policy?.authority?.protectedPaths?.length?'\nOwner restriction, never modify: '+mission.policy.authority.protectedPaths.join(', '):'')+
      '\nDraft PR only. Never modify CI, secrets, deployment or protected files.'+
      '\nIf this reports a problem, find the root cause before changing code.'+
      '\nStart the PR description with two plain Greek lines for the owner:'+
@@ -369,7 +374,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    // A Developer who investigated and changed nothing, or who touched files
    // outside the allowed scope, is a clear outcome for the owner — never an
    // error loop. Matt explains it in plain words.
-   try{await gh.assertScopedChanges(project,prNumber,spec.allowedPaths,spec.maxFiles)}
+   try{await gh.assertScopedChanges(project,prNumber,spec.allowedPaths,spec.maxFiles,mission.policy?.authority?.protectedPaths||[])}
    catch(error){
     if(error?.message==='file_count_denied'){
      const count=await gh.changedFileCount(project,prNumber);
@@ -446,7 +451,8 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    if(!mergedEarlier&&(pr?.state!=='open'||pr.head?.sha!==v.headSha))
     return fail(s.id,worker,'pr_head_moved_after_verification',mission);
    let merge={state:'not_enabled'};
-   if(settings.autoMerge===true){
+   // A0: the owner's stored "do not merge" outranks the global auto-merge switch.
+   if(settings.autoMerge===true&&mission.policy?.authority?.noMerge!==true){
     merge=await gh.mergeVerified(project,{prNumber,headSha:v.headSha,title:spec.title});
     if(merge.state==='head_moved')return fail(s.id,worker,'pr_head_moved_after_verification',mission);
    }

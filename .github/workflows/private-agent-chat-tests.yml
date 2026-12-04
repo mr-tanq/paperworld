@@ -44,6 +44,10 @@ on:
       - 'js/messenger-format.js'
       - 'js/workspace.js'
       - 'sql/paperworld_routine_loop_release_v1.sql'
+      - 'sql/paperworld_execution_authority_v1.sql'
+      - 'tests/shared-autonomy-a0.test.cjs'
+      - 'tests/shared-autonomy-a0-restrictions.test.cjs'
+      - 'docs/SHARED_AUTONOMY_V1.md'
       - 'server/routine-owner-api.cjs'
       - 'server/routine-loop-policy.cjs'
       - 'server/v5-task-planner.cjs'
@@ -342,6 +346,8 @@ jobs:
             tests/v5-task-retry.test.cjs \
             tests/v5-task-one-per-repo.test.cjs \
             tests/phase5-routines-do-work.test.cjs \
+            tests/shared-autonomy-a0.test.cjs \
+            tests/shared-autonomy-a0-restrictions.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \

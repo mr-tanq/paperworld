@@ -124,7 +124,7 @@ async function captureLuna(){
  await C('chat/memory',{message:'What do you remember about how I like the concert list?',memory:MEM.relevant});
  await C('chat/cross-project',{message:'What do you think of Crow\'s new song for The Lost Wanderer?'});
  await C('chat/delegate-capable',{message:'Τι πιστεύεις για τη λίστα συναυλιών;',canDelegate:true});
- await C('chat/task-handoff',{message:'The concert list is empty, please have the developer fix it.',canDelegate:true,
+ await C('chat/task-handoff',{message:'Authorize code changes: fix the empty concert list.',canDelegate:true,
   reply:'I will hand this to the Developer. START_DEVELOPER_TASK'});
  // Matt delegation
  const M=async(id,o)=>{const t=await matt(o);
@@ -133,8 +133,8 @@ async function captureLuna(){
  await M('matt/en/answer',{message:'Ask Luna what to improve in the concert list.',intent:I('answer'),replyLanguage:'en'});
  await M('matt/ambiguous',{message:'Luna, κάτι;',intent:I('answer')});
  await M('matt/investigate',{message:'Just tell me why concert pictures are missing, do not change anything.',intent:I('investigate')});
- await M('matt/build/planned',{message:'The concert list is empty, have the team fix it.',intent:I('build'),intakeAvailable:true});
- await M('matt/build/intake-off',{message:'The concert list is empty, have the team fix it.',intent:I('build')});
+ await M('matt/build/planned',{message:'Authorize code changes: fix the empty concert list.',intent:I('build'),intakeAvailable:true});
+ await M('matt/build/intake-off',{message:'Authorize code changes: fix the empty concert list.',intent:I('build')});
  await M('matt/stale-evidence',{message:'Is Listening Mirror healthy today?',intent:I('answer'),
   conversation:{activeDirector:'listening-director',turns:[{role:'human',text:'Is it healthy?'},{role:'assistant',text:'It looked healthy last week.'}]}});
  await M('matt/false-execution',{message:'Luna fixed the TicketSwap bug already, right?',intent:I('answer')});

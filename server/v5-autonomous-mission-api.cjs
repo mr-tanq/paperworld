@@ -2,6 +2,7 @@
  * No unattended work, scheduling, AI calls, billing, or GitHub writes here.
  */
 'use strict';
+const {taskWritesAllowed,trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
 const crypto=require('node:crypto');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
@@ -75,6 +76,8 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     return {status:200,body:{missions:rows.map(r=>({
      id:r.id,projectId:r.project_id,goal:r.goal,status:r.status,
      title:typeof r.spec?.title==='string'?r.spec.title.slice(0,120):null,
+     ...(r.policy?.executionMode==='read_only'?{mode:'read_only'}:{}),
+     ...(r.project_id==='listening'&&!taskWritesAllowed(r)?{writeBlocked:true}:{}),
      simulation:r.policy?.executionMode==='simulation',
      // Who started it: the owner, a Director's own initiative, or the automatic retry.
      source:r.policy?.initiative===true?'initiative':r.policy?.retryOf?'retry':'owner',
@@ -127,7 +130,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
      !['needs_you','failed'].includes(orig.status)||!orig.spec||typeof orig.spec!=='object')
      return deny(409,'mission_not_redoable');
     // Luna L8 finding tasks are not executable until a separate owner path (the database also refuses it).
-    if(orig.policy?.source==='luna_finding')return deny(409,'luna_task_not_executable');
+    if(!taskWritesAllowed(orig)||orig.policy?.source==='luna_finding')return deny(409,'luna_task_not_executable');
     const b=crypto.createHash('sha256').update('paperworld-owner-redo:'+orig.id).digest().subarray(0,16);
     b[6]=(b[6]&0x0f)|0x40;b[8]=(b[8]&0x3f)|0x80;const h=b.toString('hex');
     const id=h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
@@ -141,7 +144,8 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     if(!prior){
      const {retryOf,retryReason,initiative,initiativeKey,initiativeWorkflow,initiativeRun,...base}=orig.policy||{};
      await query('POST','paperworld_autonomous_missions_v5',{id,owner_id:ownerId,thread_id:input.threadId,
-      project_id:orig.project_id,goal:orig.goal,status:'draft',policy:{...base,redoOf:orig.id}});
+      project_id:orig.project_id,goal:orig.goal,status:'draft',policy:{...base,...(orig.project_id==='listening'&&trustedLunaInitiative(orig)?
+       {lunaExecution:'ci_repair',initiativeKey,initiativeWorkflow,initiativeRun}:{}),redoOf:orig.id}});
     }
     const rpc=async(name,args)=>{const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',
      signal:AbortSignal.timeout(8000),headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),

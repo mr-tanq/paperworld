@@ -42,7 +42,7 @@ function create({enabled=true,route='{"director":"listening-director","action":"
 const params={headers:{origin:'https://mr-tanq.github.io',
  authorization:'Bearer abcdefghijklmnop'},
  body:JSON.stringify({threadId:THREAD,requestId:REQUEST,
- message:'Improve Listening Mirror concert recommendations',consent:CONSENT})};
+ message:'Φτιάξε το TicketSwap',consent:CONSENT})};
 test('one natural Messenger request routes Matt, plans once and queues a durable task',async()=>{
  const f=create();const r=await f.gateway.handle(params);
  assert.equal(r.status,200,JSON.stringify(r.body));
@@ -60,8 +60,8 @@ test('one natural Messenger request routes Matt, plans once and queues a durable
  assert.match(f.prompts[1],/festival_revisit/);
  assert.match(f.prompts[1],/PROJECT_ONLY/);
  // Owner decision 2026-11-20: autonomous fixes, no per-task approval wording.
- assert.match(r.body.content,/Θα βρουν τι φταίει, θα το διορθώσουν και θα το ελέγξουν/);
- assert.doesNotMatch(r.body.content,/μπήκε|δημοσιεύτηκε|ολοκληρώθηκε/,'no claim of finished work at queue time');
+ assert.match(r.body.content,/Εργασία κώδικα. Μπήκε στην ουρά./);
+ assert.doesNotMatch(r.body.content,/διορθώθηκε|δημοσιεύτηκε|ολοκληρώθηκε/,'no claim of finished work at queue time');
 });
 test('when engine is not enabled Matt keeps normal 3-turn advice, no task write',async()=>{
  const f=create({enabled:false});
@@ -78,4 +78,32 @@ test('model cannot request build execution for studio',async()=>{
  assert.equal(r.body.delegated,false);
  assert.equal(r.body.routeStatus,'unresolved');
  assert.equal(f.calls.length,0);
+});
+
+test('a semantic build misclassification does not authorize an opinion or a read-only request',async()=>{
+ for(const message of ['Τι πιστεύεις για το TicketSwap;','Τσέκαρε το TicketSwap χωρίς αλλαγές στον κώδικα']){
+  const f=create();
+  const r=await f.gateway.handle({...params,body:JSON.stringify({...JSON.parse(params.body),message})});
+  assert.equal(r.status,200);
+  assert.equal(f.calls.length,0);
+  assert.equal(r.body.taskMission,undefined);
+ }
+});
+
+// Shared Autonomy A0 (#384 counterexample 4): an explicit repair reaches Joey's Developer even when Matt's router
+// chose "investigate"; a whole-repository restriction never does.
+test('A0: Joey "investigate why it freezes and fix it" is planned through Matt even on an investigate route',async()=>{
+ for(const message of ['Investigate why the battle scene freezes and fix it',
+  'Διερεύνησε γιατί παγώνει η σκηνή μάχης και διόρθωσέ το','Dierevnise giati pagwnei i skini maxis kai diorthose to']){
+  const f=create({route:'{"director":"pokemon-director","action":"investigate"}'});
+  const r=await f.gateway.handle({...params,body:JSON.stringify({threadId:THREAD,requestId:REQUEST,message,consent:CONSENT})});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.equal(f.calls.length,1,message);
+  assert.equal(f.calls[0].directorId,'pokemon-director');
+  assert.equal(f.calls[0].message,message);
+ }
+ const f=create({route:'{"director":"pokemon-director","action":"build"}'});
+ await f.gateway.handle({...params,body:JSON.stringify({threadId:THREAD,requestId:REQUEST,
+  message:'Fix the battle scene, but leave the repository exactly as it is',consent:CONSENT})});
+ assert.equal(f.calls.length,0,'a whole-repository restriction overrides the build route');
 });
