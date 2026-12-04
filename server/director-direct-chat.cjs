@@ -168,7 +168,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const portfolio=agentId==='markets-director'?await loadPortfolio({fetcher,token}):null;
    // L12: the prompt is composed from its logical layers (same bytes as before; see
    // server/director-context/). The composer refuses another Director's context.
-   // Luna Skills (OFF by default): direct chat has no explicit task context today, so nothing is selected (fail safe).
+   // A completed evidence review uses the investigation skill. Ordinary chat has no task context.
    const luna=isLuna?lunaSkills(review?'investigation-review':'chat'):null;
    const {text:basePrompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});

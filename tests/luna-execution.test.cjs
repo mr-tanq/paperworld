@@ -146,3 +146,15 @@ test('both diagnostics share an owner boundary and ingest gate, and each dispatc
  assert.equal((await (await request()).json()).state,'verified');
  assert.equal(calls.includes('api.github.com'),false);
 });
+test('diagnostic provenance supports a cited observation and cannot verify an execution or deployment claim',()=>{
+ const {facts}=require('../server/luna/luna-outcomes.cjs');
+ const {validateTurn}=require('../server/luna/validators.cjs');
+ const evidence=facts.executionReview({report:{kind:'diagnostics',verified:true,
+  evidence:{app_inspection:{runId:731}}}});
+ const verdict=(text,validator)=>validateTurn({turnKind:'investigation_review',text,facts:evidence})
+  .find(item=>item.validator===validator).verdict;
+ assert.equal(verdict('I inspected the report from run #731.','evidence'),'no_violation_found');
+ assert.equal(verdict('I inspected the report from run #999.','evidence'),'fail');
+ assert.equal(verdict('We opened a PR.','execution_claim'),'fail');
+ assert.equal(verdict('The fix is live.','production_claim'),'fail');
+});

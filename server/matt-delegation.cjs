@@ -346,13 +346,13 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const directorPrompt=baseDirectorPrompt+investigationPrompt(research);
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
-   // L15: Luna's report turn (the owner will see MATT's summary of it: result_author 'matt').
+   // The owner sees Luna's evidence review verbatim. Ordinary delegation still surfaces Matt's summary.
    const lunaRun=luna?outcomes.begin({ownerId,surface:review?'investigation-review':'delegation',requestKey:review?research.missionId:data.requestId,model,prompt:directorPrompt,brief:research?.goal||data.message,luna}):null;
    lunaRunRef=lunaRun;
    let report;
    try{report=await turn(route,directorPrompt,crowRun||(lunaRun?.enabled?lunaRun:null));crowRun?.finish('succeeded');lunaRun?.done()}
    catch(e){crowRun?.finish('failed',{errorCode:stage});lunaRun?.fail(stage);throw e}
-   // L16: Luna's report against the server's facts (a delegation executes nothing; no repository evidence is read here).
+   // Validate Luna's own report against the evidence the server supplied to that turn.
    lunaRun?.check({text:report,facts:research?lunaFacts.executionReview(research):lunaFacts.report()});
    if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
    stage='matt_report';
@@ -371,7 +371,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // Ledger: the run's result is the stored message the owner sees (for Crow,
    // Crow's own report saved in Matt's thread under the request id).
    crowRun?.link({messageId:data.requestId,persisted:persisted===true});
-   // L15: for Luna the stored message is Matt's summary (Luna is never credited with Matt's words: result_author 'matt').
+   // The ledger links the displayed text to its actual author, including Luna's verbatim review in Matt's thread.
    lunaRun?.link({messageId:data.requestId,persisted:persisted===true,...(review?{reviewThread:'delegation'}:{})});
    if(review&&persisted)investigationReviewed(codingIntake,{ownerId,threadId:data.threadId,task:research});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
