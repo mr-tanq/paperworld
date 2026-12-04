@@ -23,7 +23,7 @@ const directorContext=require('./director-context/recipes.cjs');
 // Luna Intelligence Stage 1: Luna Skills selector (existing Skills Engine; OFF by default).
 const {lunaSkills}=require('./luna/luna-skills.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
-const {lunaMode,diagnosticKinds,explicitReadOnly,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
@@ -278,12 +278,15 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const memoryPrompt=formatDirectorMemory(memory)+consultPrompt;
    const isLuna=route==='listening-director';
    const mode=isLuna?lunaMode(data.message):null;
+   // A0: Joey's explicit repair requests ("investigate why it freezes and fix it") reach the Developer even when
+   // the router chose investigate; repository-wide restrictions and diagnostics never do.
+   const joeyMode=route==='pokemon-director'?lunaMode(data.message):null;
    const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,
     message:data.message.trim(),token:bearer.slice(7)};
    const mayReuseReport=mode==='conversation'||diagnosticKinds(data.message).length>0;
    const source=mode==='maintenance'?await loadMaintenanceEvidence(codingIntake,data.message):undefined;
    const wantsTask=isLuna?(mode==='code_change')||
-    (mode==='maintenance'&&!!source):taskRequested&&!explicitReadOnly(data.message)&&!wantsInvestigation(data.message);
+    mode==='maintenance':joeyMode!=='read_only'&&(taskRequested||joeyMode==='code_change');
    const mayPlan=wantsTask&&await codingIntake.available();
    const research=isLuna&&mode!=='code_change'&&!mayPlan?((mayReuseReport?await readyInvestigation(codingIntake,investigationInput):null)||
     (mode==='read_only'||mode==='maintenance'?
@@ -297,7 +300,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     const specPrompt=buildTaskPrompt({
      message:data.message,directorId:route,memory:memoryPrompt,
      luna:specLuna
-    })+(source?maintenancePlanPrompt(source):'');
+    })+(mode==='maintenance'?maintenancePlanPrompt(source):'');
     // L15: Luna's task specification is her own run (only when the route is Luna; Joey is not recorded here).
     const planRun=specLuna?outcomes.begin({ownerId,surface:'task-planning',requestKey:data.requestId,model,prompt:specPrompt,
      brief:data.message,luna:specLuna}):null;
@@ -307,8 +310,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     catch(e){planRun?.fail(stage);throw e}
     planRun?.done();
     // L16: the specification against the existing planner contract. A rejection is a skill-weakness HYPOTHESIS only.
-    const parsed=source?maintenancePlan(specOutput,source)?.spec:specOutput;
-    if(parsed||!source)planRun?.check({facts:lunaFacts.taskSpec(parsed)});
+    const parsed=mode==='maintenance'?maintenancePlan(specOutput,source)?.spec:specOutput;
+    if(parsed||mode!=='maintenance')planRun?.check({facts:lunaFacts.taskSpec(parsed)});
     stage='task_plan_queue';
     const task=await codingIntake.submit({
      ownerId,threadId:data.threadId,requestId:data.requestId,

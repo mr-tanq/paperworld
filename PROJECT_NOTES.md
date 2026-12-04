@@ -1992,3 +1992,33 @@ Details, activation sequence and rollback: `docs/LUNA_INTELLIGENCE_STAGE3.md`.
 - Authorization audit. The existing configured owner session, L6.1 trigger credential, and GitHub read access for `GITHUB_COPILOT_USER_TOKEN` suffice for report lookup, scheduled collection and verified ingestion. No new credential is required for those operations. GitHub's workflow dispatch endpoint requires Actions write access to `mr-tanq/paperworld`. The documented ingestion grant establishes read access, and the task-engine permissions on other repositories do not establish this write grant. Deployments with a credential already approved for these workflows and their runner budget can configure it as `PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN`. There is no automatic fallback to the ingestion credential and no permission expansion. A new credential or additional runner spend needs separate approval. Without the optional credential, a pending mission waits for evidence from the existing scheduled or manual ingestion path.
 - Deployment order after review and separate authorization. Pause v1 dispatch while replacing the task dispatcher and assess any already-started external agents. Apply `sql/paperworld_luna_execution_v1.sql` after the L4/L6.1 stack and `sql/paperworld_luna_execution_ledger_v1.sql` after skill ledger v10. Deploy `paperworld-task-dispatch` before restarting v1, then deploy `paperworld-luna-health` with its existing `verify_jwt=false` configuration and deploy Render/Messenger. Leave `PAPERWORLD_LUNA_DIAGNOSTICS` unset for initial deployment. Set it to `on` on the Health Edge Function for verified report reuse and existing-pipeline reconciliation. Keep Luna proposals and A/B locked.
 - Rollback. Unset `PAPERWORLD_LUNA_DIAGNOSTICS` and remove its optional dispatch credential to stop new on-demand requests. Keep the write guard active or disable v1 dispatch before rolling back its code. To revert L18 diagnostics storage behavior, remove the deferred `paperworld_luna_reconcile_on_ingest_v1` trigger after disabling L18 delivery. The optional RPCs and receipts can remain inert. Keep the read-only mission trigger while read-only records exist. The ledger link change can remain in place for reviews already stored.
+
+## 2026-12-04 — Shared Autonomy V1, stage A0: #384 stabilisation (built, not applied, not deployed)
+
+The roadmap is approved: A0 hardening, A1 Shared Authority Contract, A2 Bounded Evidence Discovery, A3 Autonomous Execution Loop (Luna and Joey) and A4 village-wide integration. Only A0 is implemented, on the existing V5 Mission Engine. Dependencies, acceptance criteria, invariants, rollout and rollback for every stage are in `docs/SHARED_AUTONOMY_V1.md`.
+
+**A durable decision.** `ownerAuthority()` in `supabase/functions/paperworld-task-dispatch/luna-mode.mjs` interprets the owner's current message once, at intake. The result is stored as `policy.authority`:
+
+    {v:1, mode, writes, basis, protectedPaths[, finding]}
+
+- `taskWritesAllowed()` enforces only stored decisions and provenance in the dispatcher, recovery, retry, redo and the mission API. It never re-reads the goal for new missions.
+- `sql/paperworld_execution_authority_v1.sql` validates the decision and makes it immutable. It also prevents a non-write decision, or a protected path, from being planned into `engine='v1'`.
+
+**Audit counterexamples fixed.**
+- A whole-repository restriction is read-only: "leave the repository exactly as it is".
+- A scoped restriction ("without touching the CI configuration") protects `.github/` and keeps the repair.
+- "Get the Archive tab working again" is a repair request.
+- Joey's "investigate … and fix it" reaches the Developer through direct chat and through Matt.
+- Owner routines are accepted on their provenance after `queue_task` sets `task_v1`.
+- Maintenance no longer depends on the three-file reader.
+- A matching quote is recorded as provenance, with the diagnosis marked `unverified`. The task must include a reproducing test.
+- Each case is tested in English, Greek and Greeklish.
+- Joey's authority comes from the current message only. Earlier owner context may still appear in the brief.
+
+**Kept from L18.** Immutable read-only missions, verified diagnostic receipts, Data Health and App Inspector reconciliation, acknowledgements, the legacy-mission block, budgets, permissions and project isolation. Skills, goldens, the Outcome Ledger and evolution are unchanged.
+
+**Legacy rows.** Rows from before A0 have no stored decision. They get one conservative reading with the same intake rules; A1's reviewed backfill will remove this.
+
+**Activation.** Pause v1 dispatch, apply the L18 SQL and then `paperworld_execution_authority_v1.sql`, deploy `paperworld-task-dispatch`, then Render. No flags, credentials or schedules are needed.
+
+**Rollback.** Revert the code, or drop the trigger after disabling A0 intake. Stored decisions remain inert data.

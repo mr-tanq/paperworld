@@ -61,6 +61,9 @@ END $$;
 
 \ir ../../sql/paperworld_phase5_routines_do_work.sql
 \ir ../../sql/paperworld_phase5_routines_do_work.sql
+-- Shared Autonomy A0: the durable authority trigger must leave routine missions (no stored decision) untouched.
+\ir ../../sql/paperworld_execution_authority_v1.sql
+\ir ../../sql/paperworld_execution_authority_v1.sql
 
 INSERT INTO public.paperworld_routines_v1(id,owner_id,thread_id,project_id,goal,enabled,day_of_week,local_hour,local_minute)
 VALUES('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111',
@@ -128,5 +131,62 @@ BEGIN
  SELECT mi.* INTO m FROM paperworld_autonomous_missions_v5 mi JOIN paperworld_routine_slots_v1 s ON s.mission_id=mi.id
   WHERE s.routine_id='33333333-3333-4333-8333-333333333333' AND s.scheduled_at=slot;
  ASSERT m.status='draft','switch off keeps drafts: '||coalesce(m.status,'none');
+END $$;
+-- A0: stored owner decisions are well formed, immutable and binding on the engine.
+DO $$
+DECLARE spec jsonb:=public.paperworld_v1_routine_task_spec('listening','Synthetic archive tab');
+DECLARE ok boolean; m record;
+DECLARE w jsonb:='{"v":1,"mode":"code_change","writes":true,"basis":"owner_message","protectedPaths":[".github/"]}';
+DECLARE t jsonb:='{"v":1,"mode":"code_change","writes":true,"basis":"owner_message","protectedPaths":["tests/"]}';
+DECLARE r jsonb:='{"v":1,"mode":"read_only","writes":false,"basis":"owner_message","protectedPaths":[]}';
+BEGIN
+ INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000001','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Fix the Archive tab without touching the CI configuration','draft',jsonb_build_object('authority',w)),
+  ('a0000000-0000-4000-8000-000000000002','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Fix the Archive tab, but leave the repository exactly as it is','draft',jsonb_build_object('authority',r)),
+  ('a0000000-0000-4000-8000-000000000003','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Fix the Archive tab without touching the tests','draft',jsonb_build_object('authority',t)),
+  ('a0000000-0000-4000-8000-000000000004','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','Legacy row without a stored decision','draft','{}');
+ -- 1. A write decision plans and queues; the queue's policy merge keeps the decision byte for byte.
+ ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000001',spec) AND
+  paperworld_v5_queue_task('a0000000-0000-4000-8000-000000000001'),'authorized decision queues';
+ SELECT * INTO m FROM paperworld_autonomous_missions_v5 WHERE id='a0000000-0000-4000-8000-000000000001';
+ ASSERT m.status='queued' AND m.policy->'authority'=w AND m.policy->>'executionMode'='task_v1','decision kept: '||m.policy;
+ -- 2. A read-only decision can never enter the engine.
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000002',spec); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_denied'; END;
+ ASSERT ok,'read-only decision refused by the engine';
+ -- 3. A protected area can never be in the writable scope (the routine brief allows tests/).
+ BEGIN PERFORM paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000003',spec); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_protected_path'; END;
+ ASSERT ok,'protected path refused';
+ ASSERT paperworld_v5_plan_task('a0000000-0000-4000-8000-000000000003',
+  jsonb_set(spec,'{allowedPaths}','["js/","css/"]')),'scope without the protected area plans';
+ -- 4. Immutable: not changed, removed, or added later.
+ BEGIN UPDATE paperworld_autonomous_missions_v5 SET policy=jsonb_set(policy,'{authority,writes}','false')
+  WHERE id='a0000000-0000-4000-8000-000000000001'; ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_immutable'; END;
+ ASSERT ok,'decision cannot change';
+ BEGIN UPDATE paperworld_autonomous_missions_v5 SET policy=policy-'authority'
+  WHERE id='a0000000-0000-4000-8000-000000000002'; ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_immutable'; END;
+ ASSERT ok,'decision cannot be removed';
+ BEGIN UPDATE paperworld_autonomous_missions_v5 SET policy=jsonb_build_object('authority',w)
+  WHERE id='a0000000-0000-4000-8000-000000000004'; ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_immutable'; END;
+ ASSERT ok,'decision cannot be added to an older row';
+ -- 5. Malformed decisions are refused at insert.
+ BEGIN INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000005','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(r,'{writes}','true'))); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_invalid'; END;
+ ASSERT ok,'read-only mode with writes is invalid';
+ BEGIN INSERT INTO paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) VALUES
+  ('a0000000-0000-4000-8000-000000000006','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+   'listening','x','draft',jsonb_build_object('authority',jsonb_set(w,'{protectedPaths}','["assets/"]'))); ok:=false;
+ EXCEPTION WHEN check_violation THEN ok:=SQLERRM='execution_authority_invalid'; END;
+ ASSERT ok,'unknown protected area is invalid';
 END $$;
 SELECT 'Phase 5 routines integration passed' AS result;

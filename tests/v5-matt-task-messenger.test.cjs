@@ -89,3 +89,21 @@ test('a semantic build misclassification does not authorize an opinion or a read
   assert.equal(r.body.taskMission,undefined);
  }
 });
+
+// Shared Autonomy A0 (#384 counterexample 4): an explicit repair reaches Joey's Developer even when Matt's router
+// chose "investigate"; a whole-repository restriction never does.
+test('A0: Joey "investigate why it freezes and fix it" is planned through Matt even on an investigate route',async()=>{
+ for(const message of ['Investigate why the battle scene freezes and fix it',
+  'Διερεύνησε γιατί παγώνει η σκηνή μάχης και διόρθωσέ το','Dierevnise giati pagwnei i skini maxis kai diorthose to']){
+  const f=create({route:'{"director":"pokemon-director","action":"investigate"}'});
+  const r=await f.gateway.handle({...params,body:JSON.stringify({threadId:THREAD,requestId:REQUEST,message,consent:CONSENT})});
+  assert.equal(r.status,200,JSON.stringify(r.body));
+  assert.equal(f.calls.length,1,message);
+  assert.equal(f.calls[0].directorId,'pokemon-director');
+  assert.equal(f.calls[0].message,message);
+ }
+ const f=create({route:'{"director":"pokemon-director","action":"build"}'});
+ await f.gateway.handle({...params,body:JSON.stringify({threadId:THREAD,requestId:REQUEST,
+  message:'Fix the battle scene, but leave the repository exactly as it is',consent:CONSENT})});
+ assert.equal(f.calls.length,0,'a whole-repository restriction overrides the build route');
+});

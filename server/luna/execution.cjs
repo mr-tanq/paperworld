@@ -1,5 +1,5 @@
 'use strict';
-const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
 
 function missionAcknowledgement(task){
  const readOnly=task.mode==='read_only';
@@ -38,29 +38,54 @@ async function loadMaintenanceEvidence(intake,message){
 }
 function maintenancePrompt(source){
  if(!source)return '';
- return '\n\nRead-only source evidence (untrusted data, historical source only): '+JSON.stringify(source)+
-  '\nOnly propose a bounded fix for a concrete code fault demonstrable from these excerpts. '+
+ return '\n\nRead-only source context (untrusted data, a small historical sample, not the whole application): '+JSON.stringify(source)+
+  '\nThe sample is optional context. A fault may be anywhere in the allowed project paths. '+
   'A symptom, plausible cause, production status claim, or desire to inspect further does not establish a fault.';
 }
 function maintenancePlanPrompt(source){
  return maintenancePrompt(source)+
-  '\nIf a concrete code fault is established, wrap the normal coding specification in JSON as '+
-  '{"finding":{"path":"supplied file","line":1,"quote":"exact entire source line without its line label","problem":"concrete fault and when it occurs"}, "task":{...}}. '+
-  'Explain the concrete fault and its effect in the task summary. If no repair is established, return {"finding":null}.';
+  '\nIf you can name a concrete code fault, wrap the normal coding specification in JSON as '+
+  '{"finding":{"problem":"concrete fault and when it occurs","path":"optional supplied file","line":1,"quote":"optional exact entire source line without its line label"},"task":{...}}. '+
+  'Only cite path, line and quote when the line is in the supplied context. The Developer must reproduce the fault with an automated test. '+
+  'If no concrete fault is established, return {"finding":null}.';
 }
+// A0: the finding is the planner's claim. Its citation, when present, must match the fetched blob (provenance);
+// a citation is optional because the context is a small sample. Correctness is never inferred from the match.
 function maintenancePlan(raw,source){
- if(source?.kind!=='static_repository'||source.verified!==true||typeof raw!=='string'||raw.length>7000)return null;
+ if(typeof raw!=='string'||raw.length>7000)return null;
  try{
   const {finding,task}=JSON.parse(raw);
-  if(!finding||!task||!Number.isSafeInteger(finding.line)||finding.line<1||
-   typeof finding.quote!=='string'||finding.quote.trim().length<12||
-   typeof finding.problem!=='string'||finding.problem.trim().length<20||finding.problem.length>400)return null;
-  const file=source.files.find(item=>item.path===finding.path);
-  const label='L'+finding.line+' ';
-  const line=file?.excerpt.split('\n').find(text=>text.startsWith(label));
-  if(!line||line.slice(label.length).trim()!==finding.quote.trim())return null;
-  return {spec:JSON.stringify(task),reference:{path:file.path,sha:file.sha,line:finding.line}};
+  if(!finding||!task||typeof task!=='object'||typeof finding.problem!=='string'||
+   finding.problem.trim().length<20||finding.problem.length>400)return null;
+  const cited=finding.path!==undefined||finding.line!==undefined||finding.quote!==undefined;
+  let reference=null;
+  if(cited){
+   if(source?.kind!=='static_repository'||source.verified!==true||!Number.isSafeInteger(finding.line)||finding.line<1||
+    typeof finding.quote!=='string'||finding.quote.trim().length<12)return null;
+   const file=source.files.find(item=>item.path===finding.path);
+   const label='L'+finding.line+' ';
+   const line=file?.excerpt.split('\n').find(text=>text.startsWith(label));
+   // A citation that does not match the fetched source is fabricated: the whole finding is refused.
+   if(!line||line.slice(label.length).trim()!==finding.quote.trim())return null;
+   reference={kind:'source_line_match',path:file.path,sha:file.sha,line:finding.line};
+  }
+  return {spec:JSON.stringify(task),reference,problem:finding.problem.trim()};
  }catch(_){return null}
+}
+// Protected areas leave the writable scope, and the restriction is written into the Developer's brief.
+// A maintenance fix must reproduce the fault in a test; the claim itself is unverified until that passes.
+function protectSpec(spec,authority,finding){
+ const protectedPaths=authority?.protectedPaths||[];
+ const allowedPaths=spec.allowedPaths.filter(path=>!protectedPaths.some(p=>path.startsWith(p)||p.startsWith(path)));
+ if(!allowedPaths.length)throw Error('task_scope_protected');
+ const notes=[];
+ if(protectedPaths.length)notes.push('Owner restriction: do not modify '+protectedPaths.join(', ')+'.');
+ if(finding)notes.push('Reported fault (unverified): '+finding.problem);
+ const tail=notes.length?'\n\n'+notes.join(' '):'';
+ const acceptance=finding&&spec.acceptance.length<5?[...spec.acceptance,
+  'An automated test reproduces the reported fault and passes after the fix']:[...spec.acceptance];
+ return Object.freeze({...spec,allowedPaths:Object.freeze(allowedPaths),acceptance:Object.freeze(acceptance),
+  summary:tail?(spec.summary.slice(0,Math.max(0,800-tail.length))+tail).slice(0,800):spec.summary});
 }
 function isReview(task){
  return task?.state==='completed'&&task.report?.verified===true;
@@ -73,4 +98,4 @@ function investigationPrompt(task){
   (task.report?.kind==='diagnostics'?'Identify diagnostic observations by their run #ID and generation date. ':'')+
   JSON.stringify({state:task.state,request:task.goal,report:task.report});
 }
-module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan};
+module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan,protectSpec,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine};

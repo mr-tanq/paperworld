@@ -23,7 +23,7 @@ const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
-const {lunaMode,diagnosticKinds,explicitReadOnly,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
@@ -158,8 +158,9 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token};
    const mayReuseReport=mode==='conversation'||diagnosticKinds(data.message).length>0;
    const source=mode==='maintenance'?await loadMaintenanceEvidence(intake,data.message):undefined;
-   if(isLuna)canDelegate=canDelegate&&(mode==='code_change'||(mode==='maintenance'&&!!source));
-   else if(explicitReadOnly(data.message)||wantsInvestigation(data.message))canDelegate=false;
+   if(isLuna)canDelegate=canDelegate&&(mode==='code_change'||mode==='maintenance');
+   // A0: only a repository-wide restriction or a diagnostic request removes Joey's standing hand-off.
+   else if(lunaMode(data.message)==='read_only')canDelegate=false;
    let research=isLuna&&mode!=='code_change'?
     (mode==='maintenance'&&canDelegate?null:(mayReuseReport?await readyInvestigation(intake,investigationInput):null)||
      (mode==='read_only'||mode==='maintenance'?
@@ -212,7 +213,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      const goal=isLuna?ask:ownerGoal(previous,ask);
      const specLuna=agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
      const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna})+
-      (source?maintenancePlanPrompt(source):'');
+      (mode==='maintenance'?maintenancePlanPrompt(source):'');
      // L15: Luna's task specification is its own run; its usage is reconciled from the session's totals
      // BEFORE this turn (mark), so the reply turn above is never counted twice.
      if(specLuna){
@@ -226,11 +227,11 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      if(planRun?.enabled){
       await planRun.settle(session);
       if(typeof spec?.data?.content==='string'&&spec.data.content.trim())planRun.done();else planRun.fail('empty_task_spec');
-      const parsed=source?maintenancePlan(spec?.data?.content,source)?.spec:spec?.data?.content;
-      if(parsed||!source)planRun.check({facts:lunaFacts.taskSpec(parsed)});
+      const parsed=mode==='maintenance'?maintenancePlan(spec?.data?.content,source)?.spec:spec?.data?.content;
+      if(parsed||mode!=='maintenance')planRun.check({facts:lunaFacts.taskSpec(parsed)});
      }
      const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,token,source,
-      directorId:agentId,message:goal,modelOutput:spec?.data?.content});
+      directorId:agentId,message:goal,request:ask,modelOutput:spec?.data?.content});
      if(!task.missionId||task.state==='disabled')throw Error('task_not_queued');
      taskMission={id:task.missionId,title:task.title,status:task.state,mode:task.mode};
      planRun?.linkRef({id:task.missionId,created:task.mode!=='read_only'});

@@ -78,7 +78,7 @@ test('exact TicketSwap behavior and equivalent Greeklish and English intents',()
  for(const [request,mode] of requests)assert.equal(lunaMode(request),mode,request);
  assert.deepEqual(diagnosticKinds(requests[4][0]),['data_health','app_inspection']);
 });
-test('maintenance has a bounded coding mission only after a concrete citation matches retrieved source',async()=>{
+test('maintenance codes only with a concrete finding; a cited line must match the fetched blob and is provenance only',async()=>{
  const message='Το TicketSwap έχει πρόβλημα, για τσέκαρέ το';
  const quote='return pendingTickets.length < 0;';
  const path='js/ticketswap-check.js',sha='a'.repeat(40);
@@ -114,7 +114,8 @@ test('maintenance has a bounded coding mission only after a concrete citation ma
   assert.equal(calls.some(url=>url.includes('_queue_task')),expectWrite);
   if(expectWrite){
    assert.equal(row.policy.lunaExecution,'maintenance_fix');
-   assert.deepEqual(row.policy.lunaFinding,{path,sha,line:1});
+   assert.deepEqual(row.policy.lunaFinding,{kind:'source_line_match',path,sha,line:1});
+   assert.equal(row.policy.authority.finding.diagnosis,'unverified','a quote match never verifies the diagnosis');
   }else assert.equal(row.policy.executionMode,'read_only');
  }
 });

@@ -131,3 +131,27 @@ test('standing authorization preserves natural legacy fixes and verified CI-orig
   assert.equal(f.calls.filter(c=>c.url.includes('paperworld_v5_begin_effect')).length,1);
  }
 });
+
+// Shared Autonomy A0: the dispatcher enforces the stored decision and routine provenance, never the goal text.
+test('A0: stored decisions and owner routines reach the Developer; a refusal stays a refusal whatever the goal says',async()=>{
+ const authority={v:1,mode:'code_change',writes:true,basis:'owner_message',protectedPaths:['.github/']};
+ const routine={executionMode:'task_v1',maxAiCalls:1,source:'routine',routineId:'66666666-6666-4666-8666-666666666666',scheduledAt:'2026-12-01T08:00:00Z'};
+ for(const args of [
+  {goal:'Fix the Archive tab without touching the CI configuration',policy:{maxAiCalls:1,executionMode:'task_v1',authority}},
+  {goal:'Θέλω μόνο ένα report',policy:{maxAiCalls:1,executionMode:'task_v1',authority}},
+  {goal:'Έλεγξε ότι βρίσκονται οι συναυλίες',policy:routine}
+ ]){
+  const f=fixture(args);
+  assert.equal((await (await f.invoke()).json()).state,'agent_assigned',args.goal);
+  assert.equal(f.calls.filter(c=>c.url.includes('paperworld_v5_begin_effect')).length,1);
+ }
+ for(const args of [
+  {goal:'Fix the Archive tab',policy:{maxAiCalls:1,authority:{...authority,writes:false,mode:'read_only'}}},
+  {goal:'Fix the Archive tab',policy:{maxAiCalls:1,authority:{...authority,protectedPaths:['tests/']}}},
+  {goal:'Έλεγξε ότι βρίσκονται οι συναυλίες',policy:{...routine,routineId:'not-a-routine'}}
+ ]){
+  const f=fixture(args);
+  assert.equal((await (await f.invoke()).json()).reason,'write_authorization_required');
+  assert.equal(f.calls.some(c=>c.url.includes('api.github.com')||c.url.includes('paperworld_v5_begin_effect')),false);
+ }
+});

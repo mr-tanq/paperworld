@@ -6,8 +6,8 @@
 'use strict';
 const {createRepoReader}=require('./listening-repo-reader.cjs');
 const {listeningCategory}=require('./v5-source-fact-worker.cjs');
-const {taskWritesAllowed}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
-const {lunaMode,diagnosticKinds,explicitReadOnly,maintenancePlan}=require('./luna/execution.cjs');
+const {taskWritesAllowed,ownerAuthority}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {diagnosticKinds,maintenancePlan,protectSpec}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
@@ -128,28 +128,35 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   if(stored?.status!==state||stored.id!==requestId)throw Error('investigation_result_unconfirmed');
   return {...base,state,report:stored.report};
  }
- async function submit({ownerId,threadId,requestId,directorId,message,modelOutput,token,source}={}){
+ async function submit({ownerId,threadId,requestId,directorId,message,request=message,modelOutput,token,source}={}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
     !CODING.has(directorId)||typeof message!=='string'||
-    !message.trim()||message.length>1200)throw Error('task_identity_invalid');
+    !message.trim()||message.length>1200||typeof request!=='string'||!request.trim()||request.length>1200)throw Error('task_identity_invalid');
   const luna=directorId==='listening-director';
-  const mode=luna?lunaMode(message):'code_change';
-  if(!luna&&explicitReadOnly(message))return {state:'analysis_only'};
+  // A0: the owner's current message is interpreted once, here. Every later stage enforces this stored decision.
+  // Joey keeps his standing hand-off (this call means his Director or Matt's router chose the Developer).
+  // `request` is the owner's CURRENT message; `message` may add earlier owner context for the Developer's brief.
+  const authority=ownerAuthority(request,{directorId,routed:!luna});
+  const mode=authority.mode;
+  if(!luna&&!authority.writes)return {state:'analysis_only'};
   if(mode==='read_only')return investigate({ownerId,threadId,requestId,message,token});
-  if(mode==='conversation')return {state:'analysis_only'};
+  if(!authority.writes)return {state:'analysis_only'};
   if(!await available())return Object.freeze({state:'disabled'});
   const projectId=luna?'listening':'pokemon';
-  const finding=mode==='maintenance'?maintenancePlan(modelOutput,source):null;
-  if(mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,token,source});
-  // Model output proposes the bounded spec. The owner goal and source reader determine execution policy.
+  // Luna's maintenance check becomes code only when her planner names a concrete fault. A quoted line that
+  // matches the fetched file is provenance for that claim, never proof that the diagnosis is right: the
+  // Developer's regression test and trusted verification decide that.
+  const finding=luna&&mode==='maintenance'?maintenancePlan(modelOutput,source):null;
+  if(luna&&mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,token,source});
   let spec;
-  try{spec=parseModelSpec(finding?.spec||modelOutput,{projectId,directorId})}
+  try{spec=protectSpec(parseModelSpec(finding?.spec||modelOutput,{projectId,directorId}),authority,finding)}
   catch(error){
-   if(mode==='maintenance')return investigate({ownerId,threadId,requestId,message,token,source});
+   if(luna&&mode==='maintenance')return investigate({ownerId,threadId,requestId,message,token,source});
    throw error;
   }
-  const execution=luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
-   {lunaExecution:'code_change'}):{};
+  const execution={...(luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
+   {lunaExecution:'code_change'}):{}),
+   authority:{...authority,...(finding?{finding:{problem:finding.problem,provenance:finding.reference,diagnosis:'unverified'}}:{})}};
   const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
   const lookup=async()=>{
    const rows=await query('paperworld_autonomous_missions_v5?'+
@@ -166,7 +173,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    if(prior.owner_id!==ownerId||prior.thread_id!==threadId||
     prior.project_id!==projectId||prior.goal!==message)
     throw Error('task_replay_scope_conflict');
-   if(luna&&!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
+   if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
    if(prior.status!=='draft'&&prior.status!=='planned')
     return acknowledge(prior);
   }
@@ -189,7 +196,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     prior=await lookup();
     if(!prior||prior.owner_id!==ownerId||prior.thread_id!==threadId||
      prior.project_id!==projectId||prior.goal!==message)throw err;
-    if(luna&&!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
+    if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
     if(prior.status!=='draft'&&prior.status!=='planned')
      return acknowledge(prior);
    }
