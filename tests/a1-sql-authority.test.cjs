@@ -18,6 +18,8 @@ const {protectablePath,PROTECTABLE}=require('../supabase/functions/paperworld-ta
 const REGISTRY_SQL=read('sql/paperworld_capability_registry_v1.sql');
 const V2_SQL=read('sql/paperworld_execution_authority_v2.sql');
 const V1_SQL=read('sql/paperworld_execution_authority_v1.sql');
+const ROLLBACK_SQL=read('sql/paperworld_execution_authority_v2_rollback.sql');
+const PG_TEST=read('tests/integration/authority-contract-postgres.cjs');
 const SQL_TEST=read('tests/sql/paperworld-execution-authority-v2.sql');
 const strip=s=>s.replace(/--[^\n]*/g,'');
 
@@ -52,13 +54,56 @@ test('A0 is preserved: the v1 trigger file is byte-identical and v2 is a separat
  // PostgreSQL fires BEFORE triggers of one event in name order: v1 < v2
  assert.ok('paperworld_execution_authority_v1'<'paperworld_execution_authority_v2');
  assert.match(V2_SQL,/create trigger paperworld_execution_authority_v2\s+before insert or update on public\.paperworld_autonomous_missions_v5/);
- // the guard never depends on the writer's grants
- assert.equal((V2_SQL.match(/security definer set search_path=''/g)||[]).length,2);
- assert.match(V2_SQL,/ROLLBACK: drop trigger if exists paperworld_execution_authority_v2/);
+ // the guard never depends on the writer's grants: structure, guard, inheritance and attestation run as the owner
+ assert.equal((V2_SQL.match(/security definer set search_path=''/g)||[]).length,4);
+ assert.match(ROLLBACK_SQL,/security definer set search_path=''/);
+});
+
+test('structure is not authorization: execution needs an attestation only the service role can create',()=>{
+ assert.match(V2_SQL,/function public\.paperworld_execution_contract_structure_v2/);
+ assert.doesNotMatch(strip(V2_SQL).replace(/drop function if exists [^;]+;/g,''),/contract_check_v2/,'the old, ambiguous name is gone');
+ assert.match(V2_SQL,/drop function if exists public\.paperworld_execution_contract_check_v2/);
+ assert.match(V2_SQL,/raise exception 'execution_contract_unverified'/);
+ assert.match(V2_SQL,/revoke all on public\.paperworld_contract_attestations_v2 from public,anon,authenticated,service_role;/);
+ assert.match(V2_SQL,/revoke all on function public\.paperworld_execution_contract_attest_v2\(uuid,uuid\) from public,anon,authenticated;\ngrant execute on function public\.paperworld_execution_contract_attest_v2\(uuid,uuid\) to service_role;/);
+ assert.doesNotMatch(strip(V2_SQL),/grant[^;]*paperworld_contract_attestations_v2/i,'no role may write attestations directly');
+});
+
+test('fail closed on NULL: every refusal in the guard is written so that NULL refuses',()=>{
+ const body=strip(V2_SQL);
+ // no "if not (...)" or bare comparison of a provenance field that NULL could skip
+ assert.doesNotMatch(body,/if not \(case/);
+ assert.doesNotMatch(body,/if not case/);
+ for(const m of body.matchAll(/if \(case basis[\s\S]*?end\) is not true/g))assert.ok(m[0].length>0);
+ assert.equal((body.match(/if \(case basis/g)||[]).length,2,'both provenance checks use IS NOT TRUE');
+ assert.ok((body.match(/\) is not true/g)||[]).length>=20);
+});
+
+test('lineage and provenance fields: the guard and the rollback freeze protect the same list',()=>{
+ const list=s=>/array\[('retryOf'[^\]]*)\]/.exec(s)[1].replace(/\s+/g,'');
+ assert.equal(list(ROLLBACK_SQL),list(V2_SQL.slice(V2_SQL.indexOf('paperworld_contract_lineage_keys_v2'))));
+ for(const k of ['retryOf','redoOf','retryDepth','initiativeKey','initiativeWorkflow','initiativeRun','routineId','scheduledAt','source'])
+  assert.ok(list(V2_SQL.slice(V2_SQL.indexOf('paperworld_contract_lineage_keys_v2'))).includes("'"+k+"'"),k);
+});
+
+test('rollback never removes contract protection while v2 missions or writers may be active',()=>{
+ assert.doesNotMatch(V2_SQL,/ROLLBACK: drop trigger/,'no bare drop-trigger rollback is documented');
+ assert.match(V2_SQL,/ROLLBACK: never a bare "drop trigger"/);
+ assert.match(ROLLBACK_SQL,/lock table public\.paperworld_autonomous_missions_v5 in share row exclusive mode/);
+ assert.match(ROLLBACK_SQL,/execution_contract_rollback_blocked/);
+ assert.match(ROLLBACK_SQL,/create trigger paperworld_execution_authority_v2_frozen/);
+ // the freeze is installed in the same transaction that drops the guard
+ const a=ROLLBACK_SQL.indexOf('begin;'),d=ROLLBACK_SQL.indexOf('drop trigger if exists paperworld_execution_authority_v2 on'),
+  f=ROLLBACK_SQL.indexOf('create trigger paperworld_execution_authority_v2_frozen'),z=ROLLBACK_SQL.lastIndexOf('commit;');
+ assert.ok(a<d&&d<f&&f<z);
+ assert.doesNotMatch(strip(ROLLBACK_SQL),/paperworld_execution_authority_v1/,'A0 untouched');
+ // and re-applying v2 lifts the freeze
+ assert.match(V2_SQL,/drop trigger if exists paperworld_execution_authority_v2_frozen/);
+ assert.match(PG_TEST,/execution_contract_rollback_blocked/);
 });
 
 test('path rule parity: the SQL protected-path rule is A0\'s rule and agrees with protectablePath()',()=>{
- const rule=/\(x#>>'\{\}'\) !~ '([^']+)'/.exec(V2_SQL)?.[1];
+ const rule=/\(x#>>'\{\}'\) ~ '([^']+)'/.exec(V2_SQL)?.[1];
  assert.ok(rule,'v2 path rule');
  assert.ok(V1_SQL.includes("!~ '"+rule+"'"),'same rule as A0');
  const re=new RegExp(rule);
@@ -70,12 +115,12 @@ test('path rule parity: the SQL protected-path rule is A0\'s rule and agrees wit
 });
 
 test('error names: every refusal the guard raises is covered by the PostgreSQL test',()=>{
- const raised=[...new Set([...V2_SQL.matchAll(/raise exception '([a-z0-9_]+)/g)].map(m=>m[1]))];
+ const raised=[...new Set([...(V2_SQL+ROLLBACK_SQL).matchAll(/raise exception '([a-z0-9_]+)/g)].map(m=>m[1]))];
  assert.ok(raised.length>=9);
  for(const name of raised){
   assert.ok(name.startsWith('execution_contract_'),name);
   if(name==='execution_contract_invalid')continue;
-  assert.ok(SQL_TEST.includes("'"+name+"'"),'untested refusal '+name);
+  assert.ok(SQL_TEST.includes("'"+name+"'")||PG_TEST.includes(name),'untested refusal '+name);
  }
  const reasons=[...new Set([...strip(V2_SQL).matchAll(/return '([a-z0-9_]+)'/g)].map(m=>m[1]))];
  assert.ok(reasons.length>=25);
@@ -90,7 +135,7 @@ test('inert: nothing writes a contract yet, and the SQL adds no schedule, API wr
   const s=read(f);
   assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\./,f);
  }
- for(const [name,sql] of [['registry',REGISTRY_SQL],['v2',V2_SQL]]){
+ for(const [name,sql] of [['registry',REGISTRY_SQL],['v2',V2_SQL],['rollback',ROLLBACK_SQL]]){
   const s=strip(sql).toLowerCase();
   assert.doesNotMatch(s,/pg_cron|cron\.schedule|net\.http|http_post/,name);
   assert.doesNotMatch(s,/grant\s+(all|insert|update|delete)[^;]*to\s+(anon|authenticated|public)/,name);
@@ -99,7 +144,8 @@ test('inert: nothing writes a contract yet, and the SQL adds no schedule, API wr
   assert.doesNotMatch(s,/create role|alter role|bypassrls/,name);
  }
  // anon can neither read the registry nor run the validator
- assert.match(REGISTRY_SQL,/from public,anon,authenticated;\ngrant select/);
- assert.match(V2_SQL,/revoke all on function public\.paperworld_execution_contract_check_v2\(jsonb,uuid,text\) from public,anon;/);
- assert.match(V2_SQL,/revoke all on function public\.paperworld_execution_authority_v2\(\) from public,anon,authenticated;/);
+ assert.match(V2_SQL,/revoke all on function public\.paperworld_execution_contract_structure_v2\(jsonb,uuid,text\) from public,anon;/);
+ // service_role is revoked explicitly: Supabase grants it ALL on new tables and it bypasses RLS
+ assert.match(REGISTRY_SQL,/from public,anon,authenticated,service_role;\ngrant select on [^;]+ to authenticated,service_role;/);
+ assert.match(V2_SQL,/revoke all on function public\.paperworld_execution_authority_v2\(\) from public,anon,authenticated,service_role;/);
 });

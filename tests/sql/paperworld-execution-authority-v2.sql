@@ -1,14 +1,21 @@
 -- Synthetic PostgreSQL test for Shared Autonomy A1.3:
---   sql/paperworld_capability_registry_v1.sql and sql/paperworld_execution_authority_v2.sql
+--   sql/paperworld_capability_registry_v1.sql, sql/paperworld_execution_authority_v2.sql and its rollback.
 -- NEVER run against a real Supabase project. Synthetic ids only.
 -- Afterwards tests/integration/authority-contract-postgres.cjs runs on the same database (JS ↔ SQL parity).
 \set ON_ERROR_STOP on
 \ir fixtures/routine-loop-fixture.sql
+-- Realistic Supabase grants: every existing and future public table and function is granted to anon, authenticated
+-- and service_role (service_role also bypasses RLS). The new files must revoke what they do not want, explicitly.
+-- Worst case: the API roles may even CREATE in public (some Supabase projects grant ALL ON SCHEMA public).
+GRANT ALL ON SCHEMA public TO anon,authenticated,service_role;
+GRANT ALL ON ALL TABLES IN SCHEMA public TO anon,authenticated,service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon,authenticated,service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON FUNCTIONS TO anon,authenticated,service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon,authenticated,service_role;
+DO $$ BEGIN ASSERT (SELECT rolbypassrls FROM pg_roles WHERE rolname='service_role'),'service_role bypasses RLS'; END $$;
 \ir ../../sql/paperworld_routine_loop_release_v1.sql
 -- A minimal synthetic findings table (owner-scoped ids are all the guard reads).
 CREATE TABLE IF NOT EXISTS public.paperworld_luna_findings_v1(id uuid PRIMARY KEY, owner_id uuid NOT NULL);
-GRANT SELECT,INSERT,UPDATE ON public.paperworld_autonomous_missions_v5 TO service_role;
--- service_role gets NO grant on the registry, routines or findings: the guard must not depend on the writer's grants.
 
 -- A0 first, then the registry and the v2 guard. Every file is re-runnable.
 \ir ../../sql/paperworld_execution_authority_v1.sql
@@ -18,9 +25,13 @@ GRANT SELECT,INSERT,UPDATE ON public.paperworld_autonomous_missions_v5 TO servic
 \ir ../../sql/paperworld_execution_authority_v2.sql
 \ir ../../sql/paperworld_execution_authority_v1.sql
 
-INSERT INTO public.paperworld_routines_v1(id,owner_id,thread_id,project_id,goal,enabled,day_of_week,local_hour,local_minute)
-VALUES('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111',
- 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','listening','Synthetic routine',true,1,9,0);
+INSERT INTO public.paperworld_routines_v1(id,owner_id,thread_id,project_id,goal,enabled,day_of_week,local_hour,local_minute) VALUES
+ ('33333333-3333-4333-8333-333333333333','11111111-1111-4111-8111-111111111111',
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','listening','Synthetic routine',true,1,9,0),
+ ('66666666-6666-4666-8666-666666666666','11111111-1111-4111-8111-111111111111',
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','listening','Synthetic disabled routine',false,1,9,0),
+ ('77777777-7777-4777-8777-777777777777','11111111-1111-4111-8111-111111111111',
+  'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','pokemon','Synthetic routine of another project',true,1,9,0);
 INSERT INTO public.paperworld_luna_findings_v1 VALUES('44444444-4444-4444-8444-444444444444','11111111-1111-4111-8111-111111111111');
 
 -- Helpers (test only).
@@ -37,20 +48,25 @@ CREATE FUNCTION pg_temp.v1(c jsonb) RETURNS jsonb LANGUAGE sql AS $$
   'protectedPaths',c->'protectedPaths')||CASE WHEN c#>>'{boundaries,merge}'='never' THEN '{"noMerge":true}'::jsonb ELSE '{}' END
   ||CASE WHEN c ? 'finding' THEN jsonb_build_object('finding',c->'finding') ELSE '{}' END $$;
 CREATE FUNCTION pg_temp.ins(p_id uuid,p_policy jsonb,p_project text DEFAULT 'listening',
- p_owner uuid DEFAULT '11111111-1111-4111-8111-111111111111') RETURNS void LANGUAGE sql AS $$
+ p_owner uuid DEFAULT '11111111-1111-4111-8111-111111111111',p_status text DEFAULT 'draft') RETURNS void LANGUAGE sql AS $$
  INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
  VALUES(p_id,p_owner,CASE WHEN p_owner='22222222-2222-4222-8222-222222222222' THEN 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'::uuid
-  ELSE 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid END,p_project,'Synthetic goal','draft',p_policy) $$;
--- Run a statement and require the exact error (or success with NULL).
+  ELSE 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'::uuid END,p_project,'Synthetic goal',p_status,p_policy) $$;
+-- Run a statement and require the exact error (or success with NULL); an expected error ending in % is a prefix.
 CREATE FUNCTION pg_temp.expect(p_sql text,p_error text,p_label text) RETURNS void LANGUAGE plpgsql AS $$
 DECLARE got text;
 BEGIN
  BEGIN EXECUTE p_sql; got:=NULL;
  EXCEPTION WHEN OTHERS THEN got:=SQLERRM; END;
- IF got IS DISTINCT FROM p_error THEN RAISE EXCEPTION 'FAIL %: expected %, got %',p_label,coalesce(p_error,'success'),coalesce(got,'success'); END IF;
+ IF got IS DISTINCT FROM p_error AND NOT (p_error LIKE '%\%' AND got LIKE p_error) THEN RAISE EXCEPTION 'FAIL %: expected %, got %',p_label,coalesce(p_error,'success'),coalesce(got,'success'); END IF;
 END $$;
 CREATE FUNCTION pg_temp.reason(c jsonb,p_project text DEFAULT 'listening') RETURNS text LANGUAGE sql AS $$
- SELECT public.paperworld_execution_contract_check_v2(c,'11111111-1111-4111-8111-111111111111',p_project) $$;
+ SELECT public.paperworld_execution_contract_structure_v2(c,'11111111-1111-4111-8111-111111111111',p_project) $$;
+CREATE FUNCTION pg_temp.attest(p_id uuid,p_owner uuid DEFAULT '11111111-1111-4111-8111-111111111111') RETURNS text LANGUAGE sql AS $$
+ SELECT public.paperworld_execution_contract_attest_v2(p_id,p_owner) $$;
+CREATE FUNCTION pg_temp.upd(p_id text,p_set text) RETURNS text LANGUAGE sql AS $$
+ SELECT format('UPDATE public.paperworld_autonomous_missions_v5 SET %s WHERE id=%L',p_set,p_id) $$;
+
 
 DO $$
 DECLARE
@@ -109,6 +125,13 @@ BEGIN
  ASSERT pg_temp.reason(c||'{"subject":{"owner":"11111111-1111-4111-8111-111111111111","mission":"latest"}}') = 'subject_invalid';
  ASSERT pg_temp.reason(c||jsonb_build_object('subject',jsonb_build_object('owner','22222222-2222-4222-8222-222222222222','mission',M1)))
   = 'subject_owner_mismatch';
+ -- NULL arguments refuse (fail closed)
+ ASSERT public.paperworld_execution_contract_structure_v2(c,NULL,'listening') = 'subject_owner_mismatch','NULL owner';
+ ASSERT public.paperworld_execution_contract_structure_v2(c,'11111111-1111-4111-8111-111111111111',NULL) = 'project_scope_mismatch','NULL project';
+ ASSERT pg_temp.reason(c||'{"subject":null}') = 'subject_invalid','JSON null subject';
+ ASSERT pg_temp.reason(c||'{"boundaries":null}') = 'boundaries_invalid','JSON null boundaries';
+ ASSERT pg_temp.reason(c||'{"protectedPaths":null}') = 'protected_paths_invalid','JSON null paths';
+ ASSERT pg_temp.reason(c||'{"capabilities":null}') = 'capabilities_invalid','JSON null capabilities';
  ASSERT pg_temp.reason(c||'{"provenance":{"basis":"model","ref":{"requestId":"a1000000-0000-4000-8000-000000000001"}}}') = 'provenance_invalid';
  ASSERT pg_temp.reason(c||'{"provenance":{"basis":"owner_message","ref":{"requestId":"the owner said so"}}}') = 'provenance_invalid';
  ASSERT pg_temp.reason(c||'{"provenance":{"basis":"owner_message","ref":{"requestId":"a1000000-0000-4000-8000-000000000001","note":"x"}}}') = 'provenance_invalid';
@@ -166,10 +189,10 @@ BEGIN
  ASSERT pg_temp.reason(c||'{"mode":"maintenance","finding":{"problem":"x","diagnosis":"unverified"}}') IS NULL;
 END $$;
 
--- ── Trigger: binding, v1/v2 consistency, immutability, inheritance, engine boundaries
+-- ── Trigger: binding, v1/v2 consistency, authorization, immutability, inheritance, engine boundaries
 DO $$
 DECLARE
- O constant uuid:='11111111-1111-4111-8111-111111111111';
+ B4 constant text:='b1000000-0000-4000-8000-000000000004';
  c jsonb; r jsonb;
 BEGIN
  -- owner and mission binding on the original row
@@ -182,41 +205,73 @@ BEGIN
   '{"provenance":{"basis":"owner_message","ref":{"requestId":"b1000000-0000-4000-8000-000000000009"}}}';
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000003',%L)$q$,
   jsonb_build_object('authority',pg_temp.v1(c),'contract',c)),'execution_contract_provenance','request id is not the mission');
- c:=pg_temp.contract('b1000000-0000-4000-8000-000000000004');
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L,'pokemon')$q$,
+ c:=pg_temp.contract(B4::uuid);
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L,'pokemon')$q$,B4,
   jsonb_build_object('authority',pg_temp.v1(c),'contract',c)),'execution_contract_invalid:project_scope_mismatch','row of another project');
  -- v1/v2 consistency
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L)$q$,
-  jsonb_build_object('contract',c)),'execution_contract_v1_mismatch','v1 missing');
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L)$q$,
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,B4,jsonb_build_object('contract',c)),
+  'execution_contract_v1_mismatch','v1 missing');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,B4,
   jsonb_build_object('authority',pg_temp.v1(c)||'{"protectedPaths":[]}','contract',c)),'execution_contract_v1_mismatch','v1 paths differ');
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L)$q$,
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,B4,
   jsonb_build_object('authority',pg_temp.v1(c)||'{"noMerge":true}','contract',c)),'execution_contract_v1_mismatch','v1 noMerge differs');
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L)$q$,
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,B4,
   jsonb_build_object('authority',pg_temp.v1(c)||'{"mode":"maintenance"}','contract',c)),'execution_contract_v1_mismatch','v1 mode differs');
  -- A0 runs first and keeps all its checks: a malformed v1 decision is refused by A0 itself
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000004',%L)$q$,
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,B4,
   jsonb_build_object('authority',pg_temp.v1(c)||'{"noMerge":false}','contract',c)),'execution_authority_invalid','A0 first');
- PERFORM pg_temp.ins('b1000000-0000-4000-8000-000000000004',jsonb_build_object('authority',pg_temp.v1(c),'contract',c));
+ -- AUTHORIZATION: a structurally valid contract authorizes nothing. It cannot be inserted executable ...
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L,'listening','11111111-1111-4111-8111-111111111111','queued')$q$,B4,
+  jsonb_build_object('authority',pg_temp.v1(c),'contract',c)),'execution_contract_unverified','inserted executable without attestation');
+ PERFORM pg_temp.ins(B4::uuid,jsonb_build_object('authority',pg_temp.v1(c),'contract',c));
+ -- ... nor become executable before a trusted verifier attests it
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$status='queued'$q$),'execution_contract_unverified','queued without attestation');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$status='running'$q$),'execution_contract_unverified','running without attestation');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$engine='v1',status='planned',spec='{"allowedPaths":["js/"],"maxFiles":2}'$q$),
+  'execution_contract_unverified','planned without attestation');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.attest(%L,'22222222-2222-4222-8222-222222222222')$q$,B4),
+  'execution_contract_unverified:owner_mismatch','attested for another owner');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.attest(%L,NULL)$q$,B4),
+  'execution_contract_unverified:owner_mismatch','attested without an owner (NULL)');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('b1000000-0000-4000-8000-0000000000ff')$q$,
+  'execution_contract_unverified:mission_missing','attest a missing mission');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('a1000000-0000-4000-8000-000000000004')$q$,
+  'execution_contract_unverified:no_contract','attest a row without contract');
+ ASSERT pg_temp.attest(B4::uuid)='server_owner_session','owner message attested by the server session';
+ ASSERT pg_temp.attest(B4::uuid)='already_attested','idempotent';
+ PERFORM pg_temp.expect($q$UPDATE public.paperworld_contract_attestations_v2 SET owner_id='22222222-2222-4222-8222-222222222222'$q$,
+  'execution_contract_attestation_immutable','attestation immutable');
 
  -- immutability: never changed, removed or added later; A0's own immutability still holds
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy=jsonb_set(policy,'{contract,boundaries,merge}','"never"')
-  WHERE id='b1000000-0000-4000-8000-000000000004'$q$,'execution_contract_immutable','contract changed');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy=policy-'contract'
-  WHERE id='b1000000-0000-4000-8000-000000000004'$q$,'execution_contract_immutable','contract removed');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy=policy-'authority'
-  WHERE id='b1000000-0000-4000-8000-000000000004'$q$,'execution_authority_immutable','A0 immutability');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy=policy||jsonb_build_object('contract',
-  (SELECT policy->'contract' FROM public.paperworld_autonomous_missions_v5 WHERE id='b1000000-0000-4000-8000-000000000004'))
-  WHERE id='a1000000-0000-4000-8000-000000000004'$q$,'execution_contract_immutable','contract added later');
- UPDATE public.paperworld_autonomous_missions_v5 SET status='queued',policy=policy||'{"maxAiCalls":1}'
-  WHERE id='b1000000-0000-4000-8000-000000000004';
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$policy=jsonb_set(policy,'{contract,boundaries,merge}','"never"')$q$),
+  'execution_contract_immutable','contract changed');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$policy=policy-'contract'$q$),'execution_contract_immutable','contract removed');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$policy=policy-'authority'$q$),'execution_authority_immutable','A0 immutability');
+ PERFORM pg_temp.expect(pg_temp.upd('a1000000-0000-4000-8000-000000000004',format($q$policy=policy||jsonb_build_object('contract',%L::jsonb)$q$,c)),
+  'execution_contract_immutable','contract added later');
+ -- lineage and provenance fields: never added, changed or removed after INSERT
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$policy=policy||'{"retryOf":"a1000000-0000-4000-8000-000000000001"}'$q$),
+  'execution_contract_lineage_immutable','retryOf added later');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$policy=policy||'{"source":"routine"}'$q$),'execution_contract_lineage_immutable','source added');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$owner_id='22222222-2222-4222-8222-222222222222'$q$),
+  'execution_contract_lineage_immutable','owner moved');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$thread_id='bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'$q$),
+  'execution_contract_lineage_immutable','thread moved');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$project_id='pokemon'$q$),'execution_contract_lineage_immutable','project moved');
+ PERFORM pg_temp.expect(pg_temp.upd(B4,$q$id='b1000000-0000-4000-8000-0000000000ee'$q$),'execution_contract_lineage_immutable','id moved');
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='queued',policy=policy||'{"maxAiCalls":1}' WHERE id=B4::uuid;
 
- -- exact inheritance on retry and redo
- r:=(SELECT policy FROM public.paperworld_autonomous_missions_v5 WHERE id='b1000000-0000-4000-8000-000000000004');
+ -- exact inheritance on retry and redo; an attested parent's attestation is inherited
+ r:=(SELECT policy FROM public.paperworld_autonomous_missions_v5 WHERE id=B4::uuid);
  PERFORM pg_temp.ins('b1000000-0000-4000-8000-000000000005',r||'{"retryOf":"b1000000-0000-4000-8000-000000000004","retryDepth":1}');
  PERFORM pg_temp.ins('b1000000-0000-4000-8000-000000000006',(r-'maxAiCalls')||'{"redoOf":"b1000000-0000-4000-8000-000000000004"}');
  PERFORM pg_temp.ins('b1000000-0000-4000-8000-000000000007',r||'{"retryOf":"b1000000-0000-4000-8000-000000000005","retryDepth":2}');
+ PERFORM pg_temp.ins('b1000000-0000-4000-8000-00000000000a',r||'{"retryOf":"b1000000-0000-4000-8000-000000000004","retryDepth":1}',
+  'listening','11111111-1111-4111-8111-111111111111','planned');
+ ASSERT (SELECT count(*) FROM public.paperworld_contract_attestations_v2 WHERE verified_by='inherited')=4,'inherited attestations';
+ ASSERT (SELECT parent_id FROM public.paperworld_contract_attestations_v2 WHERE mission_id='b1000000-0000-4000-8000-000000000007')
+  ='b1000000-0000-4000-8000-000000000005','chain';
+ ASSERT pg_temp.attest('b1000000-0000-4000-8000-000000000005')='already_attested','inherited attestation is idempotent';
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000008',%L)$q$,
   jsonb_set(r,'{contract,boundaries,merge}','"never"')||'{"retryOf":"b1000000-0000-4000-8000-000000000004"}'),
   'execution_contract_inheritance','retry changes the contract');
@@ -232,55 +287,140 @@ BEGIN
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000008',%L)$q$,
   r||'{"retryOf":"parent"}'),'execution_contract_inheritance','malformed parent');
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000008',%L)$q$,
+  r||'{"retryOf":null}'),'execution_contract_inheritance','null parent');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-000000000008',%L)$q$,
   r||'{"retryOf":"b1000000-0000-4000-8000-000000000004","redoOf":"a1000000-0000-4000-8000-000000000001"}'),
   'execution_contract_inheritance','two parents with different contracts');
- -- rows without contracts keep retrying as before
+ -- a retry of an unattested parent inherits nothing and cannot be inserted executable or attested on its own
+ c:=pg_temp.contract('b1000000-0000-4000-8000-00000000000b');
+ PERFORM pg_temp.ins('b1000000-0000-4000-8000-00000000000b',jsonb_build_object('authority',pg_temp.v1(c),'contract',c));
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('b1000000-0000-4000-8000-00000000000c',%L,'listening','11111111-1111-4111-8111-111111111111','queued')$q$,
+  jsonb_build_object('authority',pg_temp.v1(c),'contract',c,'retryOf','b1000000-0000-4000-8000-00000000000b')),
+  'execution_contract_unverified','retry of an unattested parent');
+ PERFORM pg_temp.ins('b1000000-0000-4000-8000-00000000000c',jsonb_build_object('authority',pg_temp.v1(c),'contract',c,
+  'retryOf','b1000000-0000-4000-8000-00000000000b'));
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('b1000000-0000-4000-8000-00000000000c')$q$,
+  'execution_contract_unverified:inherit_only','a retry is attested only by inheritance');
+ -- the lineage of a retry is frozen too
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000005',$q$policy=policy-'retryOf'$q$),
+  'execution_contract_lineage_immutable','retryOf removed');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000005',
+  $q$policy=policy||'{"retryOf":"b1000000-0000-4000-8000-00000000000b"}'$q$),'execution_contract_lineage_immutable','retryOf re-pointed');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000005',$q$policy=policy||'{"retryDepth":0}'$q$),
+  'execution_contract_lineage_immutable','retryDepth reset');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000006',$q$policy=policy-'redoOf'$q$),
+  'execution_contract_lineage_immutable','redoOf removed');
+ -- rows without contracts keep retrying and changing as before (A0 preserved)
  PERFORM pg_temp.ins('b1000000-0000-4000-8000-000000000009','{"source":"routine","retryOf":"a1000000-0000-4000-8000-000000000005"}');
+ UPDATE public.paperworld_autonomous_missions_v5 SET policy=policy-'retryOf' WHERE id='b1000000-0000-4000-8000-000000000009';
+ -- cancelling a contract draft always works
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='cancelled' WHERE id='b1000000-0000-4000-8000-00000000000c';
+ -- a cancelled mission is never authorized afterwards
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('b1000000-0000-4000-8000-00000000000c')$q$,
+  'execution_contract_unverified:not_draft','attest a cancelled mission');
 
- -- engine boundaries: only a writing contract is planned, inside its maxFiles and protected paths
+ -- engine boundaries: only a writing, attested contract is planned, inside its maxFiles and protected paths
  UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',status='planned',
   spec='{"allowedPaths":["js/"],"maxFiles":3,"acceptance":["x"]}' WHERE id='b1000000-0000-4000-8000-000000000005';
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',
-  spec='{"allowedPaths":[".github/workflows/"],"maxFiles":3}' WHERE id='b1000000-0000-4000-8000-000000000006'$q$,
-  'execution_authority_protected_path','A0 protected path first');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',
-  spec='{"allowedPaths":["js/"],"maxFiles":11}' WHERE id='b1000000-0000-4000-8000-000000000006'$q$,
-  'execution_contract_boundary','maxFiles beyond the contract');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',spec='{"allowedPaths":["js/"]}'
-  WHERE id='a1000000-0000-4000-8000-000000000002'$q$,'execution_authority_denied','a read-only contract is never planned (A0 first)');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":[".github/workflows/"],"maxFiles":3}'$q$),'execution_authority_protected_path','A0 protected path first');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":["js/"],"maxFiles":11}'$q$),'execution_contract_boundary','maxFiles beyond the contract');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":["js/"],"maxFiles":"all"}'$q$),'execution_contract_boundary','maxFiles not a number');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":"js/","maxFiles":2}'$q$),'execution_contract_boundary','allowedPaths not a list');
+ PERFORM pg_temp.expect(pg_temp.upd('a1000000-0000-4000-8000-000000000002',$q$engine='v1',spec='{"allowedPaths":["js/"]}'$q$),
+  'execution_authority_denied','a read-only contract is never planned (A0 first)');
 END $$;
 
--- ── Standing and non-writing bases: provenance bound to the owner's own records
+-- ── Standing and non-writing bases: provenance bound to the owner's own records, failing closed on NULL
 DO $$
-DECLARE c jsonb; base jsonb;
+DECLARE c jsonb; base jsonb; ci_id uuid; key constant text:='ci:1234:0123456789abcdef0123456789abcdef01234567';
+ run constant text:='https://github.com/mr-tanq/concerts/actions/runs/987654321';
+ RT constant text:='33333333-3333-4333-8333-333333333333'; AT constant text:='2026-12-07T08:00:00Z';
 BEGIN
  base:=pg_temp.contract('c1000000-0000-4000-8000-000000000001');
- -- routine: no v1 field; routine id and slot equal the row's policy and the routine belongs to the owner
- c:=base||'{"provenance":{"basis":"routine","ref":{"routineId":"33333333-3333-4333-8333-333333333333","scheduledAt":"2026-12-07T08:00:00Z"}}}';
+ -- routine: no v1 field; routine id and slot equal the row's policy; an enabled routine of the owner, project and thread
+ c:=base||jsonb_build_object('provenance',jsonb_build_object('basis','routine','ref',jsonb_build_object('routineId',RT,'scheduledAt',AT)));
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000001',%L)$q$,
+  jsonb_build_object('contract',c,'source','routine','routineId',RT)),'execution_contract_provenance','routine: scheduledAt missing (NULL)');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000001',%L)$q$,
+  jsonb_build_object('contract',c,'source','routine','scheduledAt',AT)),'execution_contract_provenance','routine: routineId missing (NULL)');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000001',%L)$q$,
+  jsonb_build_object('contract',c,'source','routine','routineId',RT,'scheduledAt',null)),'execution_contract_provenance','routine: JSON null');
  PERFORM pg_temp.ins('c1000000-0000-4000-8000-000000000001',jsonb_build_object('contract',c,'source','routine',
-  'routineId','33333333-3333-4333-8333-333333333333','scheduledAt','2026-12-07T08:00:00Z','executionMode','task_v1'));
- c:=jsonb_set(base,'{subject,mission}','"c1000000-0000-4000-8000-000000000002"')||
-  '{"provenance":{"basis":"routine","ref":{"routineId":"33333333-3333-4333-8333-333333333333","scheduledAt":"2026-12-07T08:00:00Z"}}}';
+  'routineId',RT,'scheduledAt',AT,'executionMode','task_v1'));
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000002',%L)$q$,
-  jsonb_build_object('contract',c,'routineId','33333333-3333-4333-8333-333333333333','scheduledAt','2026-12-08T08:00:00Z')),
-  'execution_contract_provenance','routine slot differs');
+  jsonb_build_object('contract',jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000002"'),
+  'routineId',RT,'scheduledAt','2026-12-08T08:00:00Z')),'execution_contract_provenance','routine slot differs');
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000002',%L)$q$,
-  jsonb_build_object('contract',c,'authority',pg_temp.v1(base),'routineId','33333333-3333-4333-8333-333333333333',
-  'scheduledAt','2026-12-07T08:00:00Z')),'execution_contract_v1_mismatch','a routine contract never carries a v1 owner decision');
- -- another owner's routine
- c:=jsonb_set(jsonb_set(c,'{subject,owner}','"22222222-2222-4222-8222-222222222222"'),'{subject,mission}','"c1000000-0000-4000-8000-000000000003"');
+  jsonb_build_object('contract',jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000002"'),'authority',pg_temp.v1(base),
+  'routineId',RT,'scheduledAt',AT)),'execution_contract_v1_mismatch','a routine contract never carries a v1 owner decision');
+ c:=jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000002"')||'{"provenance":{"basis":"routine","ref":{
+  "routineId":"66666666-6666-4666-8666-666666666666","scheduledAt":"2026-12-07T08:00:00Z"}}}';
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000002',%L)$q$,
+  jsonb_build_object('contract',c,'routineId','66666666-6666-4666-8666-666666666666','scheduledAt',AT)),
+  'execution_contract_provenance','disabled routine');
+ c:=c||'{"provenance":{"basis":"routine","ref":{"routineId":"77777777-7777-4777-8777-777777777777","scheduledAt":"2026-12-07T08:00:00Z"}}}';
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000002',%L)$q$,
+  jsonb_build_object('contract',c,'routineId','77777777-7777-4777-8777-777777777777','scheduledAt',AT)),
+  'execution_contract_provenance','routine of another project');
+ c:=jsonb_set(jsonb_set(c,'{subject,owner}','"22222222-2222-4222-8222-222222222222"'),'{subject,mission}','"c1000000-0000-4000-8000-000000000003"')
+  ||jsonb_build_object('provenance',jsonb_build_object('basis','routine','ref',jsonb_build_object('routineId',RT,'scheduledAt',AT)));
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000003',%L,'listening','22222222-2222-4222-8222-222222222222')$q$,
-  jsonb_build_object('contract',c,'routineId','33333333-3333-4333-8333-333333333333','scheduledAt','2026-12-07T08:00:00Z')),
-  'execution_contract_provenance','another owner''s routine');
- -- CI initiative: key and run equal the row's own initiative fields
- c:=jsonb_set(base,'{subject,mission}','"c1000000-0000-4000-8000-000000000004"')||'{"provenance":{"basis":"ci_initiative","ref":{
-  "initiativeKey":"ci:1234:0123456789abcdef0123456789abcdef01234567","run":"https://github.com/mr-tanq/concerts/actions/runs/987654321"}}}';
- PERFORM pg_temp.ins('c1000000-0000-4000-8000-000000000004',jsonb_build_object('contract',c,'initiative',true,
-  'initiativeKey','ci:1234:0123456789abcdef0123456789abcdef01234567','initiativeRun','https://github.com/mr-tanq/concerts/actions/runs/987654321'));
- c:=jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000005"');
- PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000005',%L)$q$,
-  jsonb_build_object('contract',c,'initiativeKey','ci:1234:0123456789abcdef0123456789abcdef01234567',
-  'initiativeRun','https://github.com/mr-tanq/concerts/actions/runs/1')),'execution_contract_provenance','another run');
+  jsonb_build_object('contract',c,'routineId',RT,'scheduledAt',AT)),'execution_contract_provenance','another owner''s routine');
+ -- routine authorization: only with the routine's own slot for this exact mission, while the routine is enabled
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('c1000000-0000-4000-8000-000000000001')$q$,
+  'execution_contract_unverified:provenance','routine without its slot');
+ INSERT INTO public.paperworld_routine_slots_v1(routine_id,owner_id,scheduled_at,mission_id)
+  VALUES(RT::uuid,'11111111-1111-4111-8111-111111111111',AT::timestamptz,'c1000000-0000-4000-8000-000000000001');
+ c:=jsonb_set(base,'{subject,mission}','"c1000000-0000-4000-8000-00000000000a"')||jsonb_build_object('provenance',
+  jsonb_build_object('basis','routine','ref',jsonb_build_object('routineId',RT,'scheduledAt','2026-12-14T08:00:00Z')));
+ PERFORM pg_temp.ins('c1000000-0000-4000-8000-00000000000a',jsonb_build_object('contract',c,'routineId',RT,'scheduledAt','2026-12-14T08:00:00Z'));
+ INSERT INTO public.paperworld_routine_slots_v1(routine_id,owner_id,scheduled_at,mission_id)
+  VALUES(RT::uuid,'11111111-1111-4111-8111-111111111111','2026-12-14T08:00:00Z','c1000000-0000-4000-8000-00000000000a');
+ ASSERT pg_temp.attest('c1000000-0000-4000-8000-000000000001')='database_record','routine attested from its slot';
+ UPDATE public.paperworld_routines_v1 SET enabled=false WHERE id=RT::uuid;
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('c1000000-0000-4000-8000-00000000000a')$q$,
+  'execution_contract_unverified:provenance','routine disabled before authorization');
+ UPDATE public.paperworld_routines_v1 SET enabled=true WHERE id=RT::uuid;
+ -- a slot that belongs to another mission authorizes nothing
+ c:=jsonb_set(base,'{subject,mission}','"c1000000-0000-4000-8000-00000000000b"')||jsonb_build_object('provenance',
+  jsonb_build_object('basis','routine','ref',jsonb_build_object('routineId',RT,'scheduledAt','2026-12-21T08:00:00Z')));
+ PERFORM pg_temp.ins('c1000000-0000-4000-8000-00000000000b',jsonb_build_object('contract',c,'routineId',RT,'scheduledAt','2026-12-21T08:00:00Z'));
+ INSERT INTO public.paperworld_routine_slots_v1(routine_id,owner_id,scheduled_at,mission_id)
+  VALUES(RT::uuid,'11111111-1111-4111-8111-111111111111','2026-12-21T08:00:00Z','a1000000-0000-4000-8000-000000000005');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('c1000000-0000-4000-8000-00000000000b')$q$,
+  'execution_contract_unverified:provenance','slot of another mission');
+
+ -- CI initiative: key, workflow and run equal the row's own fields, and the row id is the one the key derives
+ ci_id:=public.paperworld_initiative_mission_id_v2('listening',key);
+ c:=jsonb_set(base,'{subject,mission}',to_jsonb(ci_id::text))||jsonb_build_object('provenance',jsonb_build_object('basis','ci_initiative',
+  'ref',jsonb_build_object('initiativeKey',key,'run',run)));
+ -- the exact gap found in review of PR #388 (ac2df4a): with no initiative fields at all, the NULL comparison passed
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c)),
+  'execution_contract_provenance','CI: no policy fields (NULL)');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c,'initiative',true,
+  'initiativeKey',key,'initiativeWorkflow','1234')),'execution_contract_provenance','CI: initiativeRun missing');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c,'initiative',true,
+  'initiativeKey',key,'initiativeRun',run)),'execution_contract_provenance','CI: initiativeWorkflow missing');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c,
+  'initiativeKey',key,'initiativeWorkflow','1234','initiativeRun',run)),'execution_contract_provenance','CI: initiative flag missing');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c,'initiative',true,
+  'initiativeKey',key,'initiativeWorkflow','1234','initiativeRun','https://github.com/mr-tanq/concerts/actions/runs/987654322')),
+  'execution_contract_provenance','CI: mismatched run id');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,ci_id,jsonb_build_object('contract',c,'initiative',true,
+  'initiativeKey',key,'initiativeWorkflow','4321','initiativeRun',run)),'execution_contract_provenance','CI: workflow differs from key');
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins(%L,%L)$q$,'c1000000-0000-4000-8000-000000000004',
+  jsonb_build_object('contract',jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000004"'),'initiative',true,
+  'initiativeKey',key,'initiativeWorkflow','1234','initiativeRun',run)),'execution_contract_provenance','CI: row id not derived from the key');
+ PERFORM pg_temp.ins(ci_id,jsonb_build_object('contract',c,'initiative',true,'initiativeKey',key,'initiativeWorkflow','1234','initiativeRun',run));
+ PERFORM pg_temp.expect(pg_temp.upd(ci_id::text,$q$policy=policy||'{"initiativeRun":"https://github.com/mr-tanq/concerts/actions/runs/1"}'$q$),
+  'execution_contract_lineage_immutable','CI run changed after INSERT');
+ PERFORM pg_temp.expect(pg_temp.upd(ci_id::text,$q$policy=policy-'initiativeKey'$q$),'execution_contract_lineage_immutable','CI key removed');
+ ASSERT pg_temp.attest(ci_id)='database_record','CI initiative attested from its derived id';
+
  -- Luna finding (read-only retrieval only) of this owner; another owner's finding is refused
  c:=jsonb_set(base,'{subject,mission}','"c1000000-0000-4000-8000-000000000006"')||'{"mode":"read_only","writes":false,"protectedPaths":[],
   "capabilities":["read_repo","diagnostics.app_inspection.read_report"],
@@ -291,41 +431,82 @@ BEGIN
   '{"provenance":{"basis":"luna_finding","ref":{"findingId":"55555555-5555-4555-8555-555555555555"}}}';
  PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('c1000000-0000-4000-8000-000000000007',%L)$q$,jsonb_build_object('contract',c)),
   'execution_contract_provenance','another owner''s finding');
- -- owner draft: the draft is the row itself
+ ASSERT pg_temp.attest('c1000000-0000-4000-8000-000000000006')='database_record','finding attested';
+ -- owner draft: the draft is the row itself; it never executes
  c:=jsonb_set(c,'{subject,mission}','"c1000000-0000-4000-8000-000000000008"')||
   '{"provenance":{"basis":"owner_draft","ref":{"missionId":"c1000000-0000-4000-8000-000000000008"}}}';
  PERFORM pg_temp.ins('c1000000-0000-4000-8000-000000000008',jsonb_build_object('contract',c));
- -- a routine contract (no v1 field) is still bound by the engine checks: protected paths and writes
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',
-  spec='{"allowedPaths":[".github/"],"maxFiles":2}' WHERE id='c1000000-0000-4000-8000-000000000001'$q$,
-  'execution_contract_protected_path','routine protected path');
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',spec='{"allowedPaths":["js/"]}'
-  WHERE id='c1000000-0000-4000-8000-000000000006'$q$,'execution_contract_denied','a finding contract never plans');
- UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',spec='{"allowedPaths":["js/"],"maxFiles":2}'
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('c1000000-0000-4000-8000-000000000008')$q$,
+  'execution_contract_unverified:provenance','an owner draft is never authorized');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000008',$q$status='running'$q$),
+  'execution_contract_unverified','an owner draft never runs');
+ -- an attested routine contract (no v1 field) is still bound by the engine checks: protected paths and writes
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000001',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":[".github/"],"maxFiles":2}'$q$),'execution_contract_protected_path','routine protected path');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',spec='{"allowedPaths":["js/"]}'$q$),
+  'execution_contract_denied','a finding contract never plans');
+ UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',status='planned',spec='{"allowedPaths":["js/"],"maxFiles":2}'
   WHERE id='c1000000-0000-4000-8000-000000000001';
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000001',$q$policy=policy||'{"scheduledAt":"2026-12-08T08:00:00Z"}'$q$),
+  'execution_contract_lineage_immutable','routine slot changed after INSERT');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000001',$q$policy=policy-'routineId'$q$),
+  'execution_contract_lineage_immutable','routine id removed after INSERT');
 END $$;
 
--- ── Access: the registry is readable by authenticated users and writable by nobody through the API
+-- ── Access with realistic Supabase grants: the registry and attestations are writable by nobody through the API
 SET ROLE authenticated;
 SELECT count(*)>0 AS readable FROM public.paperworld_capabilities_v1 \gset
 DO $$ BEGIN
- BEGIN INSERT INTO public.paperworld_capabilities_v1 VALUES('x','implemented','read',false,null);
-  RAISE EXCEPTION 'FAIL authenticated wrote the registry';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN UPDATE public.paperworld_capabilities_v1 SET status='implemented' WHERE id='github.actions.read_logs';
-  RAISE EXCEPTION 'FAIL authenticated updated the registry';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN DELETE FROM public.paperworld_director_capabilities_v1;
-  RAISE EXCEPTION 'FAIL authenticated deleted from the registry';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ PERFORM pg_temp.expect($q$INSERT INTO public.paperworld_capabilities_v1 VALUES('x','implemented','read',false,null)$q$,
+  'permission denied for table paperworld_capabilities_v1','authenticated insert');
+ PERFORM pg_temp.expect($q$UPDATE public.paperworld_capabilities_v1 SET status='implemented' WHERE id='github.actions.read_logs'$q$,
+  'permission denied for table paperworld_capabilities_v1','authenticated update');
+ PERFORM pg_temp.expect($q$DELETE FROM public.paperworld_director_capabilities_v1$q$,
+  'permission denied for table paperworld_director_capabilities_v1','authenticated delete');
+ PERFORM pg_temp.expect($q$SELECT 1 FROM public.paperworld_contract_attestations_v2$q$,
+  'permission denied for table paperworld_contract_attestations_v2','authenticated reads attestations');
+ PERFORM pg_temp.expect($q$SELECT public.paperworld_execution_contract_attest_v2('b1000000-0000-4000-8000-000000000004','11111111-1111-4111-8111-111111111111')$q$,
+  'permission denied for function paperworld_execution_contract_attest_v2','authenticated attests');
+END $$;
+RESET ROLE;
+SET ROLE service_role;
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_capabilities_v1)=29,'service_role reads the registry';
+ PERFORM pg_temp.expect($q$INSERT INTO public.paperworld_capabilities_v1 VALUES('x','implemented','read',false,null)$q$,
+  'permission denied for table paperworld_capabilities_v1','service_role insert');
+ PERFORM pg_temp.expect($q$UPDATE public.paperworld_capabilities_v1 SET status='implemented' WHERE id='github.actions.read_logs'$q$,
+  'permission denied for table paperworld_capabilities_v1','service_role update (BYPASSRLS)');
+ PERFORM pg_temp.expect($q$UPDATE public.paperworld_capability_registry_meta_v1 SET version=3$q$,
+  'permission denied for table paperworld_capability_registry_meta_v1','service_role bumps the version');
+ PERFORM pg_temp.expect($q$INSERT INTO public.paperworld_director_capabilities_v1 VALUES('pokemon-director','diagnostics.data_health.run')$q$,
+  'permission denied for table paperworld_director_capabilities_v1','service_role widens a Director');
+ PERFORM pg_temp.expect($q$DELETE FROM public.paperworld_directors_v1$q$,'permission denied for table paperworld_directors_v1','service_role delete');
+ PERFORM pg_temp.expect($q$TRUNCATE public.paperworld_director_capabilities_v1$q$,
+  'permission denied for table paperworld_director_capabilities_v1','service_role truncate');
+ PERFORM pg_temp.expect($q$INSERT INTO public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by)
+  VALUES('b1000000-0000-4000-8000-00000000000b','11111111-1111-4111-8111-111111111111','owner_message','{}','server_owner_session')$q$,
+  'permission denied for table paperworld_contract_attestations_v2','service_role forges an attestation');
+ PERFORM pg_temp.expect($q$DELETE FROM public.paperworld_contract_attestations_v2$q$,
+  'permission denied for table paperworld_contract_attestations_v2','service_role deletes attestations');
+ PERFORM pg_temp.expect($q$ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER paperworld_execution_authority_v2$q$,
+  'must be owner of %','service_role disables the guard');
+ PERFORM pg_temp.expect($q$DROP TRIGGER paperworld_execution_authority_v2 ON public.paperworld_autonomous_missions_v5$q$,
+  'must be owner of %','service_role drops the guard');
+ PERFORM pg_temp.expect($q$CREATE OR REPLACE FUNCTION public.paperworld_execution_contract_structure_v2(c jsonb,p_owner uuid,p_project text)
+  RETURNS text LANGUAGE sql AS 'select null::text'$q$,
+  'must be owner of function%','service_role replaces the validator');
+ -- the authorization entry point is the service role's, and it still verifies
+ ASSERT public.paperworld_execution_contract_attest_v2('b1000000-0000-4000-8000-00000000000b','11111111-1111-4111-8111-111111111111')
+  ='server_owner_session','service_role attests after verifying the session';
 END $$;
 RESET ROLE;
 SET ROLE anon;
 DO $$ BEGIN
- BEGIN PERFORM 1 FROM public.paperworld_capabilities_v1; RAISE EXCEPTION 'FAIL anon read the registry';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- BEGIN PERFORM public.paperworld_execution_contract_check_v2('{}',NULL,NULL); RAISE EXCEPTION 'FAIL anon ran the check';
- EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ PERFORM pg_temp.expect($q$SELECT 1 FROM public.paperworld_capabilities_v1$q$,'permission denied for table paperworld_capabilities_v1','anon reads');
+ PERFORM pg_temp.expect($q$SELECT public.paperworld_execution_contract_structure_v2('{}',NULL,NULL)$q$,
+  'permission denied for function paperworld_execution_contract_structure_v2','anon validates');
+ PERFORM pg_temp.expect($q$SELECT public.paperworld_execution_contract_attest_v2(NULL,NULL)$q$,
+  'permission denied for function paperworld_execution_contract_attest_v2','anon attests');
 END $$;
 RESET ROLE;
 \if :readable
@@ -335,13 +516,60 @@ RESET ROLE;
 \endif
 
 -- The guard is fail-closed when the registry no longer implements a capability: an existing contract can no longer be
--- planned (a registry change narrows, never widens).
+-- made executable (a registry change narrows, never widens), but it can always be cancelled.
 BEGIN;
 UPDATE public.paperworld_capabilities_v1 SET status='planned' WHERE id='write_branch';
 DO $$ BEGIN
- PERFORM pg_temp.expect($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',spec='{"allowedPaths":["js/"],"maxFiles":2}'
-  WHERE id='b1000000-0000-4000-8000-000000000007'$q$,'execution_contract_invalid:capability_planned','registry narrowed');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000007',$q$engine='v1',status='planned',
+  spec='{"allowedPaths":["js/"],"maxFiles":2}'$q$),'execution_contract_invalid:capability_planned','registry narrowed');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000007',$q$status='cancelled'$q$),NULL,'cancel after narrowing');
 END $$;
 ROLLBACK;
+
+-- ── Rollback: refused while a contract mission is executable; afterwards a freeze, never an unguarded table
+\set ON_ERROR_STOP off
+\ir ../../sql/paperworld_execution_authority_v2_rollback.sql
+\set ON_ERROR_STOP on
+DO $$ BEGIN
+ ASSERT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_execution_authority_v2' AND NOT tgisinternal),
+  'blocked rollback left the guard in place';
+ ASSERT NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_execution_authority_v2_frozen'),'no freeze yet';
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='cancelled'
+  WHERE policy ? 'contract' AND NOT public.paperworld_contract_inert_status_v2(status);
+END $$;
+\ir ../../sql/paperworld_execution_authority_v2_rollback.sql
+\ir ../../sql/paperworld_execution_authority_v2_rollback.sql
+DO $$
+DECLARE c jsonb:=pg_temp.contract('e1000000-0000-4000-8000-000000000001');
+BEGIN
+ ASSERT NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname IN ('paperworld_execution_authority_v2','paperworld_execution_authority_v2_inherit')),
+  'v2 guard replaced';
+ ASSERT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_execution_authority_v2_frozen'),'freeze installed';
+ -- a v2 writer that is still deployed fails closed
+ PERFORM pg_temp.expect(format($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000001',%L)$q$,
+  jsonb_build_object('authority',pg_temp.v1(c),'contract',c)),'execution_contract_frozen','new contract after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-00000000000a',$q$status='queued'$q$),'execution_contract_frozen',
+  'contract draft made executable after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000004',$q$status='queued'$q$),'execution_contract_frozen',
+  'cancelled contract reopened after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000004',$q$policy=policy-'contract'$q$),'execution_contract_frozen',
+  'contract removed after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000005',$q$policy=policy-'retryOf'$q$),'execution_contract_frozen',
+  'lineage changed after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000008',$q$status='cancelled'$q$),NULL,'cancel still works');
+ -- A0 is untouched and rows without contracts behave as before
+ PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000002','{"authority":{"v":1,"mode":"code_change","writes":"yes","basis":"owner_message","protectedPaths":[]}}')$q$,
+  'execution_authority_invalid','A0 still enforced');
+ PERFORM pg_temp.ins('e1000000-0000-4000-8000-000000000003','{"source":"routine"}');
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='planned' WHERE id='e1000000-0000-4000-8000-000000000003';
+END $$;
+-- Re-applying v2 lifts the freeze and restores the full guard (the JS integration test runs against it next).
+\ir ../../sql/paperworld_execution_authority_v2.sql
+DO $$ BEGIN
+ ASSERT NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_execution_authority_v2_frozen'),'freeze lifted';
+ ASSERT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_execution_authority_v2'),'guard restored';
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-00000000000a',$q$status='queued'$q$),'execution_contract_unverified',
+  'restored guard requires authorization');
+END $$;
 
 \echo 'execution authority v2: all assertions passed'

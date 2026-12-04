@@ -35,14 +35,15 @@ function psql(sql,role='service_role'){
   {encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim().split('\n').pop();
 }
 const lit=v=>{const tag='$J'+crypto.randomBytes(4).toString('hex')+'$';return tag+JSON.stringify(v)+tag+'::jsonb'};
-function insert(id,project,policy){
- try{
-  psql('insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) values('+
-   "'"+id+"','"+OWNER+"','"+THREAD+"','"+project+"','Synthetic goal','draft',"+lit(policy)+')');
-  return null;
- }catch(e){return /ERROR:\s+(\S+)/.exec(String(e.stderr))?.[1]||String(e.stderr)}
+const errorOf=e=>/ERROR:\s+(\S+)/.exec(String(e.stderr))?.[1]||String(e.stderr);
+function run(sql){try{return {value:psql(sql)}}catch(e){return {error:errorOf(e)}}}
+function insert(id,project,policy,status='draft'){
+ return run('insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) values('+
+  "'"+id+"','"+OWNER+"','"+THREAD+"','"+project+"','Synthetic goal','"+status+"',"+lit(policy)+')').error||null;
 }
-const sqlReason=(c,project)=>psql('select coalesce(public.paperworld_execution_contract_check_v2('+lit(c)+",'"+OWNER+"','"+project+"'),'valid')");
+const setStatus=(id,status)=>run("update public.paperworld_autonomous_missions_v5 set status='"+status+"' where id='"+id+"'").error||null;
+const attest=(id,owner=OWNER)=>run("select public.paperworld_execution_contract_attest_v2('"+id+"','"+owner+"')");
+const sqlReason=(c,project)=>psql('select coalesce(public.paperworld_execution_contract_structure_v2('+lit(c)+",'"+OWNER+"','"+project+"'),'valid')");
 function build(message,directorId,routed){
  const id=crypto.randomUUID();
  const decision=ownerAuthority(message,{directorId,routed});
@@ -142,4 +143,59 @@ test('read-only: SQL enforces the upper bound; which evidence a mission holds is
  assert.deepEqual([...joey.capabilities],['read_repo']);
  assert.equal(sqlReason({...plain(joey),capabilities:['read_repo','diagnostics.data_health.read_report']},'pokemon'),
   'capability_not_registered_for_director');
+});
+
+test('authorization: a structurally valid JS contract runs only after the service role attests it',()=>{
+ for(const [message,directorId] of [['Fix the Archive tab',LUNA],['Investigate the Archive tab, read only',LUNA],
+  ['Make the boss fight a little harder',JOEY]]){
+  const {id,authority,contract}=build(message,directorId,false);
+  const policy={authority:plain(authority),contract:plain(contract)};
+  assert.equal(insert(crypto.randomUUID(),contract.project,{...policy,contract:{...plain(contract),subject:{owner:OWNER,mission:id}}},'queued'),
+   'execution_contract_mission',message);
+  assert.equal(insert(id,contract.project,policy,'queued'),'execution_contract_unverified',message);
+  assert.equal(insert(id,contract.project,policy),null,message);
+  assert.equal(setStatus(id,'queued'),'execution_contract_unverified',message);
+  assert.equal(attest(id,crypto.randomUUID()).error,'execution_contract_unverified:owner_mismatch',message);
+  assert.equal(attest(id).value,'server_owner_session',message);
+  assert.equal(setStatus(id,'queued'),null,message);
+  // a retry carries the attestation by exact inheritance; a rebuilt contract does not
+  const retry=crypto.randomUUID();
+  assert.equal(insert(retry,contract.project,{...policy,retryOf:id,retryDepth:1},'queued'),null,message);
+  assert.equal(psql("select verified_by||':'||parent_id from public.paperworld_contract_attestations_v2 where mission_id='"+retry+"'",null),
+   'inherited:'+id);
+  // lineage and provenance fields stay as written
+  assert.equal(run("update public.paperworld_autonomous_missions_v5 set policy=policy-'retryOf' where id='"+retry+"'").error,
+   'execution_contract_lineage_immutable');
+ }
+});
+
+test('the service role cannot widen the registry or forge an attestation (Supabase grants, BYPASSRLS)',()=>{
+ assert.equal(run("insert into public.paperworld_director_capabilities_v1 values('pokemon-director','diagnostics.data_health.run')").error,
+  'permission');
+ assert.equal(run("update public.paperworld_capabilities_v1 set status='implemented' where id='github.actions.read_logs'").error,'permission');
+ assert.equal(run("insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by) "+
+  "select id,owner_id,'owner_message',policy->'contract','server_owner_session' from public.paperworld_autonomous_missions_v5 limit 1").error,'permission');
+});
+
+test('CI initiative ids: SQL derives exactly the id the paperworld-watch writer derives',()=>{
+ // paperworld-watch uuidFrom(): SHA-256, first 16 bytes, version 4 and variant bits set
+ const uuidFrom=text=>{const b=crypto.createHash('sha256').update(text).digest().subarray(0,16);
+  b[6]=(b[6]&0x0f)|0x40;b[8]=(b[8]&0x3f)|0x80;const h=b.toString('hex');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20)};
+ for(let i=0;i<40;i++){
+  const project=i%2?'pokemon':'listening',key='ci:'+(1+i*7919)+':'+crypto.randomBytes(20).toString('hex');
+  assert.equal(psql("select public.paperworld_initiative_mission_id_v2('"+project+"','"+key+"')"),uuidFrom('paperworld-initiative:'+project+':'+key));
+ }
+});
+
+test('rollback is refused while contract missions are executable, and leaves the guard in place',()=>{
+ assert.ok(Number(psql("select count(*) from public.paperworld_autonomous_missions_v5 where policy ? 'contract' "+
+  "and not public.paperworld_contract_inert_status_v2(status)",null))>0,'executable contract missions exist');
+ let stderr='';
+ try{execFileSync('psql',['--no-psqlrc','-X','-q','-v','ON_ERROR_STOP=1','-f',
+  require('node:path').join(__dirname,'..','..','sql','paperworld_execution_authority_v2_rollback.sql')],
+  {encoding:'utf8',stdio:['ignore','pipe','pipe']})}catch(e){stderr=String(e.stderr)}
+ assert.match(stderr,/execution_contract_rollback_blocked/);
+ assert.equal(psql("select count(*) from pg_trigger where tgname='paperworld_execution_authority_v2'",null),'1');
+ assert.equal(psql("select count(*) from pg_trigger where tgname='paperworld_execution_authority_v2_frozen'",null),'0');
 });

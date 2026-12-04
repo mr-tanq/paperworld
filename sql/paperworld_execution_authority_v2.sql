@@ -7,74 +7,116 @@
 -- first. Rows without policy->'contract' (all rows today) pass this trigger untouched, so production behaviour is
 -- unchanged until a writer emits contracts (A1.4).
 --
--- When policy->'contract' is present, this trigger enforces, in the same terms as authority-contract.mjs:
---  1. shape and version: v2, the registry version of paperworld_capability_registry_meta_v1, no unknown field;
---  2. project scope: the Director exists in the SQL registry, has an engine project, and the contract's project and
---     repository are that project's; the row's project_id is the same project;
---  3. capabilities: each registered for the Director, implemented, never restricted; the exact grant per mode
---     (a write mission holds the engine set; a read-only mission read_repo plus evidence; other modes nothing), so a
---     capability can never be widened by a writer; triggers only for a read-only owner_message contract with the
---     matching retrieval;
---  4. owner and mission binding: subject.owner is the row's owner_id; on an original row subject.mission is the
---     row's id and the provenance record is the row's own (the request id IS the mission id; a routine, CI run or
---     finding must match the row's policy and belong to the owner);
---  5. execution boundaries: maxFiles within the project's limit, merge 'owner_switch' or 'never', deploy 'never',
---     additional spend 0; once planned, the engine spec stays inside them (maxFiles, protected paths, writes);
---  6. v1/v2 consistency: for owner bases policy->'authority' must equal the contract's v1 view exactly;
---  7. immutability: the contract can only be written with the row's INSERT, never added, changed or removed later;
---  8. exact inheritance: a retry (policy.retryOf) or redo (policy.redoOf) of a row with a contract carries the SAME
---     contract, the same owner and project; a contract can neither be dropped, changed nor added by a retry or redo.
--- Errors use errcode 23514 and names starting with 'execution_contract_'.
+-- Two separate questions, never confused:
+--  STRUCTURE (paperworld_execution_contract_structure_v2): is the contract well formed, inside the SQL registry and
+--    bound to this row (owner, mission, project, provenance fields of the row)? A structurally valid contract
+--    authorizes NOTHING by itself.
+--  AUTHORIZATION (paperworld_execution_contract_attest_v2 -> paperworld_contract_attestations_v2): has a trusted
+--    verifier confirmed the provenance? Routine, CI initiative and Luna finding are verified against database records
+--    here. An owner message cannot be verified by SQL (the owner's session is a JWT checked by the server), so the
+--    attestation records that the service-role server verified it (verifyBinding with the authenticated owner id).
+--    A contract mission can become executable (any status other than draft, completed, failed, cancelled) only with
+--    an attestation of exactly its contract, or by exact inheritance from an attested parent.
 --
--- ROLLBACK: drop trigger if exists paperworld_execution_authority_v2 on public.paperworld_autonomous_missions_v5;
---   drop function if exists public.paperworld_execution_authority_v2();
---   drop function if exists public.paperworld_execution_contract_check_v2(jsonb,uuid,text);
--- Stored contracts stay in policy and are inert without the trigger; A0 keeps enforcing policy->'authority'.
+-- When policy->'contract' is present, the trigger enforces:
+--  1. structure: v2, the registry version, no unknown field; Director, project and repository from the SQL registry;
+--     capabilities registered, implemented, never restricted, and the exact grant per mode; retrieval apart from
+--     trigger; protected paths (A0's rule); boundaries (maxFiles, merge, deploy never, spend 0);
+--  2. row binding on INSERT: subject.owner is the row's owner; an original row's subject.mission is its id; its
+--     provenance equals the row's own fields and the owner's records (enabled routine of the same project, finding);
+--  3. v1/v2 consistency: for owner bases policy->'authority' equals the contract's v1 view exactly; others have none;
+--  4. immutability: the contract, the row's id, owner, thread and project, and the lineage and provenance fields of
+--     policy (retryOf, redoOf, retryDepth, retryReason, initiative*, routineId, scheduledAt, source) never change
+--     after INSERT;
+--  5. exact inheritance: a retry (retryOf) or redo (redoOf) of a contract row carries the SAME contract, owner and
+--     project; a contract can be neither dropped, changed nor added by a retry or redo;
+--  6. execution: only with an attestation (above); only a writing contract gets an engine; the spec stays inside the
+--     contract's maxFiles and protected paths.
+-- Every condition fails closed: a NULL (a missing field) refuses. Errors use errcode 23514 and 'execution_contract_*'.
+--
+-- ROLLBACK: never a bare "drop trigger". Apply sql/paperworld_execution_authority_v2_rollback.sql: it refuses while
+-- any contract mission is executable, and replaces this guard with a freeze that refuses every new or executable
+-- contract, so no v2 writer can run unguarded. A0 keeps enforcing policy->'authority' throughout.
 begin;
 
--- The validator, shared by the trigger and the tests. Returns NULL for a valid contract, else the first reason.
--- It reads only the SQL registry; it never trusts the contract's own claims about the registry.
--- Both functions are SECURITY DEFINER with an empty search_path: the guard reads the registry, routines and findings
--- with the owner's rights, so it never depends on (or widens) the grants of the writer (service_role or a user).
-create or replace function public.paperworld_execution_contract_check_v2(c jsonb,p_owner uuid,p_project text)
+-- Attestations: the trusted authorization record. Written only by paperworld_execution_contract_attest_v2 (or by
+-- exact inheritance); nobody can write, change or delete one through the API, service_role included.
+create table if not exists public.paperworld_contract_attestations_v2(
+ mission_id uuid primary key references public.paperworld_autonomous_missions_v5(id) on delete cascade,
+ owner_id uuid not null,
+ basis text not null check(basis in ('owner_message','director_route','routine','ci_initiative','luna_finding')),
+ contract jsonb not null check(jsonb_typeof(contract)='object'),
+ verified_by text not null check(verified_by in ('server_owner_session','database_record','inherited')),
+ parent_id uuid,
+ verified_at timestamptz not null default now(),
+ check((verified_by='inherited')=(parent_id is not null))
+);
+alter table public.paperworld_contract_attestations_v2 enable row level security;
+revoke all on public.paperworld_contract_attestations_v2 from public,anon,authenticated,service_role;
+create or replace function public.paperworld_contract_attestation_immutable_v2()
+returns trigger language plpgsql set search_path='' as $$
+begin
+ raise exception 'execution_contract_attestation_immutable' using errcode='23514';
+end $$;
+revoke all on function public.paperworld_contract_attestation_immutable_v2() from public,anon,authenticated,service_role;
+drop trigger if exists paperworld_contract_attestation_immutable_v2 on public.paperworld_contract_attestations_v2;
+create trigger paperworld_contract_attestation_immutable_v2 before update on public.paperworld_contract_attestations_v2
+ for each row execute function public.paperworld_contract_attestation_immutable_v2();
+
+-- The mission id the CI initiative writer derives from its key (paperworld-watch uuidFrom: SHA-256, version and variant
+-- bits set). A CI contract can only live on the row its own key names.
+create or replace function public.paperworld_initiative_mission_id_v2(p_project text,p_key text)
+returns uuid language sql immutable strict set search_path='' as $$
+ select (substr(h,1,12)||lpad(to_hex((('x'||substr(h,13,2))::bit(8)::int&15)|64),2,'0')||substr(h,15,2)||
+  lpad(to_hex((('x'||substr(h,17,2))::bit(8)::int&63)|128),2,'0')||substr(h,19,14))::uuid
+ from (select encode(sha256(convert_to('paperworld-initiative:'||p_project||':'||p_key,'UTF8')),'hex') h) x
+$$;
+revoke all on function public.paperworld_initiative_mission_id_v2(text,text) from public,anon;
+grant execute on function public.paperworld_initiative_mission_id_v2(text,text) to authenticated,service_role;
+
+-- STRUCTURE. Returns NULL for a structurally valid contract, else the first reason. It reads only the SQL registry and
+-- never trusts the contract's own claims about it. It authorizes nothing. Every refusal condition is written as
+-- "(...) is not true" / "(...) is not false", so a NULL refuses.
+drop function if exists public.paperworld_execution_contract_check_v2(jsonb,uuid,text);
+create or replace function public.paperworld_execution_contract_structure_v2(c jsonb,p_owner uuid,p_project text)
 returns text language plpgsql stable security definer set search_path='' as $$
 declare d public.paperworld_directors_v1%rowtype;
 declare b jsonb; s jsonb; p jsonb; r jsonb; basis text; mode text; writes boolean;
 declare cap record; caps text[]; registry integer; engine_set text[];
 declare uuid_re constant text:='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$';
 begin
- if c is null or jsonb_typeof(c)<>'object' then return 'contract_not_object'; end if;
- if exists(select 1 from jsonb_object_keys(c) k where k not in ('v','registry','director','project','repository','mode',
+ if (c is null or jsonb_typeof(c)<>'object') is not false then return 'contract_not_object'; end if;
+ if (exists(select 1 from jsonb_object_keys(c) k where k not in ('v','registry','director','project','repository','mode',
    'writes','capabilities','subject','provenance','protectedPaths','boundaries','finding'))
   or not (c ?& array['v','registry','director','project','repository','mode','writes','capabilities','subject','provenance',
-   'protectedPaths','boundaries']) then return 'contract_fields'; end if;
- if c->'v' is distinct from '2'::jsonb then return 'contract_version'; end if;
+   'protectedPaths','boundaries'])) is not false then return 'contract_fields'; end if;
+ if (c->'v' = '2'::jsonb) is not true then return 'contract_version'; end if;
  select version into registry from public.paperworld_capability_registry_meta_v1 where singleton;
- if registry is null or c->'registry' is distinct from to_jsonb(registry) then return 'contract_registry_version'; end if;
- if jsonb_typeof(c->'director')<>'string' then return 'director_unknown'; end if;
+ if (c->'registry' = to_jsonb(registry)) is not true then return 'contract_registry_version'; end if;
+ if (jsonb_typeof(c->'director')='string') is not true then return 'director_unknown'; end if;
  select * into d from public.paperworld_directors_v1 where id=c->>'director';
  if not found then return 'director_unknown'; end if;
  if d.project_id is null then return 'director_without_project'; end if;
- if jsonb_typeof(c->'project')<>'string' or jsonb_typeof(c->'repository')<>'string' or c->>'project'<>d.project_id
-  or c->>'repository'<>d.repository or p_project is distinct from d.project_id then return 'project_scope_mismatch'; end if;
+ if (jsonb_typeof(c->'project')='string' and jsonb_typeof(c->'repository')='string' and c->>'project'=d.project_id
+  and c->>'repository'=d.repository and p_project=d.project_id) is not true then return 'project_scope_mismatch'; end if;
  mode:=c->>'mode';
- if jsonb_typeof(c->'mode')<>'string' or mode not in ('code_change','maintenance','read_only','conversation')
-  or jsonb_typeof(c->'writes')<>'boolean' then return 'mode_invalid'; end if;
+ if (jsonb_typeof(c->'mode')='string' and mode in ('code_change','maintenance','read_only','conversation')
+  and jsonb_typeof(c->'writes')='boolean') is not true then return 'mode_invalid'; end if;
  writes:=(c->>'writes')::boolean;
- if writes and mode not in ('code_change','maintenance') then return 'writes_without_write_mode'; end if;
+ if (writes and mode not in ('code_change','maintenance')) is not false then return 'writes_without_write_mode'; end if;
  -- owner binding
  s:=c->'subject';
- if jsonb_typeof(s)<>'object' or (select count(*) from jsonb_object_keys(s))<>2 or not (s ?& array['owner','mission'])
-  or jsonb_typeof(s->'owner')<>'string' or jsonb_typeof(s->'mission')<>'string'
-  or s->>'owner' !~ uuid_re or s->>'mission' !~ uuid_re then return 'subject_invalid'; end if;
- if p_owner is null or lower(s->>'owner')<>p_owner::text then return 'subject_owner_mismatch'; end if;
+ if (jsonb_typeof(s)='object' and (select count(*) from jsonb_object_keys(s))=2 and s ?& array['owner','mission']
+  and jsonb_typeof(s->'owner')='string' and jsonb_typeof(s->'mission')='string'
+  and s->>'owner' ~ uuid_re and s->>'mission' ~ uuid_re) is not true then return 'subject_invalid'; end if;
+ if (lower(s->>'owner')=p_owner::text) is not true then return 'subject_owner_mismatch'; end if;
  -- provenance: one id-only reference shape per basis
  p:=c->'provenance';
- if jsonb_typeof(p)<>'object' or (select count(*) from jsonb_object_keys(p))<>2 or not (p ?& array['basis','ref'])
-  or jsonb_typeof(p->'basis')<>'string' or jsonb_typeof(p->'ref')<>'object' then return 'provenance_invalid'; end if;
+ if (jsonb_typeof(p)='object' and (select count(*) from jsonb_object_keys(p))=2 and p ?& array['basis','ref']
+  and jsonb_typeof(p->'basis')='string' and jsonb_typeof(p->'ref')='object') is not true then return 'provenance_invalid'; end if;
  basis:=p->>'basis'; r:=p->'ref';
  if exists(select 1 from jsonb_each(r) e where jsonb_typeof(e.value)<>'string') then return 'provenance_invalid'; end if;
- if not (case basis
+ if (case basis
   when 'owner_message' then (select array_agg(k order by k) from jsonb_object_keys(r) k)=array['requestId'] and r->>'requestId' ~ uuid_re
   when 'director_route' then (select array_agg(k order by k) from jsonb_object_keys(r) k)=array['requestId'] and r->>'requestId' ~ uuid_re
   when 'routine' then (select array_agg(k order by k) from jsonb_object_keys(r) k)=array['routineId','scheduledAt']
@@ -86,29 +128,30 @@ begin
    and substr(r->>'run',length('https://github.com/'||d.repository||'/actions/runs/')+1) ~ '^[1-9][0-9]*$'
   when 'luna_finding' then (select array_agg(k order by k) from jsonb_object_keys(r) k)=array['findingId'] and r->>'findingId' ~ uuid_re
   when 'owner_draft' then (select array_agg(k order by k) from jsonb_object_keys(r) k)=array['missionId'] and r->>'missionId' ~ uuid_re
-  else false end) then return 'provenance_invalid'; end if;
- if writes and basis in ('luna_finding','owner_draft') then return 'basis_cannot_write'; end if;
- if writes and basis='director_route' and not d.route_grants_writes then return 'route_cannot_write'; end if;
+  else false end) is not true then return 'provenance_invalid'; end if;
+ if (writes and basis in ('luna_finding','owner_draft')) is not false then return 'basis_cannot_write'; end if;
+ if (writes and basis='director_route' and not d.route_grants_writes) is not false then return 'route_cannot_write'; end if;
  -- capabilities: registered for the Director, implemented, never restricted
- if jsonb_typeof(c->'capabilities')<>'array' or exists(select 1 from jsonb_array_elements(c->'capabilities') e where jsonb_typeof(e)<>'string')
-  or (select count(*) from jsonb_array_elements_text(c->'capabilities'))<>(select count(distinct e) from jsonb_array_elements_text(c->'capabilities') e)
-  then return 'capabilities_invalid'; end if;
+ if (jsonb_typeof(c->'capabilities')='array'
+  and not exists(select 1 from jsonb_array_elements(c->'capabilities') e where jsonb_typeof(e)<>'string')
+  and (select count(*) from jsonb_array_elements_text(c->'capabilities'))=(select count(distinct e) from jsonb_array_elements_text(c->'capabilities') e))
+  is not true then return 'capabilities_invalid'; end if;
  select coalesce(array_agg(e),'{}') into caps from jsonb_array_elements_text(c->'capabilities') e;
- for cap in select e as id,k.status,k.effect,k.requires_project,
+ for cap in select e as id,k.status,k.effect,
    exists(select 1 from public.paperworld_director_capabilities_v1 x where x.director_id=d.id and x.capability_id=e) as registered
   from unnest(caps) e left join public.paperworld_capabilities_v1 k on k.id=e loop
   if cap.status is null then return 'capability_unknown'; end if;
-  if cap.effect='restricted' then return 'capability_restricted'; end if;
-  if not cap.registered then return 'capability_not_registered_for_director'; end if;
+  if (cap.effect='restricted') is not false then return 'capability_restricted'; end if;
+  if cap.registered is not true then return 'capability_not_registered_for_director'; end if;
   if cap.status='planned' then return 'capability_planned'; end if;
-  if cap.status<>'implemented' then return 'capability_unavailable'; end if;
+  if (cap.status='implemented') is not true then return 'capability_unavailable'; end if;
  end loop;
  -- retrieval and trigger are separate: a trigger needs a read-only owner_message contract and its retrieval
  if exists(select 1 from unnest(caps) e join public.paperworld_capabilities_v1 k on k.id=e where k.effect='trigger') then
-  if mode<>'read_only' then return 'trigger_outside_read_only'; end if;
-  if basis<>'owner_message' then return 'trigger_without_owner_basis'; end if;
+  if (mode='read_only') is not true then return 'trigger_outside_read_only'; end if;
+  if (basis='owner_message') is not true then return 'trigger_without_owner_basis'; end if;
   if exists(select 1 from unnest(caps) e join public.paperworld_capabilities_v1 k on k.id=e
-   where k.effect='trigger' and (e !~ '\.run$' or not (left(e,length(e)-4)||'.read_report')=any(caps)))
+   where k.effect='trigger' and ((e ~ '\.run$' and (left(e,length(e)-4)||'.read_report')=any(caps)) is not true))
    then return 'trigger_without_retrieval'; end if;
  end if;
  -- the exact grant per mode: no writer can add a capability the builder would not compute
@@ -117,69 +160,97 @@ begin
   where x.director_id=d.id and k.status='implemented'
    and x.capability_id in ('plan','read_repo','write_branch','run_tests','draft_pr');
  if writes then
-  if not (caps @> engine_set and engine_set @> caps) or not ('write_branch'=any(caps)) then return 'capabilities_not_granted'; end if;
+  if (caps @> engine_set and engine_set @> caps and 'write_branch'=any(caps)) is not true then return 'capabilities_not_granted'; end if;
  elsif mode='read_only' then
-  if not ('read_repo'=any(caps)) or exists(select 1 from unnest(caps) e join public.paperworld_capabilities_v1 k on k.id=e
-    where e<>'read_repo' and (k.effect not in ('read','trigger') or e !~ '^(diagnostics|github\.actions|repository|project)\.'))
+  if ('read_repo'=any(caps)) is not true or exists(select 1 from unnest(caps) e join public.paperworld_capabilities_v1 k on k.id=e
+    where e<>'read_repo' and ((k.effect in ('read','trigger') and e ~ '^(diagnostics|github\.actions|repository|project)\.') is not true))
    then return 'capabilities_not_granted'; end if;
  elsif cardinality(caps)>0 then return 'capabilities_not_granted';
  end if;
  -- protected paths (the A0 rules)
- if jsonb_typeof(c->'protectedPaths')<>'array' or jsonb_array_length(c->'protectedPaths')>16
-  or exists(select 1 from jsonb_array_elements(c->'protectedPaths') x where jsonb_typeof(x)<>'string' or length(x#>>'{}')>160
-   or (x#>>'{}') like '%..%' or (x#>>'{}') !~ '^(\.github/|[a-z0-9_][a-z0-9_.-]*(/[a-z0-9_.-]+)*/?)$')
-  or (select count(*) from jsonb_array_elements_text(c->'protectedPaths'))<>
-   (select count(distinct x) from jsonb_array_elements_text(c->'protectedPaths') x)
+ if (jsonb_typeof(c->'protectedPaths')='array' and jsonb_array_length(c->'protectedPaths')<=16
+  and not exists(select 1 from jsonb_array_elements(c->'protectedPaths') x where (jsonb_typeof(x)='string' and length(x#>>'{}')<=160
+   and (x#>>'{}') not like '%..%' and (x#>>'{}') ~ '^(\.github/|[a-z0-9_][a-z0-9_.-]*(/[a-z0-9_.-]+)*/?)$') is not true)
+  and (select count(*) from jsonb_array_elements_text(c->'protectedPaths'))=
+   (select count(distinct x) from jsonb_array_elements_text(c->'protectedPaths') x)) is not true
   then return 'protected_paths_invalid'; end if;
  -- execution boundaries
  b:=c->'boundaries';
- if jsonb_typeof(b)<>'object' or (select count(*) from jsonb_object_keys(b))<>4
-  or not (b ?& array['maxFiles','merge','deploy','additionalSpendUsd'])
-  or jsonb_typeof(b->'maxFiles')<>'number' or (b->>'maxFiles') !~ '^[1-9][0-9]*$' or (b->>'maxFiles')::numeric>d.max_files
-  or b->>'merge' not in ('owner_switch','never') or jsonb_typeof(b->'merge')<>'string'
-  or b->'deploy' is distinct from '"never"'::jsonb
-  or jsonb_typeof(b->'additionalSpendUsd')<>'number' or (b->>'additionalSpendUsd')::numeric<>0
+ if (jsonb_typeof(b)='object' and (select count(*) from jsonb_object_keys(b))=4
+  and b ?& array['maxFiles','merge','deploy','additionalSpendUsd']
+  and jsonb_typeof(b->'maxFiles')='number' and (b->>'maxFiles') ~ '^[1-9][0-9]*$' and (b->>'maxFiles')::numeric<=d.max_files
+  and jsonb_typeof(b->'merge')='string' and b->>'merge' in ('owner_switch','never')
+  and b->'deploy' = '"never"'::jsonb
+  and jsonb_typeof(b->'additionalSpendUsd')='number' and (b->>'additionalSpendUsd')::numeric=0) is not true
   then return 'boundaries_invalid'; end if;
- if c ? 'finding' and (jsonb_typeof(c->'finding')<>'object' or c#>>'{finding,diagnosis}' is distinct from 'unverified'
-  or mode<>'maintenance') then return 'finding_invalid'; end if;
+ if c ? 'finding' and (jsonb_typeof(c->'finding')='object' and c#>>'{finding,diagnosis}'='unverified'
+  and mode='maintenance') is not true then return 'finding_invalid'; end if;
  return null;
 end $$;
-revoke all on function public.paperworld_execution_contract_check_v2(jsonb,uuid,text) from public,anon;
-grant execute on function public.paperworld_execution_contract_check_v2(jsonb,uuid,text) to authenticated,service_role;
+revoke all on function public.paperworld_execution_contract_structure_v2(jsonb,uuid,text) from public,anon;
+grant execute on function public.paperworld_execution_contract_structure_v2(jsonb,uuid,text) to authenticated,service_role;
+
+-- Lineage and provenance fields of policy that never change on a contract row.
+create or replace function public.paperworld_contract_lineage_keys_v2()
+returns text[] language sql immutable set search_path='' as $$
+ select array['retryOf','redoOf','retryDepth','retryReason','initiative','initiativeKey','initiativeWorkflow',
+  'initiativeRun','routineId','scheduledAt','source']
+$$;
+revoke all on function public.paperworld_contract_lineage_keys_v2() from public,anon;
+-- A contract mission is executable in every status but these.
+create or replace function public.paperworld_contract_inert_status_v2(p_status text)
+returns boolean language sql immutable set search_path='' as $$
+ select coalesce(p_status in ('draft','completed','failed','cancelled'),false)
+$$;
+revoke all on function public.paperworld_contract_inert_status_v2(text) from public,anon;
 
 create or replace function public.paperworld_execution_authority_v2()
 returns trigger language plpgsql security definer set search_path='' as $$
 declare c jsonb:=new.policy->'contract';
 declare a jsonb:=new.policy->'authority';
 declare why text; basis text; ref jsonb; expected jsonb; parent_ref text; parent_id uuid;
-declare parent record; has_parent boolean:=false; protected_path text;
+declare parent record; has_parent boolean:=false; parent_attested boolean:=true; protected_path text;
+declare uuid_re constant text:='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$';
 begin
- if tg_op='UPDATE' and (old.policy->'contract') is distinct from c then
-  raise exception 'execution_contract_immutable' using errcode='23514';
+ if tg_op='UPDATE' then
+  if (old.policy->'contract') is distinct from c then
+   raise exception 'execution_contract_immutable' using errcode='23514';
+  end if;
+  if c is not null and (new.id is distinct from old.id or new.owner_id is distinct from old.owner_id
+   or new.thread_id is distinct from old.thread_id or new.project_id is distinct from old.project_id
+   or exists(select 1 from unnest(public.paperworld_contract_lineage_keys_v2()) k
+    where (old.policy->k) is distinct from (new.policy->k))) then
+   raise exception 'execution_contract_lineage_immutable' using errcode='23514';
+  end if;
  end if;
  if tg_op='INSERT' then
   -- exact inheritance: every parent named by a retry or redo is checked, with or without a contract on this row
   foreach parent_ref in array array['retryOf','redoOf'] loop
    continue when not (new.policy ? parent_ref);
-   if jsonb_typeof(new.policy->parent_ref)<>'string' or new.policy->>parent_ref !~
-    '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$' then
+   if (jsonb_typeof(new.policy->parent_ref)='string' and new.policy->>parent_ref ~ uuid_re) is not true then
     if c is not null then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
     continue;
    end if;
    parent_id:=(new.policy->>parent_ref)::uuid;
-   select m.owner_id,m.project_id,m.policy->'contract' as contract into parent
-    from public.paperworld_autonomous_missions_v5 m where m.id=parent_id;
+   select m.owner_id,m.project_id,m.policy->'contract' as contract,
+    exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id and t.contract=m.policy->'contract'
+     and t.owner_id=m.owner_id) as attested
+    into parent from public.paperworld_autonomous_missions_v5 m where m.id=parent_id;
    if not found then
     if c is not null then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
     continue;
    end if;
    has_parent:=true;
-   if parent.contract is distinct from c or (c is not null and (parent.owner_id<>new.owner_id or parent.project_id<>new.project_id))
-   then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
+   if parent.contract is distinct from c or (c is not null and (parent.owner_id=new.owner_id and parent.project_id=new.project_id)
+    is not true) then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
+   parent_attested:=parent_attested and parent.attested;
   end loop;
  end if;
  if c is null then return new; end if;
- why:=public.paperworld_execution_contract_check_v2(c,new.owner_id,new.project_id);
+ -- Inert states (a draft not yet authorized, or a finished mission) are never re-validated on UPDATE, so cancelling or
+ -- failing a contract mission always works, even after the registry narrowed.
+ if tg_op='UPDATE' and public.paperworld_contract_inert_status_v2(new.status) then return new; end if;
+ why:=public.paperworld_execution_contract_structure_v2(c,new.owner_id,new.project_id);
  if why is not null then raise exception 'execution_contract_invalid:%',why using errcode='23514'; end if;
  basis:=c#>>'{provenance,basis}'; ref:=c#>'{provenance,ref}';
  if tg_op='INSERT' then
@@ -188,41 +259,61 @@ begin
    expected:=jsonb_build_object('v',1,'mode',c->'mode','writes',c->'writes','basis',basis,'protectedPaths',c->'protectedPaths')
     ||case when c#>>'{boundaries,merge}'='never' then '{"noMerge":true}'::jsonb else '{}'::jsonb end
     ||case when c ? 'finding' then jsonb_build_object('finding',c->'finding') else '{}'::jsonb end;
-   if a is null or a is distinct from expected then raise exception 'execution_contract_v1_mismatch' using errcode='23514'; end if;
+   if (a = expected) is not true then raise exception 'execution_contract_v1_mismatch' using errcode='23514'; end if;
   elsif a is not null then raise exception 'execution_contract_v1_mismatch' using errcode='23514';
   end if;
   -- mission and provenance binding on the ORIGINAL row (a retry or redo carries its parent's, checked above)
   if not has_parent then
-   if lower(c#>>'{subject,mission}')<>new.id::text then raise exception 'execution_contract_mission' using errcode='23514'; end if;
-   if not (case basis
+   if (lower(c#>>'{subject,mission}')=new.id::text) is not true then
+    raise exception 'execution_contract_mission' using errcode='23514'; end if;
+   if (case basis
     when 'owner_message' then lower(ref->>'requestId')=new.id::text
     when 'director_route' then lower(ref->>'requestId')=new.id::text
     when 'owner_draft' then lower(ref->>'missionId')=new.id::text
-    when 'ci_initiative' then ref->>'initiativeKey'=new.policy->>'initiativeKey' and ref->>'run'=new.policy->>'initiativeRun'
-    when 'routine' then ref->>'routineId'=new.policy->>'routineId' and ref->>'scheduledAt'=new.policy->>'scheduledAt'
+    when 'ci_initiative' then jsonb_typeof(new.policy->'initiativeKey')='string' and jsonb_typeof(new.policy->'initiativeRun')='string'
+     and jsonb_typeof(new.policy->'initiativeWorkflow')='string'
+     and ref->>'initiativeKey'=new.policy->>'initiativeKey' and ref->>'run'=new.policy->>'initiativeRun'
+     and split_part(ref->>'initiativeKey',':',2)=new.policy->>'initiativeWorkflow'
+     and new.policy->'initiative'='true'::jsonb
+     and new.id=public.paperworld_initiative_mission_id_v2(new.project_id,ref->>'initiativeKey')
+    when 'routine' then jsonb_typeof(new.policy->'routineId')='string' and jsonb_typeof(new.policy->'scheduledAt')='string'
+     and ref->>'routineId'=new.policy->>'routineId' and ref->>'scheduledAt'=new.policy->>'scheduledAt'
      and to_regclass('public.paperworld_routines_v1') is not null
      and exists(select 1 from public.paperworld_routines_v1 rt where rt.id=(ref->>'routineId')::uuid
-      and rt.owner_id=new.owner_id and rt.project_id=new.project_id)
+      and rt.owner_id=new.owner_id and rt.project_id=new.project_id and rt.thread_id=new.thread_id and rt.enabled is true)
     when 'luna_finding' then to_regclass('public.paperworld_luna_findings_v1') is not null
      and exists(select 1 from public.paperworld_luna_findings_v1 f where f.id=(ref->>'findingId')::uuid and f.owner_id=new.owner_id)
-    else false end)
+    else false end) is not true
    then raise exception 'execution_contract_provenance' using errcode='23514'; end if;
+  end if;
+ end if;
+ -- AUTHORIZATION: an executable contract mission needs an attestation of exactly this contract (an INSERT can only
+ -- inherit its attested parent's; see paperworld_execution_contract_attest_v2).
+ if not public.paperworld_contract_inert_status_v2(new.status) then
+  if tg_op='INSERT' then
+   if not (has_parent and parent_attested) then raise exception 'execution_contract_unverified' using errcode='23514'; end if;
+  elsif not exists(select 1 from public.paperworld_contract_attestations_v2 t
+   where t.mission_id=new.id and t.contract=c and t.owner_id=new.owner_id) then
+   raise exception 'execution_contract_unverified' using errcode='23514';
   end if;
  end if;
  -- execution boundaries on the engine: only a writing contract is planned, and the spec stays inside it
  if new.engine is not null then
-  if not (c->>'writes')::boolean or not (c->'capabilities' ? 'write_branch') then
+  if ((c->>'writes')::boolean and c->'capabilities' ? 'write_branch') is not true then
    raise exception 'execution_contract_denied' using errcode='23514';
   end if;
-  if jsonb_typeof(new.spec->'maxFiles')='number' and (new.spec->>'maxFiles')::numeric>(c#>>'{boundaries,maxFiles}')::numeric then
+  if (new.spec->'maxFiles') is not null and ((new.spec->>'maxFiles') ~ '^[0-9]+$'
+   and (new.spec->>'maxFiles')::numeric<=(c#>>'{boundaries,maxFiles}')::numeric) is not true then
    raise exception 'execution_contract_boundary' using errcode='23514';
   end if;
-  if jsonb_typeof(new.spec->'allowedPaths')='array' then
+  if (new.spec->'allowedPaths') is not null then
+   if jsonb_typeof(new.spec->'allowedPaths')<>'array' or exists(select 1 from jsonb_array_elements(new.spec->'allowedPaths') x
+    where jsonb_typeof(x)<>'string') then raise exception 'execution_contract_boundary' using errcode='23514'; end if;
    for protected_path in select jsonb_array_elements_text(c->'protectedPaths') loop
     protected_path:=rtrim(protected_path,'/');
     if exists(select 1 from jsonb_array_elements_text(new.spec->'allowedPaths') allowed
-     where rtrim(lower(allowed),'/')=protected_path
-      or left(rtrim(lower(allowed),'/'),length(protected_path)+1)=protected_path||'/') then
+     where (rtrim(lower(allowed),'/')=protected_path
+      or left(rtrim(lower(allowed),'/'),length(protected_path)+1)=protected_path||'/') is not false) then
      raise exception 'execution_contract_protected_path' using errcode='23514';
     end if;
    end loop;
@@ -230,9 +321,93 @@ begin
  end if;
  return new;
 end $$;
-revoke all on function public.paperworld_execution_authority_v2() from public,anon,authenticated;
+revoke all on function public.paperworld_execution_authority_v2() from public,anon,authenticated,service_role;
+
+-- A retry or redo inserted from an attested parent inherits the attestation (exact contract, owner and project were
+-- checked by the BEFORE trigger, and the lineage fields can never change afterwards).
+create or replace function public.paperworld_execution_contract_inherit_v2()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare parent_id uuid;
+begin
+ if new.policy ? 'contract' then
+  select t.mission_id into parent_id from public.paperworld_contract_attestations_v2 t
+   where t.mission_id in (select (new.policy->>k)::uuid from unnest(array['retryOf','redoOf']) k
+    where new.policy->>k ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+    and t.contract=new.policy->'contract' and t.owner_id=new.owner_id
+   order by t.mission_id limit 1;
+  if parent_id is not null then
+   insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by,parent_id)
+   values(new.id,new.owner_id,new.policy#>>'{contract,provenance,basis}',new.policy->'contract','inherited',parent_id)
+   on conflict (mission_id) do nothing;
+  end if;
+ end if;
+ return null;
+end $$;
+revoke all on function public.paperworld_execution_contract_inherit_v2() from public,anon,authenticated,service_role;
+
+-- AUTHORIZATION entry point. Only the service-role server calls it, after verifyBinding() against records it fetched
+-- itself. p_owner is the owner id the server took from the owner's verified session (owner bases) or from the record
+-- that started the work (other bases), never from a request body or model output. It verifies everything SQL can:
+--   routine        an enabled routine of the owner, project and thread, and its slot for this exact time and mission;
+--   ci_initiative  the row id is the one the CI key derives, the run and workflow are the row's own;
+--   luna_finding   the finding belongs to the owner;
+--   owner bases    the owner equals the row's owner; the session itself was verified by the server (recorded as such).
+-- Owner drafts never execute. A retry or redo is attested only by inheritance. Returns the attestation kind.
+create or replace function public.paperworld_execution_contract_attest_v2(p_mission uuid,p_owner uuid)
+returns text language plpgsql security definer set search_path='' as $$
+declare m record; c jsonb; why text; basis text; ref jsonb; kind text;
+begin
+ select * into m from public.paperworld_autonomous_missions_v5 where id=p_mission for update;
+ if not found then raise exception 'execution_contract_unverified:mission_missing' using errcode='23514'; end if;
+ c:=m.policy->'contract';
+ if c is null then raise exception 'execution_contract_unverified:no_contract' using errcode='23514'; end if;
+ if exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id) then
+  if exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id and t.contract=c and t.owner_id=m.owner_id)
+  then return 'already_attested'; end if;
+  raise exception 'execution_contract_unverified:attestation_mismatch' using errcode='23514';
+ end if;
+ if (m.status='draft' and m.engine is null) is not true then
+  raise exception 'execution_contract_unverified:not_draft' using errcode='23514'; end if;
+ if (p_owner=m.owner_id and lower(c#>>'{subject,owner}')=p_owner::text) is not true then
+  raise exception 'execution_contract_unverified:owner_mismatch' using errcode='23514'; end if;
+ why:=public.paperworld_execution_contract_structure_v2(c,m.owner_id,m.project_id);
+ if why is not null then raise exception 'execution_contract_unverified:%',why using errcode='23514'; end if;
+ if m.policy ? 'retryOf' or m.policy ? 'redoOf' then
+  raise exception 'execution_contract_unverified:inherit_only' using errcode='23514'; end if;
+ basis:=c#>>'{provenance,basis}'; ref:=c#>'{provenance,ref}';
+ if (lower(c#>>'{subject,mission}')=m.id::text) is not true then
+  raise exception 'execution_contract_unverified:mission' using errcode='23514'; end if;
+ kind:=case basis
+  when 'owner_message' then 'server_owner_session'
+  when 'director_route' then 'server_owner_session'
+  when 'routine' then case when to_regclass('public.paperworld_routine_slots_v1') is not null
+   and exists(select 1 from public.paperworld_routines_v1 rt join public.paperworld_routine_slots_v1 sl on sl.routine_id=rt.id
+    where rt.id=(ref->>'routineId')::uuid and rt.owner_id=m.owner_id and rt.project_id=m.project_id and rt.thread_id=m.thread_id
+     and rt.enabled is true and sl.owner_id=m.owner_id and sl.mission_id=m.id
+     and sl.scheduled_at=(ref->>'scheduledAt')::timestamptz) then 'database_record' end
+  when 'ci_initiative' then case when m.id=public.paperworld_initiative_mission_id_v2(m.project_id,ref->>'initiativeKey')
+   and ref->>'run'=m.policy->>'initiativeRun' and split_part(ref->>'initiativeKey',':',2)=m.policy->>'initiativeWorkflow'
+   then 'database_record' end
+  when 'luna_finding' then case when to_regclass('public.paperworld_luna_findings_v1') is not null
+   and exists(select 1 from public.paperworld_luna_findings_v1 f where f.id=(ref->>'findingId')::uuid and f.owner_id=m.owner_id)
+   then 'database_record' end
+  end;
+ if kind is null then raise exception 'execution_contract_unverified:provenance' using errcode='23514'; end if;
+ insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by)
+ values(m.id,m.owner_id,basis,c,kind);
+ return kind;
+end $$;
+revoke all on function public.paperworld_execution_contract_attest_v2(uuid,uuid) from public,anon,authenticated;
+grant execute on function public.paperworld_execution_contract_attest_v2(uuid,uuid) to service_role;
+
+-- Re-applying this file after a rollback lifts the freeze and restores the full guard.
+drop trigger if exists paperworld_execution_authority_v2_frozen on public.paperworld_autonomous_missions_v5;
 drop trigger if exists paperworld_execution_authority_v2 on public.paperworld_autonomous_missions_v5;
 create trigger paperworld_execution_authority_v2
  before insert or update on public.paperworld_autonomous_missions_v5
  for each row execute function public.paperworld_execution_authority_v2();
+drop trigger if exists paperworld_execution_authority_v2_inherit on public.paperworld_autonomous_missions_v5;
+create trigger paperworld_execution_authority_v2_inherit
+ after insert on public.paperworld_autonomous_missions_v5
+ for each row execute function public.paperworld_execution_contract_inherit_v2();
 commit;

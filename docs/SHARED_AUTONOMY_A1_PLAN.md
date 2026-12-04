@@ -207,37 +207,29 @@ instead of loose regex flags, without letting the model grant anything.
   - tables `paperworld_capability_registry_meta_v1`, `paperworld_capabilities_v1`, `paperworld_directors_v1` and
     `paperworld_director_capabilities_v1`, seeded by `scripts/capability-registry-sql.cjs` from the JS registry
     (generated, `--check` in CI, parity-tested);
-  - RLS: authenticated users can read, nobody can write through the API; a trigger refuses restricted capabilities and
-    writes for Directors without an engine project.
-- **Adds** `sql/paperworld_execution_authority_v2.sql`. **Deviation from this plan:** it adds a *second* trigger
-  (`paperworld_execution_authority_v2`) instead of replacing the v1 function. A0's file stays byte-identical and runs
-  first; rollback is one `drop trigger`. When `policy.contract` is present it enforces:
-  - immutability (never added, changed or removed after INSERT);
-  - Director, project, repository, capabilities (registered, implemented, never restricted), provenance shape and
-    boundaries, as in `validateContract`, plus the **exact grant** recomputed in SQL per mode (a read-only contract:
-    its upper bound, see below);
-  - dual-write consistency: owner bases store the exact v1 view; other bases none. This also refuses a contract whose
-    writes exceed the A0 decision of the same row;
-  - exact inheritance: a retry or redo row carries its parent's contract (so its `subject.mission` is the parent's),
-    with the same owner and project;
-  - `subject.owner` = the row's `owner_id`; on an original row `subject.mission` = the row's id;
-  - provenance bound to the row: request or draft id = row id; routine and CI run equal the row's fields; routine and
-    finding belong to the owner;
-  - trigger rules: read-only mode, owner_message basis, matching retrieval;
-  - execution: only a writing contract is planned, within its maxFiles and protected paths.
-- Both functions are `SECURITY DEFINER` with an empty `search_path`: the guard does not depend on the writer's grants.
-- **Known limit:** SQL cannot read the owner's message, so for read-only contracts it enforces the upper bound (read_repo
-  plus the Director's implemented diagnostics). The choice inside it comes from the deterministic intent in JS.
+  - every API role revoked explicitly (service_role included, despite Supabase default grants and BYPASSRLS); SELECT
+    granted back to authenticated and service_role; a trigger refuses restricted capabilities and writes for Directors
+    without an engine project.
+- **Adds** `sql/paperworld_execution_authority_v2.sql`. **Deviation from this plan:** a *second* trigger
+  (`paperworld_execution_authority_v2`) instead of replacing the v1 function; A0's file stays byte-identical and runs
+  first. It separates:
+  - **structure** (`paperworld_execution_contract_structure_v2`): shape, registry, exact grant, row binding. It
+    authorizes nothing;
+  - **authorization** (`paperworld_execution_contract_attest_v2`, service role only, immutable attestations): routine
+    slot, CI-derived id and finding verified in SQL; owner messages recorded as verified by the server session (after
+    `verifyBinding`); owner drafts never; retries and redos only by inheritance.
+  When `policy.contract` is present it enforces immutability of the contract and of the row's lineage and provenance
+  fields; Director, project, repository, capabilities and boundaries as in `validateContract`, plus the exact grant
+  recomputed in SQL (read-only: its upper bound); dual-write consistency; exact inheritance; owner and mission binding;
+  provenance bound to the row and the owner's records, failing closed on NULL; the trigger rules; attestation before
+  any executable status; and engine boundaries.
+- **Rollback:** `sql/paperworld_execution_authority_v2_rollback.sql` only. It refuses while any contract mission is
+  executable and replaces the guard with a freeze that refuses new or executable contracts, so a deployed v2 writer
+  fails closed. Re-applying v2 lifts the freeze.
 - **Rollout:** apply the registry file, then the v2 file. Inert until a writer emits `policy.contract` (A1.4).
-  **Rollback:** `drop trigger if exists paperworld_execution_authority_v2 on public.paperworld_autonomous_missions_v5`.
-- **Tests (in CI):**
-  - `tests/sql/paperworld-execution-authority-v2.sql`: every validator reason and guard refusal, valid contracts for
-    all six bases, A0 rows untouched, registry access per role, files re-runnable;
-  - `tests/integration/authority-contract-postgres.cjs`: JS dual-writes, retries and redos stored by PostgreSQL; JS
-    refusals are SQL refusals; grant widening refused;
-  - `tests/a1-sql-authority.test.cjs`: registry parity, A0 unchanged, path-rule parity, error names, inertness;
-  - the Phase 5 routine integration applies both files; all existing A0 assertions unchanged;
-  - 21 mutations of the guard, all caught.
+- **Tests (in CI):** PostgreSQL integration with realistic Supabase grants; JS↔SQL integration (dual-writes,
+  attestation, inheritance, CI id parity, service-role limits, rollback refusal); offline parity and shape tests;
+  Phase 5 routines with both files; 46 mutations caught in total.
 
 ### A1.4 — Owner-message writers emit v2 (Luna and Joey via chat and Matt)
 
@@ -256,6 +248,9 @@ instead of loose regex flags, without letting the model grant anything.
   - goldens byte-identical.
 - **Behaviour change:** none visible. Stored rows gain `policy.contract`.
 - **Rollout:** deploy Render/Messenger after A1.3 is applied.
+- **Authorization flow (from A1.3):** insert the contract mission as a draft, run `verifyBinding` with the
+  authenticated owner id, call `paperworld_execution_contract_attest_v2`, and only then plan or queue. Retries and
+  redos inherit the parent's attestation.
 - **Activation benchmark (Self, owner 2026-12-04):** a short owner confirmation ("yes") must authorize exactly the
   proposal Luna just made, without repeating the instruction: a server-issued proposal id bound to owner, thread,
   Director, source request and the exact decision, with an expiry, consumed once, never wider than the proposal. It
@@ -369,7 +364,7 @@ capability integration is step 7 work and is not part of A1.
 | Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
-| A1.3 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4) |
+| A1.3 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4, A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |

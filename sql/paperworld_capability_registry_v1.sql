@@ -7,8 +7,9 @@
 -- (tests/a1-sql-authority.test.cjs). Changing a capability means changing the JS registry in a reviewed PR,
 -- regenerating this file and applying it.
 --
--- Access: authenticated users may READ (the registry contains no private data); nobody may write through the API.
--- Only a migration (the table owner) changes rows.
+-- Access: authenticated users and service_role may READ (the registry contains no private data); nobody may write
+-- through the API, service_role included (explicit revoke, despite Supabase default grants and BYPASSRLS). Only a
+-- migration (the table owner) changes rows.
 --
 -- ROLLBACK: drop table if exists public.paperworld_director_capabilities_v1, public.paperworld_directors_v1,
 --   public.paperworld_capabilities_v1, public.paperworld_capability_registry_meta_v1;
@@ -57,7 +58,7 @@ begin
  end if;
  return new;
 end $$;
-revoke all on function public.paperworld_director_capability_check_v1() from public,anon,authenticated;
+revoke all on function public.paperworld_director_capability_check_v1() from public,anon,authenticated,service_role;
 drop trigger if exists paperworld_director_capability_check_v1 on public.paperworld_director_capabilities_v1;
 create trigger paperworld_director_capability_check_v1 before insert or update on public.paperworld_director_capabilities_v1
  for each row execute function public.paperworld_director_capability_check_v1();
@@ -66,10 +67,12 @@ alter table public.paperworld_capability_registry_meta_v1 enable row level secur
 alter table public.paperworld_capabilities_v1 enable row level security;
 alter table public.paperworld_directors_v1 enable row level security;
 alter table public.paperworld_director_capabilities_v1 enable row level security;
+-- Supabase grants ALL on new public tables to anon, authenticated and service_role by default (and service_role
+-- bypasses RLS), so every role is revoked explicitly and only SELECT is granted back.
 revoke all on public.paperworld_capability_registry_meta_v1,public.paperworld_capabilities_v1,
- public.paperworld_directors_v1,public.paperworld_director_capabilities_v1 from public,anon,authenticated;
+ public.paperworld_directors_v1,public.paperworld_director_capabilities_v1 from public,anon,authenticated,service_role;
 grant select on public.paperworld_capability_registry_meta_v1,public.paperworld_capabilities_v1,
- public.paperworld_directors_v1,public.paperworld_director_capabilities_v1 to authenticated;
+ public.paperworld_directors_v1,public.paperworld_director_capabilities_v1 to authenticated,service_role;
 drop policy if exists paperworld_capability_registry_meta_read on public.paperworld_capability_registry_meta_v1;
 create policy paperworld_capability_registry_meta_read on public.paperworld_capability_registry_meta_v1
  for select to authenticated using (true);

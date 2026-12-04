@@ -46,6 +46,7 @@ on:
       - 'sql/paperworld_routine_loop_release_v1.sql'
       - 'sql/paperworld_execution_authority_v1.sql'
       - 'sql/paperworld_execution_authority_v2.sql'
+      - 'sql/paperworld_execution_authority_v2_rollback.sql'
       - 'sql/paperworld_capability_registry_v1.sql'
       - 'scripts/capability-registry-sql.cjs'
       - 'tests/a1-sql-authority.test.cjs'
