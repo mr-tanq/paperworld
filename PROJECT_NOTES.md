@@ -2055,3 +2055,23 @@ The request is pinned as a fixture with an end-to-end test (real intake and real
 Found separately, not part of the hotfix:
 - **Mike's daily notification in Luna's thread.** `mike-watch` and `paperworld-watch` pick "the thread of the latest engine-v1 mission", which can be a Luna finding task in Luna's thread. Confirmed on 3/12 22:37.
 - **Duplicated reply text.** The stored reply is a single row with no repeated lines, so the duplication is client-side rendering.
+
+**Shared Autonomy roadmap extended (owner decision, after the A0 merge).**
+
+New sequence:
+1. A0 rollout
+2. A1: Shared Authority Contract and incremental Director Registry
+3. K: Protected Kernel and independent verification
+4. AL: Alex-lite, Paperworld as the third V5 project, PR-only at first
+5. A2 and A3: discovery and the execution loop
+6. D: trusted deployment and rollback
+7. F: Director Factory and village-wide capability integration
+
+Continuous improvement is a property, not a stage.
+
+Platform facts verified read-only:
+- the repo is public;
+- `main` has no protection, rulesets or CODEOWNERS;
+- one user token both assigns Copilot and merges, which K must resolve before relying on GitHub enforcement.
+
+The A1 PR-by-PR plan is in `docs/SHARED_AUTONOMY_A1_PLAN.md` and awaits approval. Nothing is implemented.
