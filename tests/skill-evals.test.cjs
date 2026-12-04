@@ -180,6 +180,8 @@ test('inert: no model, Suno, network or writes; not used by the running server; 
  const users=[];const walk=d=>{for(const e of fs.readdirSync(d,{withFileTypes:true})){const p=path.join(d,e.name);
   // server/skills/proposals is offline Developer tooling too (V2 PR 5, closed by default; tested not to be wired).
   if(e.isDirectory()){if(p!==path.join('server','skills','evals')&&p!==path.join('server','skills','proposals'))walk(p);continue}
+  // L17: Luna's candidate checks are offline tooling too (used only by the closed proposal engine).
+  if(p===path.join('server','luna','luna-eval.cjs'))continue;
   if(/\.(c?js|mjs)$/.test(e.name)&&/skills\/evals|output-validators|version-eval/.test(fs.readFileSync(p,'utf8')))users.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
  // V2 PR 7: the only request path is the blind A/B runner route (404 unless PAPERWORLD_SKILL_PROPOSALS=on).

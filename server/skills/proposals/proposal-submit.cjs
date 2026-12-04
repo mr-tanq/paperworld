@@ -24,6 +24,8 @@ const {createSupabaseGuard}=require('../../supabase-identity-guard.cjs');
 const {makeSkillEvolution}=require('../skill-evolution-view.cjs');
 const {buildProposal,checkRevisedPublicText,isEnabled}=require('./proposal-engine.cjs');
 const {SKILLS_ROOT}=require('../../crow/crow-context.cjs');
+// L17: which Directors may submit, on which surfaces, with which switches: the reviewed per-Director registry.
+const {profileFor}=require('../evolution-registry.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLISHABLE='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
 const ORIGIN='https://mr-tanq.github.io';
@@ -34,7 +36,7 @@ const sha=s=>crypto.createHash('sha256').update(s,'utf8').digest('hex');
 function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,
  evolution,skillsRoot=SKILLS_ROOT,clock=Date.now,warn=(...a)=>console.warn(...a)}={}){
  guard=guard||createSupabaseGuard({baseUrl:BASE,publicKey:PUBLISHABLE,fetcher});
- evolution=evolution||makeSkillEvolution({fetcher,guard,clock});
+ evolution=evolution||makeSkillEvolution({fetcher,guard,clock,env});
  const deny=(status,error,stage)=>{if(status>=500)try{warn('[skill-proposal-submit]',stage||'-',error)}catch(_){}
   return {status,body:{error,...(stage?{stage}:{})}}};
  async function ownerGet(bearer,q){
@@ -51,9 +53,12 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
   if(!/^Bearer [A-Za-z0-9_.-]{12,4096}$/.test(bearer))return deny(401,'unauthorized');
   if(typeof body!=='string'||Buffer.byteLength(body)>MAX_BODY)return deny(413,'invalid_body');
   let data;try{data=JSON.parse(body)}catch(_){return deny(400,'invalid_json')}
-  if(!data||Object.keys(data).sort().join(',')!==KEYS||data.directorId!=='studio-director'||!NAME.test(data.skill||'')||
-   !MODEL.test(data.model||'')||!['chat','delegation','thursday-song'].includes(data.surface)||
+  const profile=data&&typeof data==='object'?profileFor(data.directorId):null;
+  if(!data||Object.keys(data).sort().join(',')!==KEYS||!profile||!NAME.test(data.skill||'')||
+   !MODEL.test(data.model||'')||!profile.proposalSurfaces.includes(data.surface)||
    typeof data.candidateSkillMd!=='string'||!data.candidateSkillMd.trim())return deny(400,'bad_request');
+  // Luna's own switch (PAPERWORLD_LUNA_EVOLUTION=on, not the global rollback): otherwise her route does not exist.
+  if(!profile.proposalsEnabled(env))return {status:404,body:{error:'proposals_disabled'}};
   if(Buffer.byteLength(data.candidateSkillMd)>MAX_SKILL)return deny(413,'candidate_too_large');
   if(typeof secret!=='string'||!(secret.startsWith('sb_secret_')||secret.startsWith('eyJ')))return deny(503,'not_configured','secret');
   let who;try{who=await guard.authenticate(bearer.slice(7))}catch(_){return deny(401,'unauthorized','identity')}
@@ -61,6 +66,13 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
   // Switch 2 (database).
   let settings;try{settings=await ownerGet(bearer,'paperworld_skill_evolution_settings_v1?select=proposals_enabled&limit=1')}catch(_){return deny(503,'settings_unavailable','settings')}
   if(settings[0]?.proposals_enabled!==true)return deny(403,'proposals_disabled');
+  // Switch 3 (database, L17): a per-Director row, OFF by default, for every Director except Crow (whose two V2
+  // switches are unchanged). The database repeats this check when the proposal is stored (SQL v10).
+  if(profile.directorGate){
+   let rows;try{rows=await ownerGet(bearer,'paperworld_skill_evolution_directors_v1?select=proposals_enabled&director_id=eq.'+
+    encodeURIComponent(data.directorId)+'&limit=1')}catch(_){return deny(503,'settings_unavailable','director_settings')}
+   if(rows[0]?.proposals_enabled!==true)return deny(403,'director_proposals_disabled');
+  }
   // 1. Recompute the evidence from the owner's own Ledger.
   const evo=await evolution.handle({headers,body:JSON.stringify({directorId:data.directorId})});
   if(evo.status!==200||evo.body?.enabled!==true)return deny(503,'evidence_unavailable','recompute');
@@ -102,6 +114,8 @@ function makeProposalSubmit({fetcher=globalThis.fetch,guard,env=process.env,secr
    if(!r?.ok)return deny(503,'store_failed','store');
    out=await r.json();
   }catch(_){return deny(503,'store_failed','store')}
+  // The database re-reads the Director's gate inside the call: closed while this request was in flight.
+  if(out?.state==='director_disabled')return deny(403,'director_proposals_disabled');
   if(out?.state!=='presented')return {status:409,body:{error:String(out?.state||'refused').slice(0,40)}};
   return {status:200,body:{state:'presented',id:out.id}};
  }

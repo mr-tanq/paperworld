@@ -450,6 +450,7 @@ window.PaperworldCloudUI={
  skillAbChoose:(item,choice)=>client.skillAbChoose(item,choice),
  skillMonitorObserve:id=>client.skillMonitorObserve(id),skillRollbackDecide:a=>client.skillRollbackDecide(a),skillAbFinalize:id=>client.skillAbFinalize(id),skillAbCancel:id=>client.skillAbCancel(id),
  skillRunsForMessages:ids=>client.skillRunsForMessages(ids),
+ lunaRunsForResults:q=>client.lunaRunsForResults(q),
  skillRunFeedback:p=>client.skillRunFeedback(p),
  proposeDirectorCorrection:(id,messageId,options)=>client.proposeDirectorCorrection(id,messageId,options),
  // Owner-only, RLS-scoped memory view; review applies to ONE proposed row.

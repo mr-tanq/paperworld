@@ -105,6 +105,11 @@ on:
       - 'tests/luna-outcomes.test.cjs'
       - 'tests/helpers/luna-fakes.cjs'
       - 'tests/integration/luna-ledger-postgres.cjs'
+      # Luna Intelligence Stage 3 (L17): Skills Evolution for Luna.
+      - 'tests/luna-evolution.test.cjs'
+      - 'tests/luna-feedback.test.cjs'
+      - 'tests/browser/luna-feedback.browser.cjs'
+      - 'tests/integration/luna-evolution-postgres.cjs'
       - 'tests/fixtures/luna-behavior-baselines.json'
       - 'scripts/luna-behavior-golden.cjs'
       # Skills Engine V1 step 2: skills, loader/registry/policy/router, validator.
@@ -133,6 +138,7 @@ on:
       - 'sql/paperworld_skill_ledger_v7.sql'
       - 'sql/paperworld_skill_ledger_v8.sql'
       - 'sql/paperworld_skill_ledger_v9.sql'
+      - 'sql/paperworld_skill_ledger_v10.sql'
       - 'tests/skill-evolution-data.test.cjs'
       - 'tests/skill-signal-analyzer.test.cjs'
       - 'tests/skill-evals.test.cjs'
@@ -308,6 +314,8 @@ jobs:
           node --check js/skill-week.js
           node --check tests/integration/supabase-two-auth-memory.mjs
           node --check tests/integration/luna-ledger-postgres.cjs
+          node --check tests/integration/luna-evolution-postgres.cjs
+          node --check js/skill-proposals.js
       - name: Test agent registry, conversation, cloud storage and UI
         run: |
           node --test \
@@ -370,6 +378,8 @@ jobs:
             tests/autonomy-contracts.test.cjs \
             tests/luna-validators.test.cjs \
             tests/luna-outcomes.test.cjs \
+            tests/luna-evolution.test.cjs \
+            tests/luna-feedback.test.cjs \
             tests/skills-engine.test.cjs \
             tests/crow-migration.test.cjs \
             tests/skill-ledger.test.cjs \
@@ -501,6 +511,8 @@ jobs:
         run: node tests/browser/dave-dashboard.browser.cjs
       - name: Luna health dashboard on phone and desktop viewports (synthetic fixtures)
         run: node tests/browser/luna-dashboard.browser.cjs
+      - name: Luna optional feedback on her real results, never on Matt's summary (phone viewport, synthetic)
+        run: node tests/browser/luna-feedback.browser.cjs
 
   director-memory-postgres-rls:
     name: Memory owner RLS (isolated PostgreSQL)
@@ -661,6 +673,14 @@ jobs:
           PGUSER: postgres
           PGDATABASE: skill_ledger_synthetic
         run: node --test tests/integration/luna-ledger-postgres.cjs
+      - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: skill_ledger_synthetic
+        run: node --test tests/integration/luna-evolution-postgres.cjs
       - name: Execute V5 Dispatch lifecycle, budget and crash integration on PostgreSQL 17
         env:
           PGPASSWORD: synthetic-only

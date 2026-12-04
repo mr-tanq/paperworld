@@ -223,5 +223,7 @@ test('pure and inert: no network, no database writes, no model calls, not wired 
  // V2 PR 4: used only by the read-only Skill Evolution view (no writes, no proposals).
  // V2 PR 5: and by the offline Developer proposal engine (closed by default, not wired).
  // V2 PR 8: and the pure version monitor (thresholds only).
- assert.deepEqual(users.sort(),[path.join('server','skills','monitoring','version-monitor.cjs'),path.join('server','skills','proposals','proposal-engine.cjs'),path.join('server','skills','skill-evolution-view.cjs')]);
+ // L17: the reviewed per-Director evolution registry (Crow's constants) and the pure Luna evidence adapter (thresholds).
+ assert.deepEqual(users.sort(),[path.join('server','luna','luna-evidence.cjs'),path.join('server','skills','evolution-registry.cjs'),
+  path.join('server','skills','monitoring','version-monitor.cjs'),path.join('server','skills','proposals','proposal-engine.cjs'),path.join('server','skills','skill-evolution-view.cjs')]);
 });

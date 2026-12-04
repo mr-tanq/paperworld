@@ -15,7 +15,7 @@ const {crowContext}=require('./crow/crow-context.cjs');
 // Skills Engine V1 step 4: one ledger run per Crow AI execution (hashes and counts only).
 const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 // Luna Intelligence Stage 2 (L15/L16): Luna's daily idea in the same ledger (OFF by default).
-const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
+const {createLunaOutcomes,facts:lunaFacts,ideaBrief}=require('./luna/luna-outcomes.cjs');
 const research=require('./james-research.cjs');
 const {createSafeSessionConfig}=require('./matt-session-config.cjs');
 // L12: shared Director Context Composer (layers + manifest, no I/O). Luna's idea prompt still gets her
@@ -215,7 +215,8 @@ function makeInitiativeProposals({fetcher=globalThis.fetch,clientFactory,secret=
     try{
      reply=await ask(prompt,githubToken,d.id!=='listening-director'?null:(session,model)=>{
       ideaRun=outcomes.begin({ownerId,surface:'idea',requestKey:'idea:'+d.id+':'+week,model,prompt,
-       brief:'daily-idea:'+week,luna:lunaSkills('idea',{task:'improve'})});
+       // the brief is the memory the idea answers (distinct notes = distinct brief), never the date
+       brief:ideaBrief(notes),luna:lunaSkills('idea',{task:'improve'})});
       ideaRun.watch(session);
      },d.id!=='listening-director'?null:session=>ideaRun?.settle(session));
     }catch(e){ideaRun?.fail('model_reply');throw e}

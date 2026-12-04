@@ -1395,4 +1395,162 @@ BEGIN
   'Luna reasons on an unknown run: bad_reasons, as v3 answered for any unknown reason';
 END $$;
 RESET ROLE;
+-- ================= v10: Luna Intelligence Stage 3 (L17) =================
+-- Crow's facts, Luna's outcomes and every Crow first-use answer before v10: must be identical after.
+CREATE TEMP TABLE facts_before_v10 AS SELECT * FROM public.paperworld_skill_run_facts_v1;
+CREATE TEMP TABLE luna_before_v10 AS SELECT * FROM public.paperworld_luna_outcomes_v1;
+CREATE TEMP TABLE first_use_before_v10 AS
+ SELECT DISTINCT r.owner_id,r.director_id,e->>'name' AS skill,e->>'version' AS version,e->>'contentSha256' AS sha,
+  public.paperworld_skill_first_use(r.owner_id,r.director_id,e->>'name',e->>'version',e->>'contentSha256','-infinity') AS first_use,
+  public.paperworld_skill_last_used_sha(r.owner_id,r.director_id,e->>'name') AS last_sha
+ FROM public.paperworld_skill_runs_v1 r CROSS JOIN LATERAL jsonb_array_elements(r.skills) e WHERE r.director_id='studio-director';
+\ir ../../sql/paperworld_skill_ledger_v10.sql
+\ir ../../sql/paperworld_skill_ledger_v10.sql
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM first_use_before_v10)>0,'the fixture has Crow skill runs';
+ ASSERT NOT EXISTS((SELECT * FROM facts_before_v10) EXCEPT (SELECT * FROM public.paperworld_skill_run_facts_v1)),'v10 removed a Crow fact';
+ ASSERT NOT EXISTS((SELECT * FROM public.paperworld_skill_run_facts_v1) EXCEPT (SELECT * FROM facts_before_v10)),'v10 added a Crow fact';
+ ASSERT NOT EXISTS((SELECT * FROM luna_before_v10) EXCEPT (SELECT * FROM public.paperworld_luna_outcomes_v1)),'v10 changed Luna outcomes';
+ ASSERT NOT EXISTS(SELECT 1 FROM first_use_before_v10 b WHERE
+  public.paperworld_skill_first_use(b.owner_id,b.director_id,b.skill,b.version,b.sha,'-infinity') IS DISTINCT FROM b.first_use
+  OR public.paperworld_skill_last_used_sha(b.owner_id,b.director_id,b.skill) IS DISTINCT FROM b.last_sha),'Crow deployment observation changed';
+ -- the per-Director gate: Crow = the global switch only; Luna OFF by default; Dave/Mike never
+ ASSERT (SELECT row(director_id,proposals_enabled) FROM public.paperworld_skill_evolution_directors_v1)=row('listening-director'::text,false);
+ ASSERT public.paperworld_skill_director_proposals_enabled('studio-director');
+ ASSERT NOT public.paperworld_skill_director_proposals_enabled('listening-director');
+ ASSERT NOT public.paperworld_skill_director_proposals_enabled('wellbeing-director');
+ ASSERT NOT public.paperworld_skill_director_proposals_enabled('markets-director');
+ ASSERT NOT public.paperworld_skill_director_proposals_enabled('pokemon-director');
+ ASSERT NOT public.paperworld_skill_director_proposals_enabled(NULL);
+ BEGIN INSERT INTO public.paperworld_skill_evolution_directors_v1(director_id) VALUES ('wellbeing-director');
+  RAISE EXCEPTION 'Dave registered'; EXCEPTION WHEN check_violation THEN NULL; END;
+ -- skill entries: 'skill' for everyone, 'luna' only for Luna
+ ASSERT public.paperworld_skill_source_ok('studio-director','skill') AND public.paperworld_skill_source_ok('listening-director','skill');
+ ASSERT public.paperworld_skill_source_ok('listening-director','luna');
+ ASSERT NOT public.paperworld_skill_source_ok('studio-director','luna') AND NOT public.paperworld_skill_source_ok('listening-director','legacy');
+END $$;
+SET ROLE service_role;
+DO $$
+DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';
+ L1 constant uuid:='dadadada-0000-4000-8000-000000000001';L2 constant uuid:='dadadada-0000-4000-8000-000000000002';
+ S constant text:=repeat('5',64);crow uuid;e text;
+BEGIN
+ -- Luna analysis snapshots and proposals are refused while her row is OFF (before any other check)
+ BEGIN INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,
+   independent_requests,rated,distinct_weeks,distinct_briefs,reason_counts,thresholds,outcome,analyzer_version)
+  VALUES (O1,'listening-director','investigation-diagnosis','1.0',S,'test-model','investigation',public.paperworld_amsterdam_week(),20,20,10,2,3,'{}','{}','candidate','v2.2');
+  RAISE EXCEPTION 'Luna snapshot while OFF'; EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'skill_evolution_director_disabled' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES (O1,'listening-director','investigation-diagnosis',public.paperworld_amsterdam_week(),'1.0',S,'skill_weakness','attributed','{}');
+  RAISE EXCEPTION 'Luna proposal while OFF'; EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'skill_evolution_director_disabled' THEN RAISE; END IF; END;
+ BEGIN INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES (O1,'pokemon-director','x',public.paperworld_amsterdam_week(),'1.0',S,'skill_weakness','attributed','{}');
+  RAISE EXCEPTION 'unregistered Director proposal'; EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'skill_evolution_director_disabled' THEN RAISE; END IF; END;
+ -- ON: a Luna snapshot on her own surface is accepted (the v10 surface check); then OFF again
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=true,updated_at=now() WHERE director_id='listening-director';
+ INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,
+   independent_requests,rated,distinct_weeks,distinct_briefs,reason_counts,thresholds,outcome,analyzer_version)
+  VALUES (O1,'listening-director','developer-task-planning','1.0',S,'test-model','task-planning',public.paperworld_amsterdam_week(),20,20,10,2,3,'{}','{}','insufficient_evidence','v2.2');
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=false,updated_at=now() WHERE director_id='listening-director';
+ -- Crow's snapshots are untouched by the Director gate
+ INSERT INTO public.paperworld_skill_analysis_v1(owner_id,director_id,skill_name,skill_version,content_sha256,model,surface,week,runs,
+   independent_requests,rated,distinct_weeks,distinct_briefs,reason_counts,thresholds,outcome,analyzer_version)
+  VALUES (O1,'studio-director','songwriting','1.0',S,'test-model','thursday-song',public.paperworld_amsterdam_week(),1,1,0,1,1,'{}','{}','insufficient_evidence','v2.2');
+ -- blind A/B: never for a non-Crow proposal; a Crow proposal is not stopped by this guard
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES (O1,gen_random_uuid(),'blind_ab','synthetic','test-model',S,S,repeat('6',64));
+  RAISE EXCEPTION 'A/B without a Crow proposal'; EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'skill_ab_not_available_for_director' THEN RAISE; END IF; END;
+ SELECT id INTO crow FROM public.paperworld_skill_proposals_v1 WHERE director_id='studio-director' LIMIT 1;
+ BEGIN INSERT INTO public.paperworld_skill_evaluations_v1(owner_id,proposal_id,kind,eval_set,model,settings_sha256,old_content_sha256,new_content_sha256)
+  VALUES (O1,crow,'blind_ab','synthetic','test-model',S,S,repeat('6',64));
+  RAISE EXCEPTION 'probe';
+ EXCEPTION WHEN OTHERS THEN GET STACKED DIAGNOSTICS e=MESSAGE_TEXT; ASSERT e<>'skill_ab_not_available_for_director','Crow A/B refused by the Luna guard'; END;
+ -- deployment observation sees Luna's own skill entries (source 'luna'), for Luna only
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at,technical_status,finished_at,skills)
+  VALUES (L1,O1,'listening-director','investigation','on','investigation_review','director',now()-interval '2 minutes','succeeded',now(),
+   jsonb_build_array(jsonb_build_object('name','investigation-diagnosis','version','1.0','sha256',S,'contentSha256',S,'source','luna')));
+ -- the scope turn of the same job is an intermediate step (the adapter drops it); facts carry its kind
+ INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine,turn_kind,result_author,started_at,technical_status,finished_at)
+  VALUES (L2,O1,'listening-director','investigation','on','investigation_scope','director',now()-interval '3 minutes','succeeded',now());
+ ASSERT (SELECT turn_kind FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id=L2)='investigation_scope';
+ -- facts: explicit owner feedback on Luna's own result only; Matt's summary never carries a verdict
+ ASSERT (SELECT row(owner_verdict,owner_reasons,feedback_source) FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id='d9d9d9d9-0000-4000-8000-000000000001')
+  =row('needs_work'::text,array['unverified_claim','insufficient_evidence']::text[],'owner'::text);
+ ASSERT (SELECT row(owner_verdict,owner_reasons,result_author) FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id='d9d9d9d9-0000-4000-8000-00000000000d')
+  =row(NULL::text,NULL::text[],'matt'::text),'Matt summary verdict leaked';
+ ASSERT (SELECT row(tentative_hints,validator_fail,exception_layers,verified_correctness) FROM public.paperworld_luna_evolution_facts_v1
+  WHERE run_id='d9d9d9d9-0000-4000-8000-000000000001')=row(1,1,array['skill']::text[],'not_checked'::text),'side facts kept apart';
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_luna_evolution_facts_v1 WHERE director_id<>'listening-director' OR result_shared<>0);
+ ASSERT NOT EXISTS(SELECT 1 FROM public.paperworld_skill_run_facts_v1 WHERE run_id IN (L1,L2)),'Luna runs reached Crow facts';
+END $$;
+RESET ROLE;
+-- (the observation helpers are internal: checked as the database owner, as the observe RPC runs them)
+DO $$
+DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';S constant text:=repeat('5',64);
+BEGIN
+ ASSERT public.paperworld_skill_first_use(O1,'listening-director','investigation-diagnosis','1.0',S,'-infinity') IS NOT NULL;
+ ASSERT public.paperworld_skill_last_used_sha(O1,'listening-director','investigation-diagnosis')=S;
+ ASSERT public.paperworld_skill_first_use(O1,'listening-director','investigation-diagnosis','1.0',repeat('7',64),'-infinity') IS NULL;
+ -- the same 'luna' entry under Crow's name would never count
+ ASSERT public.paperworld_skill_first_use(O1,'studio-director','investigation-diagnosis','1.0',S,'-infinity') IS NULL;
+ DELETE FROM public.paperworld_skill_runs_v1 WHERE run_id IN ('dadadada-0000-4000-8000-000000000001','dadadada-0000-4000-8000-000000000002');
+END $$;
+-- RLS: owners read only their own Luna facts and the gate; they cannot switch it on.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub','22222222-2222-4222-8222-222222222222',false);
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_evolution_facts_v1)=0;
+ ASSERT (SELECT count(*) FROM public.paperworld_skill_evolution_directors_v1)=1;
+ BEGIN UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=true;
+  RAISE EXCEPTION 'owner switched Luna on'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+ BEGIN PERFORM public.paperworld_skill_director_proposals_enabled('listening-director');
+  RAISE EXCEPTION 'owner called the gate function'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+END $$;
+SELECT set_config('request.jwt.claim.sub','11111111-1111-4111-8111-111111111111',false);
+DO $$ BEGIN
+ ASSERT (SELECT count(*) FROM public.paperworld_luna_evolution_facts_v1)=8;
+ ASSERT (SELECT proposals_enabled FROM public.paperworld_skill_evolution_directors_v1 WHERE director_id='listening-director')=false;
+END $$;
+RESET ROLE;
+-- v10 (review): the Director gate INSIDE the observation, rollback-proposal and submission RPCs; Crow unchanged.
+DO $$
+DECLARE O1 constant uuid:='11111111-1111-4111-8111-111111111111';S constant text:=repeat('5',64);lp uuid;cp uuid;r jsonb;e text;
+BEGIN
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=true;
+ -- a Luna proposal exists (stored while her row was ON), then her row is closed
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=true WHERE director_id='listening-director';
+ INSERT INTO public.paperworld_skill_proposals_v1(owner_id,director_id,skill_name,week,from_version,from_content_sha256,category,attribution,evidence)
+  VALUES (O1,'listening-director','investigation-diagnosis',public.paperworld_amsterdam_week()-35,'1.0',S,'skill_weakness','attributed','{}') RETURNING id INTO lp;
+ -- ON: the RPCs do not refuse Luna for the gate (they go on to their own checks)
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'listening-director','investigation-diagnosis','1.0',S)->>'state'='observed';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,lp,S,'{}')->>'state'<>'director_disabled';
+ -- the owner closes the gate (e.g. while a server request is in flight): every RPC refuses at its own boundary
+ UPDATE public.paperworld_skill_evolution_directors_v1 SET proposals_enabled=false WHERE director_id='listening-director';
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'listening-director','investigation-diagnosis','1.0',S)->>'state'='director_disabled';
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,lp,S,'{}')->>'state'='director_disabled';
+ ASSERT public.paperworld_skill_proposal_submit_v1(O1,jsonb_build_object('director_id','listening-director','skill_name','investigation-diagnosis','outcome','candidate'),
+  '{}'::jsonb,'{}'::jsonb)->>'state'='director_disabled';
+ -- Crow: never 'director_disabled' (the global switch alone governs it, as in V2)
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'studio-director','songwriting','1.0',S)->>'state'='observed';
+ SELECT id INTO cp FROM public.paperworld_skill_proposals_v1 WHERE director_id='studio-director' LIMIT 1;
+ ASSERT public.paperworld_skill_rollback_propose_v1(O1,cp,S,'{}')->>'state'<>'director_disabled';
+ ASSERT public.paperworld_skill_proposal_submit_v1(O1,jsonb_build_object('director_id','studio-director','skill_name','songwriting','outcome','candidate'),
+  '{}'::jsonb,'{}'::jsonb)->>'state'<>'director_disabled';
+ -- the global switch still wins for everyone
+ UPDATE public.paperworld_skill_evolution_settings_v1 SET proposals_enabled=false;
+ ASSERT public.paperworld_skill_observe_active_v1(O1,'studio-director','songwriting','1.0',S)->>'state'='disabled';
+ DELETE FROM public.paperworld_skill_proposals_v1 WHERE id=lp;
+END $$;
+-- Feedback on Matt's summary of a Luna report: a verdict only (summary satisfaction), never Luna's reasons.
+-- (the guard is the insert trigger every feedback path goes through; checked on a Matt-authored Luna run)
+DO $$ DECLARE e text;R constant uuid:='d9d9d9d9-0000-4000-8000-00000000000d';O1 constant uuid:='11111111-1111-4111-8111-111111111111'; BEGIN
+ ASSERT (SELECT result_author FROM public.paperworld_skill_runs_v1 WHERE run_id=R)='matt';
+ BEGIN INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,note,source) VALUES (R,O1,'needs_work',array['not_useful'],NULL,'owner');
+  RAISE EXCEPTION 'Luna reasons on Matt summary';
+ EXCEPTION WHEN raise_exception THEN GET STACKED DIAGNOSTICS e=MESSAGE_TEXT; ASSERT e='skill_feedback_summary_reasons',e; END;
+ INSERT INTO public.paperworld_skill_run_feedback_v1(run_id,owner_id,verdict,reasons,note,source) VALUES (R,O1,'useful','{}',NULL,'owner');
+ ASSERT (SELECT row(summary_satisfaction,owner_satisfaction,skill_evidence) FROM public.paperworld_luna_outcomes_v1 WHERE run_id=R)
+  =row('useful'::text,'not_applicable'::text,false);
+ ASSERT (SELECT owner_verdict FROM public.paperworld_luna_evolution_facts_v1 WHERE run_id=R) IS NULL,'never Luna satisfaction';
+END $$;
 SELECT 'skill ledger sql ok';

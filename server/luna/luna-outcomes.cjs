@@ -118,6 +118,16 @@ function createLunaOutcomes({ledger=defaultLedger,env=process.env,warn=(...a)=>c
  }
  return Object.freeze({begin,feedback,enabled:on});
 }
+/* ideaBrief(notes) — the BRIEF of a daily idea, for the ledger's brief fingerprint (HMAC; never stored as text).
+ * The daily idea has no owner message: what it answers is the owner's approved project memory. So the brief is that
+ * memory's content (order-insensitive), never the date: two days over the same notes are the SAME brief, and only
+ * a genuinely different set of notes is a distinct one. Empty memory -> null (no fingerprint, never a guess). */
+function ideaBrief(notes){
+ const lines=(Array.isArray(notes)?notes:String(notes||'').split('\n')).map(x=>String(x).normalize('NFKC').trim().toLowerCase().replace(/\s+/g,' '))
+  .filter(Boolean);
+ if(!lines.length)return null;
+ return 'daily-idea:memory:'+crypto.createHash('sha256').update([...new Set(lines)].sort().join('\n'),'utf8').digest('hex');
+}
 const lunaOutcomes=createLunaOutcomes();
 // Facts the validators may rely on: they come from the server, never from the model.
 const facts=Object.freeze({
@@ -126,4 +136,4 @@ const facts=Object.freeze({
  idea:()=>({executed:[],repositories:REPOSITORIES,evidence:null}),
  taskSpec:raw=>({repositories:REPOSITORIES,taskSpec:{raw:typeof raw==='string'?raw:undefined}}),
  review:files=>({executed:['read_only_read'],repositories:REPOSITORIES,evidence:{files:[...files],production:false}})});
-module.exports=Object.freeze({lunaOutcomes,createLunaOutcomes,skillContext,hintKey,facts,SURFACE,TURN,REPOSITORIES,NOOP_RUN});
+module.exports=Object.freeze({lunaOutcomes,createLunaOutcomes,skillContext,hintKey,ideaBrief,facts,SURFACE,TURN,REPOSITORIES,NOOP_RUN});

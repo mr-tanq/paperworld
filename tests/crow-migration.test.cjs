@@ -199,7 +199,9 @@ test('no other Director prompt path uses the Crow layers',()=>{
  // server/skills/evals/version-eval.cjs is offline tooling (V2 PR 3): it composes Crow's
  // prompt only to compare a candidate with today's, never sends it, and no request path uses it.
  assert.deepEqual(users.sort(),['server/crow-project-bible.cjs','server/crow-songwriting-guide.cjs','server/director-direct-chat.cjs',
-  'server/initiative-proposals.cjs','server/matt-delegation.cjs',
+  'server/initiative-proposals.cjs',
+  // L17: Luna's candidate check composes Crow's prompt only to prove a Luna skill change leaves it byte-identical; it sends nothing.
+  'server/luna/luna-eval.cjs','server/matt-delegation.cjs',
   // V2 PR 7: the blind A/B runner composes Crow's prompt for both versions (behind both switches + the owner's cost approval).
   'server/skills/evals/ab-runner.cjs','server/skills/evals/version-eval.cjs',
   // V2 PR 8: the monitor reads only the active manifest (skill name, version, content hash); it composes and sends nothing.

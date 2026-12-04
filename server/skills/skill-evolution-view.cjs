@@ -6,7 +6,11 @@
  * the evolution history and the active version with WHERE its active_since
  * comes from. Owner-only: every read uses the OWNER'S token (RLS), never the
  * service role. Read-only: it creates no proposal, writes nothing, calls no
- * model, changes no skill. Only Crow (studio-director) is in the V2 pilot.
+ * model, changes no skill. Pilots come from the reviewed per-Director registry
+ * (server/skills/evolution-registry.cjs, L17): Crow (studio-director, always on,
+ * unchanged) and Luna (listening-director, only with PAPERWORLD_LUNA_EVOLUTION=on;
+ * her runs come from paperworld_luna_evolution_facts_v1 through the Luna evidence
+ * adapter, server/luna/luna-evidence.cjs). Dave and Mike are never analysed.
  * Complete or clearly incomplete:
  *  - runs are read with keyset pagination (started_at, run_id), oldest first,
  *    up to MAX_RUN_PAGES pages; history by seq. A read is complete ONLY when a
@@ -29,10 +33,12 @@ const {createSupabaseGuard}=require('../supabase-identity-guard.cjs');
 const {analyse,THRESHOLDS,EXCLUSIONS,ANALYZER_VERSION}=require('./signal-analyzer.cjs');
 const {compareVersions,RULES:MONITOR_RULES}=require('./monitoring/version-monitor.cjs');
 const {DIRECTORS}=require('./skill-registry.cjs');
+const {PROFILES,profileFor,viewBlocker}=require('./evolution-registry.cjs');
+const lunaEvidence=require('../luna/luna-evidence.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PUBLISHABLE='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
 const ORIGIN='https://mr-tanq.github.io';
-const PILOTS=Object.freeze(['studio-director']);
+const PILOTS=Object.freeze(Object.keys(PROFILES));
 const PRIVATE=Object.freeze(['wellbeing-director','markets-director']);
 const PAGE=1000,MAX_RUN_PAGES=20,MAX_HISTORY_PAGES=10;
 const RUN_FIELDS='run_id,director_id,surface,engine,started_at,effective_status,usage_status,usage_reconciliation,skills,fallbacks,'+
@@ -52,7 +58,12 @@ function crowActive(){
   }
  return [...out.values()];
 }
-const ACTIVE=Object.freeze({'studio-director':crowActive});
+// Luna: the version her selector would load; every skill reads as not active while Luna Skills are OFF.
+const lunaActive=env=>require('../luna/luna-skills.cjs').lunaActive(env);
+const ACTIVE=Object.freeze({'studio-director':crowActive,'listening-director':lunaActive});
+// Where each profile's runs come from (owner token, RLS).
+const SOURCE=Object.freeze({skill_run_facts:{view:'paperworld_skill_run_facts_v1',fields:RUN_FIELDS},
+ luna_outcomes:{view:'paperworld_luna_evolution_facts_v1',fields:lunaEvidence.FIELDS}});
 /* activeSince(skill, active, history, rows, runsComplete) -> {at, source, ...} */
 function activeSince({skill,version,contentSha256,history,historyComplete,rows,runsComplete}){
  if(!historyComplete)return {at:null,source:'history_unavailable'};
@@ -81,7 +92,7 @@ function partial(x){
  return {...x,dataComplete:false,outcome:'undetermined',why:['data_incomplete'],candidateReasons:[],progress,missing:[],
   undetermined:Object.keys(progress).filter(k=>!progress[k].met),distinctBriefs:null,reasonCounts};
 }
-function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activeFor=ACTIVE,pageSize=PAGE,maxRunPages=MAX_RUN_PAGES,warn=(...a)=>console.warn(...a)}={}){
+function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activeFor=ACTIVE,pageSize=PAGE,maxRunPages=MAX_RUN_PAGES,env=process.env,warn=(...a)=>console.warn(...a)}={}){
  guard=guard||createSupabaseGuard({baseUrl:BASE,publicKey:PUBLISHABLE,fetcher});
  const deny=(status,error,stage)=>{if(status>=500)try{warn('[skill-evolution]',stage||'-',error)}catch(_){}
   return {status,body:{error,...(stage?{stage}:{})}}};
@@ -94,10 +105,10 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   return rows;
  }
  // Keyset pagination, oldest first; complete=false when the page cap is reached.
- async function readRuns(bearer,directorId){
+ async function readRuns(bearer,directorId,source=SOURCE.skill_run_facts){
   const rows=[];let cursor=null;
   for(let page=0;page<maxRunPages;page++){
-   let q='paperworld_skill_run_facts_v1?select='+RUN_FIELDS+'&director_id=eq.'+encodeURIComponent(directorId)+
+   let q=source.view+'?select='+source.fields+'&director_id=eq.'+encodeURIComponent(directorId)+
     '&order=started_at.asc,run_id.asc&limit='+pageSize;
    if(cursor)q+='&or='+encodeURIComponent('(started_at.gt."'+cursor.t+'",and(started_at.eq."'+cursor.t+'",run_id.gt.'+cursor.id+'))');
    const got=await get(bearer,q);
@@ -134,10 +145,17 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   const directorId=data.directorId;
   const rules={noScores:true,ownerOnly:true,noProposals:true,readOnly:true};
   if(PRIVATE.includes(directorId))return {status:200,body:{directorId,enabled:false,reason:'private_excluded',rules}};
-  if(!PILOTS.includes(directorId)||!activeFor[directorId])return {status:200,body:{directorId,enabled:false,reason:'not_in_v2_pilot',rules}};
-  let active;try{active=activeFor[directorId]()}catch(_){return deny(503,'skills_catalog_failed','skills_catalog')}
+  const blocker=viewBlocker(directorId,env);
+  if(blocker==='not_in_v2_pilot'||!activeFor[directorId])return {status:200,body:{directorId,enabled:false,reason:'not_in_v2_pilot',rules}};
+  if(blocker)return {status:200,body:{directorId,enabled:false,reason:blocker,rules}};
+  const profile=profileFor(directorId),isLuna=profile.evidence==='luna_outcomes';
+  let active;try{active=activeFor[directorId](env)}catch(_){return deny(503,'skills_catalog_failed','skills_catalog')}
   let runs,history;
-  try{runs=await readRuns(bearer,directorId)}catch(_){return deny(503,'ledger_unavailable','ledger_read')}
+  try{runs=await readRuns(bearer,directorId,SOURCE[profile.evidence])}catch(_){return deny(503,'ledger_unavailable','ledger_read')}
+  // Luna: the evidence adapter turns her outcome records into analyzer rows (ratings = explicit owner feedback on
+  // her OWN result only; hints, validator passes and Matt's summaries never count).
+  const adapted=isLuna?lunaEvidence.adapt(runs.rows):null;
+  if(adapted)runs={...runs,rows:adapted.rows,rawRows:runs.rows.length};
   try{history=await readHistory(bearer,directorId)}catch(_){history={rows:[],complete:false,unavailable:true}}
   const now=clock();
   const fromSkill=active.filter(a=>a.source==='skill'&&VERSION.test(a.skill_version||'')&&SHA.test(a.content_sha256||''));
@@ -145,7 +163,7 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
    history:history.rows,historyComplete:history.complete,rows:runs.rows,runsComplete:runs.complete})]));
   // Every active version is passed: "active" and "since when" are separate facts.
   const res=analyse({rows:runs.rows,now,active:fromSkill.map(a=>({director_id:directorId,skill_name:a.skill_name,
-   skill_version:a.skill_version,content_sha256:a.content_sha256,active_since:since[a.skill_name].at}))});
+   skill_version:a.skill_version,content_sha256:a.content_sha256,active_since:since[a.skill_name].at})),profile});
   const analyses=res.analyses.map(x=>runs.complete?{...x,dataComplete:true}:partial(x));
   // V2 PR 8: monitoring of a deployed version against the previous one (read-only; comparable data only).
   // Per EPOCH, never a lifetime total per hash: the new version only from its deployment (its first real
@@ -160,7 +178,7 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
   if(deployed.length){try{const ids=[...new Set(deployed.map(d=>d.proposal_id).filter(id=>UUID.test(id||'')))];
    if(ids.length)for(const p of await get(bearer,'paperworld_skill_proposals_v1?select=id,evidence&id=in.('+ids.join(',')+')'))reasons[p.id]=p?.evidence?.reason||null}catch(_){reasons={};reasonsRead=false}}
   const inWindow=(r,from,to)=>{const t=Date.parse(r.started_at);return Number.isFinite(t)&&t>=Date.parse(from)&&(to==null||t<Date.parse(to))};
-  const epochAnalyses=(name,sha,from,to)=>analyse({rows:runs.rows.filter(r=>inWindow(r,from,to)),now})
+  const epochAnalyses=(name,sha,from,to)=>analyse({rows:runs.rows.filter(r=>inWindow(r,from,to)),now,profile})
    .analyses.filter(x=>x.skill_name===name&&x.content_sha256===sha).map(x=>({...x,dataComplete:true}));
   const monitorFor=a=>{
    // Without the full history no epoch is known: nothing is concluded for any skill file.
@@ -183,9 +201,20 @@ function makeSkillEvolution({fetcher=globalThis.fetch,guard,clock=Date.now,activ
    analyses:analyses.filter(x=>x.skill_name===a.skill_name).map(({director_id,skill_name,...x})=>x),
    history:history.rows.filter(h=>h.skill_name===a.skill_name).map(h=>({seq:h.seq,event:h.event,version:h.version,contentSha256:h.content_sha256,
     previousVersion:h.previous_version,previousContentSha256:h.previous_content_sha256,prNumber:h.pr_number,reasonCode:h.reason_code,at:h.at}))}));
-  return {status:200,body:{directorId,enabled:true,analyzerVersion:ANALYZER_VERSION,thresholds:THRESHOLDS,exclusionReasons:EXCLUSIONS,
+  const out={directorId,enabled:true,analyzerVersion:ANALYZER_VERSION,thresholds:THRESHOLDS,exclusionReasons:EXCLUSIONS,
    data:{runsRead:runs.rows.length,complete:runs.complete,pages:runs.pages,historyComplete:history.complete,historyUnavailable:!!history.unavailable},
-   eligibleRuns:res.eligibleRuns,excludedRuns:res.excludedRuns,excluded:res.excluded,skills,rules}};
+   eligibleRuns:res.eligibleRuns,excludedRuns:res.excludedRuns,excluded:res.excluded,skills,rules};
+  if(!isLuna)return {status:200,body:out};
+  // Luna (L17): adapter exclusions join the analyzer's; side facts are shown apart, never blended into a score.
+  const adapterExcluded=Object.values(adapted.excluded).reduce((t,n)=>t+n,0);
+  const lunaAnalyses=skills.flatMap(s=>s.analyses.map(x=>({...x,skill_name:s.name})));
+  return {status:200,body:{...out,data:{...out.data,runsRead:runs.rawRows},excludedRuns:res.excludedRuns+adapterExcluded,
+   excluded:{...res.excluded,...adapted.excluded},exclusionReasons:[...EXCLUSIONS,...lunaEvidence.ADAPTER_EXCLUSIONS],
+   luna:{evidence:'paperworld_luna_evolution_facts_v1',reasons:profile.reasons,side:adapted.side,naturalFeedback:lunaEvidence.NATURAL_FEEDBACK,
+    collection:lunaEvidence.collection(lunaAnalyses,active.map(a=>a.skill_name),adapted.side.coverage),objectiveBasis:lunaEvidence.OBJECTIVE_BASIS,
+    categories:Object.fromEntries(lunaAnalyses.map(x=>[x.skill_name+'|'+x.model+'|'+x.surface+'|'+x.content_sha256,lunaEvidence.classify(x,profile)])),
+    report:runs.complete?lunaEvidence.report({adapted,analyses:lunaAnalyses,profile}):{items:[],notifications:false,published:false,undetermined:true},
+    skillsActive:active.every(a=>a.source==='skill')}}};
  }
  return Object.freeze({handle});
 }

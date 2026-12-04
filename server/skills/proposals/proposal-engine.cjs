@@ -39,13 +39,16 @@ const {skillSegments,SKILLS_ROOT}=require('../../crow/crow-context.cjs');
 const {scanText}=require('../../../scripts/validate-skills.cjs');
 const knowledge=require('../../project-knowledge/lost-wanderer.cjs');
 const owner=require('../../owner-defaults/crow.cjs');
+// L17: per-Director profiles (reviewed registry). Crow's profile is exactly the V2 constants; Luna's has her own
+// reasons, hypotheses, labels, surfaces, candidate checks (server/luna/luna-eval.cjs) and her own activation switch.
+const {profileFor,PROFILES}=require('../evolution-registry.cjs');
+const lunaEval=()=>require('../../luna/luna-eval.cjs');
+const CROW_P=PROFILES['studio-director'];
 const ENGINE_VERSION='v2';
-const PILOTS=Object.freeze(['studio-director']);
-const SURFACES=Object.freeze(['chat','delegation','thursday-song']);
+const SURFACES=CROW_P.proposalSurfaces;
 const SHA=/^[0-9a-f]{64}$/,MODEL=/^[A-Za-z0-9._:/-]{1,120}$/,VERSION=/^\d+\.\d+(?:\.\d+)?$/,UUID=/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const TEXT_LIMITS=Object.freeze({hypothesis:400,expected:300,risk:200,mitigation:200,risks:6});
-const REASON_LABEL=Object.freeze({ignored_brief:'Δεν ακολούθησε το brief',weak_lyrics:'Αδύναμοι στίχοι',incomplete_package:'Μη πλήρες πακέτο',
- too_long:'Πολύ μεγάλο',wrong_style:'Λάθος ύφος/ήχος',other:'Άλλο'});
+const REASON_LABEL=CROW_P.labels;
 // The evaluation steps a proposal needs before any release; only the first can be done offline today.
 const EVALUATION_STEPS=Object.freeze(['candidate_static_checks','deterministic_reply_comparison','owner_blind_ab']);
 // Always-present risks: the engine adds them, the Developer may add more.
@@ -53,6 +56,11 @@ const STANDARD_RISKS=Object.freeze([
  Object.freeze({risk:'Η αλλαγή βελτιώνει τη μορφή αλλά όχι το τραγούδι.',mitigation:'Οι ντετερμινιστικοί έλεγχοι δεν κρίνουν ποιότητα· την τελική κρίση την κάνεις εσύ στην τυφλή A/B.'}),
  Object.freeze({risk:'Χειροτερεύει άλλο σημείο χρήσης (chat, μέσω Matt, Πέμπτη).',mitigation:'Το Evaluation Framework ελέγχει το prompt κάθε σημείου· μετά την ένταξη συγκρίνεται με την προηγούμενη έκδοση.'}),
  Object.freeze({risk:'Η αιτία δεν ήταν η skill (προτίμηση, έλλειψη γνώσης ή τύχη).',mitigation:'Η τεκμηρίωση δείχνει πιθανή αιτία, όχι απόδειξη· μπορείς να αλλάξεις κατηγορία ή να απορρίψεις (4 εβδομάδες αναμονή).'})]);
+// Luna's standard risks (L17): her work is diagnosis, planning and ideas; the Developer's later work is never hers.
+const LUNA_RISKS=Object.freeze([
+ Object.freeze({risk:'Η αλλαγή περνά τους κανόνες αλλά δεν κάνει τη Luna πιο χρήσιμη.',mitigation:'Οι ντετερμινιστικοί έλεγχοι βρίσκουν μόνο παραβάσεις κανόνων, όχι ποιότητα· την κρίση την κάνεις εσύ.'}),
+ Object.freeze({risk:'Χειροτερεύει άλλο σημείο της Luna (chat, ιδέα, σχεδιασμός εργασίας, διερεύνηση).',mitigation:'Ο έλεγχος υποψήφιας έκδοσης συγκρίνει κάθε επιλογή skill της Luna και του Crow· μετά την ένταξη συγκρίνεται με την προηγούμενη έκδοση.'}),
+ Object.freeze({risk:'Η αιτία δεν ήταν η skill (προτίμηση, έλλειψη γνώσης του έργου, αποτυχία Developer/tests/budget ή τύχη).',mitigation:'Τέτοιες αποτυχίες δεν αποδίδονται στη Luna· η τεκμηρίωση δείχνει πιθανή αιτία, όχι απόδειξη, και μπορείς να απορρίψεις (4 εβδομάδες αναμονή).'})]);
 const isEnabled=env=>String(env?.PAPERWORLD_SKILL_PROPOSALS||'').toLowerCase()==='on';
 const sha=s=>crypto.createHash('sha256').update(s,'utf8').digest('hex');
 const int=v=>Number.isSafeInteger(v)&&v>=0;
@@ -67,10 +75,15 @@ function segmentDiff(before,after){
  return out;
 }
 const LAYER_LINES=()=>new Set([knowledge.SEGMENTS,owner.SEGMENTS].flatMap(t=>Object.values(t).flat()).map(l=>l.trim()).filter(l=>l.length>=20));
+// Luna's non-skill layers (project knowledge, operations, safety): never quoted in anything publishable.
+function lunaLayerLines(){
+ const {lunaKnowledge,SURFACES:KS}=require('../../project-knowledge/luna-knowledge.cjs');
+ return new Set(KS.map(k=>{try{return lunaKnowledge(k)}catch(_){return ''}}).join('\n').split('\n').map(l=>l.trim()).filter(l=>l.length>=20));
+}
 /* textProblems(label, text, max, {kind}) — anything that may be published is checked.
  * kind 'prose' (Developer text) also refuses references to notes/private
  * sources; kind 'skill' (added diff lines) checks the same data patterns. */
-function textProblems(label,text,max,{kind='prose'}={}){
+function textProblems(label,text,max,{kind='prose',luna=false}={}){
  const p=[];
  if(typeof text!=='string'||!text.trim())return [label+':missing'];
  if(text.length>max)p.push(label+':too_long');
@@ -82,12 +95,12 @@ function textProblems(label,text,max,{kind='prose'}={}){
  const folded=text.normalize('NFKD').replace(/\p{M}+/gu,'').toLowerCase();
  if((kind==='prose'&&/\bnotes?\b|\bprivate\b/i.test(text))||/brief:|feedback text|owner said|ο ιδιοκτητης ειπε/i.test(folded)||/σημειωσ|ιδιωτικ/.test(folded))
   p.push(label+':private_source_reference');
- const layer=LAYER_LINES();
+ const layer=LAYER_LINES();if(luna)for(const l of lunaLayerLines())layer.add(l);
  if([...layer].some(l=>text.includes(l)))p.push(label+':project_or_owner_text');
  return p;
 }
 // Evidence integrity: the numbers must be possible together. Offline JSON is not trusted.
-function integrityProblems(a,reason){
+function integrityProblems(a,reason,profile=CROW_P){
  const p=[];const P=c=>p.push('integrity:'+c);
  for(const k of ['runs','independentRequests','rated','useful','needsWork','distinctWeeks'])if(!int(a[k]))P(k+'_invalid');
  if(p.length)return p;
@@ -98,12 +111,12 @@ function integrityProblems(a,reason){
  if(a.distinctWeeks>a.independentRequests)P('weeks_exceed_requests');
  if(a.distinctBriefs!=null&&(!int(a.distinctBriefs)||a.distinctBriefs>a.independentRequests))P('briefs_invalid');
  if(!MODEL.test(a.model||''))P('model_invalid');
- if(!SURFACES.includes(a.surface))P('surface_invalid');
+ if(!profile.proposalSurfaces.includes(a.surface))P('surface_invalid');
  if(!VERSION.test(a.skill_version||'')||!SHA.test(a.content_sha256||''))P('version_or_hash_invalid');
  const rcs=a.reasonCounts;
  if(!rcs||typeof rcs!=='object'||Array.isArray(rcs))P('reason_counts_invalid');
  else for(const [r,c] of Object.entries(rcs)){
-  if(r!=='none'&&!REASONS.includes(r)){P('reason_unknown');continue}
+  if(r!=='none'&&!profile.reasons.includes(r)){P('reason_unknown');continue}
   if(!c||![c.needsWork,c.attributed,c.shared,c.unexplained].every(int)){P('reason_counts_invalid');continue}
   if(c.attributed+c.shared+c.unexplained!==c.needsWork)P('reason_parts_not_needs_work');
   if(c.needsWork>a.needsWork)P('reason_exceeds_needs_work');
@@ -129,19 +142,24 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  if(off.length)return {ok:false,problems:['proposals_disabled',...off]};
  const problems=[];const P=c=>{if(!problems.includes(c))problems.push(c)};
  const T=THRESHOLDS;
- if(!PILOTS.includes(directorId))P('not_in_v2_pilot');
+ const known=profileFor(directorId);
+ if(!known)P('not_in_v2_pilot');
+ // Luna: her own switch too (PAPERWORLD_LUNA_EVOLUTION=on, and not the global rollback).
+ else if(!known.proposalsEnabled(env)){P('not_in_v2_pilot');P(known.id+'_evolution_off')}
+ const profile=known||CROW_P,isLuna=profile.id==='luna';
+ const labels=profile.labels;
  if(!analysis||typeof analysis!=='object')return {ok:false,problems:[...problems,'no_analysis']};
  if(analysis.skill_name!==undefined&&analysis.skill_name!==skill)P('analysis_other_skill');
  const reason=weakness?.reason;
- for(const x of integrityProblems(analysis,reason))P(x);
+ for(const x of integrityProblems(analysis,reason,profile))P(x);
  // ---- the evidence must be complete, current and above every threshold ----
  if(analysis.dataComplete!==true)P('data_incomplete');
  const gate=proposalGate({analysis:{...analysis,director_id:directorId,skill_name:skill},proposals,now});
  for(const b of gate.blockers)P(b);
  const rc=analysis.reasonCounts?.[reason];
  if(!reason||!(analysis.candidateReasons||[]).includes(reason))P('reason_not_a_candidate_reason');
- if(reason==='other'||PREFERENCE_SENSITIVE.includes(reason))P('reason_not_a_skill_weakness');
- if(reason&&!(REASON_HYPOTHESES[skill]||[]).includes(reason))P('reason_not_explained_by_skill');
+ if(reason==='other'||profile.preferenceSensitive.includes(reason)||profile.knowledgeSensitive.includes(reason))P('reason_not_a_skill_weakness');
+ if(reason&&!(Object.hasOwn(profile.hypotheses,skill)?profile.hypotheses[skill]:[]).includes(reason))P('reason_not_explained_by_skill');
  const n=k=>int(analysis[k])?analysis[k]:-1;
  if(n('independentRequests')<T.minIndependentRequests)P('threshold:independent_requests');
  if(n('rated')<T.minRated)P('threshold:rated');
@@ -152,16 +170,16 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  if(!int(rc?.distinctBriefs)||rc.distinctBriefs<T.minPatternBriefs)P('threshold:distinct_briefs');
  if(int(rc?.shared)&&rc.shared>0&&rc.shared>=attributed)P('attribution_shared');
  // ---- the candidate: one skill, one segment, <= 5 lines, other layers untouched, privacy ----
- const cand=checkCandidate({candidateRoot,skill,activeRoot});
+ const cand=isLuna?lunaEval().checkLunaCandidate({candidateRoot,skill,activeRoot}):checkCandidate({candidateRoot,skill,activeRoot});
  for(const c of cand.problems)P('candidate:'+c);
  if(cand.old&&(cand.old.version!==analysis.skill_version||cand.old.contentSha256!==analysis.content_sha256))P('analysis_not_on_active_version');
  // ---- every publishable Developer field ----
- for(const x of textProblems('hypothesis',weakness?.hypothesis,TEXT_LIMITS.hypothesis))P(x);
- for(const x of textProblems('expected',expected?.text,TEXT_LIMITS.expected))P(x);
+ for(const x of textProblems('hypothesis',weakness?.hypothesis,TEXT_LIMITS.hypothesis,{luna:isLuna}))P(x);
+ for(const x of textProblems('expected',expected?.text,TEXT_LIMITS.expected,{luna:isLuna}))P(x);
  if(!Array.isArray(risks)||risks.length>TEXT_LIMITS.risks)P('risks:invalid');
  for(const [i,r] of (Array.isArray(risks)?risks:[]).entries()){
-  for(const x of textProblems('risk'+(i+1),r?.risk,TEXT_LIMITS.risk))P(x);
-  for(const x of textProblems('mitigation'+(i+1),r?.mitigation,TEXT_LIMITS.mitigation))P(x);
+  for(const x of textProblems('risk'+(i+1),r?.risk,TEXT_LIMITS.risk,{luna:isLuna}))P(x);
+  for(const x of textProblems('mitigation'+(i+1),r?.mitigation,TEXT_LIMITS.mitigation,{luna:isLuna}))P(x);
  }
  // ---- expected improvement: the reason's SHARE over comparable rated independent requests ----
  const rated=n('rated');
@@ -170,7 +188,12 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  if(typeof target!=='number'||!Number.isFinite(target)||target<0||baselineShare===null||!(target<baselineShare))P('expected:share_not_below_baseline');
  // ---- deterministic reply comparison, when synthetic replies are supplied ----
  let comparison=null;
- if(replies){
+ if(replies&&isLuna){
+  // Luna: the L16 validators on her synthetic cases for THIS skill (rule failures only; never a quality pass).
+  const L=lunaEval();
+  comparison=L.compareLunaOutputs({cases:L.loadLunaDataset().cases,skill,oldOutputs:replies.old,newOutputs:replies.new});
+  for(const b of comparison.release.blockers)P('evaluation:'+b);
+ }else if(replies){
   comparison=compareOutputs({cases:loadDataset().cases,oldOutputs:replies.old,newOutputs:replies.new});
   const g=releaseGate({candidate:cand,comparison});
   for(const b of g.blockers)if(b!=='candidate_checks_failed')P('evaluation:'+b);
@@ -178,16 +201,17 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  // ---- the diff itself is publishable: privacy on every added line ----
  let diffText=null,segmentId=null;
  if(!cand.problems.length&&cand.changedSegments?.length===1){
-  const before=skillSegments(loadCatalog(activeRoot).skills.get(skill)),after=skillSegments(loadCatalog(candidateRoot).skills.get(skill));
+  const segsOf=isLuna?lunaEval().lunaSegmentMap:skillSegments;
+  const before=segsOf(loadCatalog(activeRoot).skills.get(skill)),after=segsOf(loadCatalog(candidateRoot).skills.get(skill));
   segmentId=cand.changedSegments[0];
   const diff=segmentDiff(before[segmentId],after[segmentId]);
-  diff.filter(l=>l.startsWith('+')).forEach((l,i)=>{for(const x of textProblems('diff_line'+(i+1),l.slice(1),1000,{kind:'skill'}))P(x)});
+  diff.filter(l=>l.startsWith('+')).forEach((l,i)=>{for(const x of textProblems('diff_line'+(i+1),l.slice(1),1000,{kind:'skill',luna:isLuna}))P(x)});
   diffText='--- '+skill+' v'+cand.old.version+' ('+segmentId+')\n+++ '+skill+' v'+cand.new.version+' ('+segmentId+')\n'+diff.join('\n');
  }
  if(problems.length)return {ok:false,problems};
  // ---- the draft ----
  const week=weekOf(new Date(now).toISOString());
- const evidence={reason,label:REASON_LABEL[reason],attributed,shared:rc.shared||0,needsWork:n('needsWork'),rated,
+ const evidence={reason,label:labels[reason],attributed,shared:rc.shared||0,needsWork:n('needsWork'),rated,
   independentRequests:n('independentRequests'),runs:n('runs'),distinctWeeks:n('distinctWeeks'),distinctBriefs:rc.distinctBriefs,
   model:analysis.model,surface:analysis.surface,activeDays:analysis.activeDays,analyzerVersion:analysis.analyzerVersion||null,
   thresholds:{...T},causality:'possible_cause_not_proven'};
@@ -200,8 +224,9 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
  const evaluation={complete:false,done,pending:EVALUATION_STEPS.filter(s=>!done.includes(s)),change:cand.change,
   replyComparison:comparison?{basis:comparison.basis.kind,verdict:comparison.verdict,release:comparison.release.status,cases:comparison.cases}:null,
   status:comparison?'partial:deterministic_checks_passed':'partial:static_checks_only',
-  note:'Οι έλεγχοι είναι ντετερμινιστικοί (μορφή και κανόνες)· δεν αποδεικνύουν ποιότητα. Η αξιολόγηση δεν είναι ολοκληρωμένη: εκκρεμεί η τυφλή A/B, με ξεχωριστή άδεια κόστους.'};
- const allRisks=[...STANDARD_RISKS,...risks.map(r=>({risk:r.risk.trim(),mitigation:r.mitigation.trim()}))];
+  note:'Οι έλεγχοι είναι ντετερμινιστικοί (μορφή και κανόνες)· δεν αποδεικνύουν ποιότητα. Η αξιολόγηση δεν είναι ολοκληρωμένη: εκκρεμεί η τυφλή A/B, με ξεχωριστή άδεια κόστους.'+
+   (isLuna?' Για τη Luna η A/B δεν υπάρχει ακόμα: χρειάζεται ξεχωριστή έγκριση του ακριβούς προϋπολογισμού των 8 κλήσεων.':'')};
+ const allRisks=[...(isLuna?LUNA_RISKS:STANDARD_RISKS),...risks.map(r=>({risk:r.risk.trim(),mitigation:r.mitigation.trim()}))];
  const proposal={engineVersion:ENGINE_VERSION,author:'developer',directorId,skill,week,status:'draft',
   // serverRecomputed: set ONLY by the server submit path, which recomputed the
   // analysis itself from the owner-scoped Ledger; the database then links the
@@ -209,7 +234,7 @@ function buildProposal({env={},enabled=false,directorId,analysis,proposals=[],no
   verification:serverRecomputed===true
    ?{status:'server_recomputed',analysisIds:[],requiredBeforeStorage:['link_real_analysis_ids']}
    :{status:'unverified_offline',analysisIds:[],requiredBeforeStorage:['server_side_recompute_from_owner_ledger','link_real_analysis_ids']},
-  weakness:{reason,label:REASON_LABEL[reason],hypothesis:weakness.hypothesis.trim(),category:'skill_weakness',attribution:'attributed',
+  weakness:{reason,label:labels[reason],hypothesis:weakness.hypothesis.trim(),category:'skill_weakness',attribution:'attributed',
    causality:'possible_cause_not_proven'},
   evidence,active:{version:cand.old.version,contentSha256:cand.old.contentSha256,activeDays:analysis.activeDays},
   candidate:{version:cand.new.version,contentSha256:cand.new.contentSha256,segment:segmentId,diff:diffText,diffSha256:sha(diffText),
@@ -319,4 +344,4 @@ function toPublicDocument(p){
   'Rollback: revert σε v'+p.rollback.toVersion+'.'].join('\n');
 }
 module.exports=Object.freeze({buildProposal,checkRevisedPublicText,toProposalRow,toPrivateDocument,toPublicDocument,segmentDiff,textProblems,integrityProblems,
- storageReadiness,releaseReadiness,isEnabled,STANDARD_RISKS,TEXT_LIMITS,EVALUATION_STEPS,ENGINE_VERSION});
+ storageReadiness,releaseReadiness,isEnabled,STANDARD_RISKS,LUNA_RISKS,TEXT_LIMITS,EVALUATION_STEPS,ENGINE_VERSION});

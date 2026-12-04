@@ -287,6 +287,8 @@ function signInCard(){
 function itemCard(item,{showProject=true}={}){
  const project=byId(item.project);
  const card=el('article','pw-item');card.dataset.bucket=item.bucket;
+ // A Listening Mirror task (its plan may be Luna's) or read-only investigation: the lookup decides if Luna wrote it.
+ if(item.project==='workshop'&&/^(mission|job):[0-9a-f-]{36}$/i.test(item.key||''))card.dataset.lunaRef=item.key;
  const top=el('div','pw-item-top');
  if(showProject&&project){
   const chip=el('span','pw-item-project');chip.append(portrait(project.owner),el('span','',project.name));
@@ -399,6 +401,7 @@ const IDEA_ASK={'listening-director':'Ναι, προχώρα: ανάθεσέ τ�
  'studio-director':'Ναι, προχώρα: φτιάξ\' το.','wellbeing-director':'Ναι, προχώρα.','shop-director':'Ναι, προχώρα.'};
 function proposalCard(p){
  const card=el('article','pw-item pw-idea');
+ if(p.directorId==='listening-director'&&/^[0-9a-f-]{36}$/i.test(p.id||''))card.dataset.lunaRef='proposal:'+p.id;
  const head=el('div','pw-idea-head');head.append(portrait(p.directorId),el('strong','',p.title));
  card.append(head,el('p','pw-idea-why',p.why));
  const row=el('div','pw-idea-actions');
@@ -1007,6 +1010,8 @@ function render(){
  }else if(state.view==='settings')(state.memory?renderMemory():state.passport?renderPassport():renderSettings());
  else renderWork();
  body.scrollTop=keep;
+ // L17: Luna's optional feedback on her own results here (ideas, task plans, investigations). Quiet: no prompt.
+ if(state.view==='work'&&signedIn())void window.PaperworldSkillFeedback?.hydrateLunaResults?.(body,cloud());
 }
 document.addEventListener('keydown',e=>{
  if(shell.hidden||e.key!=='Escape'||e.defaultPrevented)return;

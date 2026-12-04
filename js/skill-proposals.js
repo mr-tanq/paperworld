@@ -62,7 +62,10 @@ function toRollbacks(data){
 }
 // The same labels as the feedback buttons (js/skill-feedback.js).
 const REASON={ignored_brief:'Δεν ακολούθησε το brief',wrong_style:'Λάθος ύφος/ήχος',weak_lyrics:'Αδύναμοι στίχοι',
- incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο'};
+ incomplete_package:'Μη πλήρες πακέτο',too_long:'Πολύ μεγάλο',other:'Άλλο',
+ // L17: Luna's reasons (her own database taxonomy)
+ unclear_task:'Ασαφής εργασία',wrong_scope:'Λάθος εύρος',missed_problem:'Έχασε το πρόβλημα',unverified_claim:'Ανεπιβεβαίωτος ισχυρισμός',
+ insufficient_evidence:'Ανεπαρκή τεκμήρια',repeated_idea:'Επαναλαμβανόμενη ιδέα',not_useful:'Δεν ήταν χρήσιμο'};
 const num=v=>Number.isSafeInteger(v)&&v>=0?v:null;
 const pct=x=>typeof x==='number'&&Number.isFinite(x)?Math.round(x*100)+'%':'—';
 // Pure: database rows -> what each card shows.
