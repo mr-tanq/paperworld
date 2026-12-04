@@ -48,6 +48,9 @@ on:
       - 'tests/shared-autonomy-a0.test.cjs'
       - 'tests/shared-autonomy-a0-restrictions.test.cjs'
       - 'tests/luna-diagnostics-intent.test.cjs'
+      - 'tests/a1-capability-registry.test.cjs'
+      - 'tests/a1-authority-contract.test.cjs'
+      - 'docs/SHARED_AUTONOMY_A1_PLAN.md'
       - 'docs/SHARED_AUTONOMY_V1.md'
       - 'server/routine-owner-api.cjs'
       - 'server/routine-loop-policy.cjs'
@@ -350,6 +353,8 @@ jobs:
             tests/shared-autonomy-a0.test.cjs \
             tests/shared-autonomy-a0-restrictions.test.cjs \
             tests/luna-diagnostics-intent.test.cjs \
+            tests/a1-capability-registry.test.cjs \
+            tests/a1-authority-contract.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \

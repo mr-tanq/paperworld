@@ -2055,3 +2055,57 @@ The request is pinned as a fixture with an end-to-end test (real intake and real
 Found separately, not part of the hotfix:
 - **Mike's daily notification in Luna's thread.** `mike-watch` and `paperworld-watch` pick "the thread of the latest engine-v1 mission", which can be a Luna finding task in Luna's thread. Confirmed on 3/12 22:37.
 - **Duplicated reply text.** The stored reply is a single row with no repeated lines, so the duplication is client-side rendering.
+
+**Shared Autonomy roadmap extended (owner decision, after the A0 merge).**
+
+New sequence:
+1. A0 rollout
+2. A1: Shared Authority Contract and incremental Director Registry
+3. K: Protected Kernel and independent verification
+4. AL: Alex-lite, Paperworld as the third V5 project, PR-only at first
+5. A2 and A3: discovery and the execution loop
+6. D: trusted deployment and rollback
+7. F: Director Factory and village-wide capability integration
+
+Continuous improvement is a property, not a stage.
+
+Platform facts verified read-only:
+- the repo is public;
+- `main` has no protection, rulesets or CODEOWNERS;
+- one user token both assigns Copilot and merges, which K must resolve before relying on GitHub enforcement.
+
+The A1 PR-by-PR plan is in `docs/SHARED_AUTONOMY_A1_PLAN.md` (approved after the A0 rollout was verified).
+
+**A0 production acceptance verified (2026-12-04).** After the owner deployed `paperworld-task-dispatch` v14 and Render
+from `main` 0efc4bd, the original request passed:
+- investigation mission `0b109f10-…` completed;
+- both diagnostics were verified and reviewed;
+- no Developer spec was created.
+
+Findings:
+- **Luna still asked the owner to inspect GitHub logs.** No Director can read GitHub Actions yet. A1.1 registers it
+  as a planned capability; A1.2 and A2 close the gap.
+- **Ledger surface, not a defect.** The Outcome Ledger stores composer surface `investigation-review` as
+  `surface='investigation'` with `turn_kind='investigation_review'`, by design (`luna-outcomes.cjs`, SQL v9
+  constraint). The production run matches. The acceptance query was wrong. A test-only PR will correct the check and
+  pin the mapping.
+- **Separate work:** the Messenger duplicate paragraph (client rendering) and Mike's notification thread routing.
+
+**Shared Autonomy A1.1: Capability Registry and Authority Contract v2 (implemented; no production callers).**
+- `supabase/functions/paperworld-task-dispatch/capability-registry.mjs`:
+  - Directors, engine projects (read from `projects.mjs`) and capabilities, each with a status (implemented, planned
+    or unavailable) and an effect (read, execute, write or restricted);
+  - a deterministic, fail-closed `check()`;
+  - bounded read-only interfaces for `github.actions.list_runs`, `read_jobs` and `read_logs`. These are planned, have
+    no executor, and are never executable.
+- `authority-contract.mjs` adds the v2 contract:
+  - scope, computed capabilities, id-only provenance, mode, protected paths and boundaries;
+  - `validateContract`, `authorize`, `inheritContract`;
+  - `toV1` and `dualWrite`, so v1 and v2 can never disagree.
+- Nothing imports either module yet. `taskWritesAllowed` is unchanged and refuses a v2 object (fail closed). Dual-write
+  persistence (`policy.contract`) starts in A1.4, after the A1.3 SQL guard.
+- Tests: `tests/a1-capability-registry.test.cjs` (parity with every source, status, bounds, inertness) and
+  `tests/a1-authority-contract.test.cjs` (dual-write over the A0 corpus in EN/EL/Greeklish, the production fixture,
+  tampering, inheritance, A0 fail-closed).
+- The plan and next steps (A1.2 structured intent, then the A1.3 SQL guard) are in
+  `docs/SHARED_AUTONOMY_A1_PLAN.md`.

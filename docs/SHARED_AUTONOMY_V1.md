@@ -1,27 +1,81 @@
 # Paperworld Shared Autonomy V1
 
-Status: roadmap approved. **A0 is implemented** in PR #384 (`codex/l18-luna-execution-safety`). It is not
-applied, deployed or activated. A1–A4 are design only.
+Status: roadmap approved and extended (owner decision, December 2026).
+- **A0** is implemented and merged (PR #384, hotfix PR #385). Its production rollout is **verified** (2026-12-04): see
+  "A0 production acceptance" below.
+- **A1** is approved, with a PR-by-PR plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). **A1.1**
+  (Capability Registry and Authority Contract v2) is implemented with no production callers: nothing is applied,
+  deployed or activated.
+- Every later stage is design only.
 
-**Goal.** Shared autonomy across every Director, Worker, project and feature. Today the work centres on Luna and
-TicketSwap; the roadmap generalises it. The owner states what they want in their own words. Work the owner has
-already authorised runs without special phrases or repeated confirmations. Every write stays bounded, verified and
-reversible.
+**Goal.** Shared autonomy across every Director, Worker, project and feature. The owner talks to Matt, describes
+outcomes and receives verified results. Work the owner has already authorised runs without special phrases or
+repeated confirmations. Every write stays bounded, verified and reversible.
 
-**One engine.** Everything reuses the V5 Mission Engine:
-- missions, steps, effects and leases (`paperworld_autonomous_*_v5`);
-- `paperworld_v5_plan_task`, `paperworld_v5_queue_task` and the `paperworld-task-dispatch` Edge Function;
-- the trusted verification workflow, the existing budgets and the sha-guarded merge rules.
+**Ultimate acceptance milestone.** The owner asks Matt to create a new Director or to improve Paperworld. The
+system then performs all authorised development, testing and execution internally, and the owner never has to
+coordinate Claude Code, Codex or ChatGPT by hand.
 
-No stage adds a parallel execution engine.
+**One engine.** Everything reuses the existing infrastructure. No stage adds a parallel execution engine.
+- The V5 Mission Engine:
+  - missions, steps, effects and leases (`paperworld_autonomous_*_v5`);
+  - `paperworld_v5_plan_task` and `paperworld_v5_queue_task`;
+  - the `paperworld-task-dispatch` Edge Function;
+  - the trusted verification workflow;
+  - the existing budgets and the sha-guarded merge rules.
+- The Skills infrastructure.
+- The Outcome Ledger.
 
-| Stage | Name | Depends on | Status |
-|---|---|---|---|
-| A0 | Stabilisation and hardening of PR #384 | #383 (L17), L18 | implemented, OFF/unapplied |
-| A1 | Shared Authority Contract | A0 | design only |
-| A2 | Bounded Evidence Discovery | A0, A1 | design only |
-| A3 | Autonomous Execution Loop across Luna and Joey | A1, A2 | design only |
-| A4 | Village-wide integration: Crow, Dave, James, Mike | A1, A3 | design only |
+**Continuous improvement** is an architectural property, not a stage or an engine. Directors (Alex included) find
+weaknesses through A2 discovery. They fix them through the A3 loop, under the same authority, verification, budgets
+and kernel rules as any other work.
+
+| Step | Stage | Name | Depends on | Status |
+|---|---|---|---|---|
+| 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1 implemented (inert); A1.2+ planned |
+| 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
+| 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
+| 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
+| 6 | D | Trusted deployment, health checks and rollback | K, A3 | design only |
+| 7 | F | Director Factory and village-wide capability integration (formerly A4) | A1 registry, A3, D | design only |
+
+### Owner decisions on the extended vision
+
+1. **Alex-lite comes early.** It starts right after the shared authority contract (A1) and the protected kernel (K)
+   are in place. Alex is introduced as a capability first: Paperworld becomes a V5 coding project. The character and
+   workshop come later and never block function.
+2. **Manual merge is a starting point, not a permanent limit.**
+   - Alex-lite starts with the owner approving every merge.
+   - Low-risk work that is independently verified and within standing authorisation may later merge under the
+     owner's standing policy (A3), as it can for Luna and Joey today with the auto-merge switch.
+3. **Kernel changes always need independent review and explicit owner approval.** This includes changes Alex
+   proposes. No standing policy ever covers them.
+4. **The Director Factory does not replace capability integration.** Crow, Dave, James and Mike still get their
+   real capabilities (Suno, training, shop, markets) as separate, owner-authorised integration work.
+5. **The Director registry is migrated step by step.**
+   - Hard-coded Director lists are about 70 files across `server/`, `js/`, `supabase/`, `scripts/` and 17 SQL
+     files.
+   - They move to the registry a few consumers per PR, never in one large refactor.
+   - A ratchet test stops new hard-coded lists from appearing.
+6. **Existing behaviour is preserved.** Joey's and Luna's behaviour is kept byte-for-byte where goldens exist. The
+   V5 engine, Skills and Outcome Ledger are reused.
+7. **No new subscriptions and no unapproved spending.**
+8. **External platform features are verified before they are relied on.** This covers GitHub rulesets,
+   environments, credentials and the Copilot plan. See *Verified platform facts* below.
+9. **Characters and workshops stay part of Paperworld's identity,** but creating them is optional and asynchronous
+   to creating a Director.
+
+### Verified platform facts (read-only checks, December 2026)
+
+| Fact | Evidence | Consequence |
+|---|---|---|
+| `mr-tanq/paperworld` is **public** | `GET /repos` | Rulesets and environments are available on the free plan. Issues, PRs and specs Alex writes are public, so private data and evaluations stay in Supabase only |
+| `main` has **no branch protection, no rulesets, no CODEOWNERS** | `GET …/branches/main/protection` → 404, `GET …/rulesets` → `[]`, CODEOWNERS 404 | The kernel (K) cannot rely on GitHub enforcement until the owner creates it |
+| Environments, Actions permissions, secrets and collaborators are **not readable from this session** | proxy 403 | The owner checks them in Settings before K and D |
+| **One user token** (`GITHUB_COPILOT_USER_TOKEN`) both assigns Copilot and merges verified PRs | `paperworld-task-dispatch/github.mjs` | GitHub cannot tell the owner from the automation. K must resolve this (see K) |
+| The Copilot plan and its premium-request allowance are **not visible via API here** | — | Every budget assumption uses the existing DB caps. Overage must stay disabled in the owner's Copilot settings |
+| There is **no deployment automation**; Render is `autoDeployTrigger: 'off'` on the free plan | `render.yaml`; Edge Functions are deployed by hand | D needs one owner-provided deploy credential in a protected environment |
 
 ## Security invariants (all stages)
 
@@ -159,6 +213,35 @@ read-only diagnostic. The exact production request is pinned in `tests/luna-diag
 also runs it end to end through the real intake and the real Luna Health service. Neither the tests nor the change
 make an AI call or a network call.
 
+### A0 production acceptance (2026-12-04, verified)
+
+After the owner deployed `paperworld-task-dispatch` v14 and Render from `main` 0efc4bd, the original request was sent
+again.
+- **Passed.** Investigation mission `0b109f10-…` completed. Both diagnostics (Data Health and App Inspector) were
+  verified and reviewed. No Developer spec was created.
+- **Gap: Luna still asked the owner to inspect GitHub logs.** No capability lets a Director read GitHub Actions runs,
+  jobs or logs, so the only truthful answer was to ask. A1.1 makes the gap explicit: `github.actions.list_runs`,
+  `read_jobs` and `read_logs` are registered as **planned** read-only capabilities with bounded interfaces, and are
+  refused (`capability_planned`). A1.2 maps such requests to these ids, and A2 implements them.
+- **Not a defect: the Outcome Ledger surface.** The ledger recorded `surface = 'investigation'` where the acceptance
+  check expected `'investigation-review'`. This is by design:
+  - `investigation-review` is the *composer* surface (context composer, Luna Skills and the eval harness);
+  - `server/luna/luna-outcomes.cjs` stores it as ledger surface `investigation` with
+    `turn_kind = 'investigation_review'` (`investigation-scope` uses `turn_kind = 'investigation_scope'`);
+  - the SQL v9 constraint on `paperworld_skill_runs_v1.surface` only allows `investigation`.
+
+  The production run matches the design: `surface = 'investigation'`, `turn_kind = 'investigation_review'`,
+  `technical_status = 'succeeded'`, linked to the stored Director reply, one Luna skill. The acceptance query in the
+  PR #385 description was wrong: it named the composer surface. The targeted fix is a separate, test-only PR:
+  - correct the documented acceptance check to `surface = 'investigation' and turn_kind = 'investigation_review'`;
+  - pin the composer-to-ledger mapping (`SURFACE` and `TURN` in `luna-outcomes.cjs`) with a test that names both
+    columns, so the two vocabularies cannot be confused again.
+
+  No ledger data or schema change is needed.
+- **Separate work, not in A1:** Messenger shows the source paragraph twice, although the database stores it once
+  (client-side rendering). Mike's notification can be routed to Luna's thread (`mike-watch` and `paperworld-watch`
+  thread selection). Both stay separate fixes.
+
 ### Request modes
 
 `lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.
@@ -213,7 +296,85 @@ No flag is added. A0 tightens and fixes existing paths only.
 
 ---
 
-## A1 — Shared Authority Contract (next; not implemented)
+## A1 — Shared Authority Contract and incremental Director Registry (planned)
+
+The detailed, PR-by-PR plan is in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). It supersedes the scope
+and rollout below where they differ. In particular, legacy rows are **drained, not backfilled**, because the A0
+trigger forbids adding a decision to an existing row.
+
+### A1.1 — Capability Registry and Authority Contract v2 (implemented; no production callers)
+
+**Capability Registry** (`supabase/functions/paperworld-task-dispatch/capability-registry.mjs`, version 1). One
+reviewed source of truth for which Director may hold which capability on which project.
+- **Derived, not invented.**
+  - Engine projects are read from `projects.mjs`.
+  - Directors mirror `js/agents.js`, and privacy mirrors the skill registry.
+  - Legacy capabilities and restricted actions mirror `v5-autonomous-policy.cjs`.
+  - Parity tests also cover `v5-task-spec.cjs`, `github.mjs` and the `paperworld_v5_plan_task` literals.
+- **Status and effect per capability.**
+
+| Capability | Status | Effect | Directors |
+|---|---|---|---|
+| `plan`, `read_repo` | implemented | read | Luna, Joey |
+| `run_tests` | implemented | execute (trusted workflow, no repository change) | Luna, Joey |
+| `write_branch`, `draft_pr` | implemented | write | Luna, Joey |
+| `diagnostics.data_health`, `diagnostics.app_inspection` | implemented | read | Luna |
+| `github.actions.list_runs`, `read_jobs`, `read_logs` | **planned** (A2) | read | Luna, Joey |
+| `draft_lyrics`, `draft_brief`, `draft_plan`, `research_public` | unavailable (no autonomous executor; F) | read | Crow, Dave |
+| `merge`, `deploy`, `publish`, `purchase`, `paid_suno`, … | never in a contract | restricted | — |
+
+  - James and Mike are listed with no capabilities.
+  - Engine capabilities need a Task Engine project, so Crow's legacy `plan` is refused
+    (`capability_unavailable_for_director`).
+- **Fail closed.** `check(director, capability)` refuses every unknown Director or capability, prototype keys
+  included, and every capability that is planned, unavailable, restricted or registered to another Director.
+
+**Authority Contract v2** (`authority-contract.mjs`). It carries explicit:
+- project scope (Director, project, repository);
+- capabilities;
+- provenance (`basis` plus an id-only `ref` per basis);
+- execution mode and `writes`;
+- protected paths;
+- boundaries: max files, merge `owner_switch` or `never`, deploy `never`, additional spend 0.
+
+The full shape and rules are in the A1 plan.
+- **The model never grants itself permissions.**
+  - Capabilities are computed from the registry and the A0 decision. No caller can pass a capability list.
+  - Decisions with any extra field are refused.
+  - Owner text that asks for more power changes nothing.
+- **Narrowing only.** Only capabilities that are registered and implemented are accepted. `writes` needs a write
+  capability and a write mode. A read-only contract holds read capabilities only. Luna findings and owner drafts
+  never write.
+- **A0 preserved.** `toV1(contract)` equals the A0 decision for every case. `taskWritesAllowed` is unchanged and
+  refuses a v2 object in `policy.authority` until A1.3 adds the SQL guard and A1.8 switches the readers.
+- **Dual-write rollout.**
+  1. `dualWrite()` returns the unchanged v1 decision plus the contract.
+  2. A1.4 stores the contract as `policy.contract`, beside `policy.authority`, only after A1.3's SQL guard makes it
+     validated and immutable.
+  3. A1.8 switches readers. A1.9 removes the fallback.
+
+  Storing an unguarded field earlier would leave it mutable, so dual-write persistence does not start in A1.1.
+
+**Integration path.**
+- **A1.2 — structured intent.** The A0 readers (`lunaMode`, `requestRestrictions`, `diagnosticKinds`) produce one typed
+  intent. Its `evidence` list names registry capability ids, for example `github.actions.read_logs` for "check the
+  Actions logs". While such a capability is `planned`, the reply states the gap instead of delegating the task to
+  the owner. A model may later *propose* an intent, but it is intersected with the deterministic reading and the
+  registry. It can only narrow, and never sets `writes`.
+- **A2 — evidence discovery.** The registry's read-only interfaces fix the shape and bounds of the three GitHub
+  Actions reads:
+  - GET on `api.github.com` only;
+  - the repository comes from the registry, never from input;
+  - positive integer ids only, with caps on runs, jobs, bytes and lines;
+  - redaction required for logs;
+  - results are untrusted evidence.
+
+  A2 adds the executors and their tests. Only then does a reviewed PR change the status to `implemented`, and
+  `buildContract` grants them to read-only investigations that ask for them.
+  - `list_runs` and `read_jobs` work without a token on the public repositories.
+  - Job logs require an authenticated request. Reusing an existing server-side token read-only, or leaving logs out,
+    is an explicit owner decision in A2. No new key or subscription is added.
+
 
 **Purpose.** Lift the A0 decision into one versioned contract that every Director and Worker uses. Today the
 intake decides for Luna and Joey only.
@@ -256,7 +417,9 @@ search within allowed paths, and the history of the cited file. Every packet rec
 files, bytes and calls. Discovery reuses the L18 investigation missions and the L4/L6.1 verified ingestion. There is
 no shell, checkout or write.
 
-**Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery.
+**Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery. A1.1 already
+registers `github.actions.list_runs`, `read_jobs` and `read_logs` as planned, with bounded request interfaces (see
+A1.1 above); A2 implements their executors.
 
 **Acceptance criteria.**
 - Faults outside the old three-file samples are found in synthetic repositories.
@@ -305,7 +468,10 @@ head.
 
 **Rollback.** Turn the owner switch off per Director. Missions fall back to `needs_you`.
 
-## A4 — Village-wide integration: Crow, Dave, James, Mike (not implemented)
+## F (formerly A4) — Village-wide integration: Crow, Dave, James, Mike (not implemented)
+
+This is now part of step 7, together with the Director Factory. The design below still applies to the capability
+integration of the existing Directors.
 
 **Purpose.** Give non-coding Directors the same contract, with their own capabilities:
 - Crow: songs and Suno links;
@@ -331,3 +497,106 @@ new external writes, spending or trading.
 **Rollout.** One Director at a time, each behind its own owner switch.
 
 **Rollback.** Turn that Director's switch off. A3 coding autonomy is unaffected.
+
+---
+
+## K — Protected Kernel and independent trusted verification (design only)
+
+**Purpose.** Separate three roles, so that no Director (Alex included) can widen its own authority or weaken the
+checks on itself:
+- the one who **builds** (Copilot);
+- the one who **verifies** (a trusted workflow run from `main` as it was before the change);
+- the one who **authorises** (the owner, or a stored standing decision).
+
+**Kernel.** A versioned list in the repository, which itself belongs to the kernel. It covers:
+- authority (`luna-mode.mjs`, `server/luna/execution.cjs`, the future authority-contract module);
+- the dispatcher and its GitHub adapter;
+- the mission API;
+- the SQL triggers, RLS, budgets and registry constraints;
+- `.github/` (workflows, CODEOWNERS);
+- the trusted verification workflow;
+- the tests that guard all of these.
+
+**Enforcement in depth.**
+1. A mission spec can never include kernel paths. The rule is enforced in JS and in the SQL plan check, in the same
+   way as A0 protected paths.
+2. The dispatcher refuses any PR whose changed files touch the kernel. This is the same check as
+   `assertScopedChanges`.
+3. GitHub refuses a kernel change unless the owner approves it explicitly. The mechanism must be verified first.
+
+**Hard limitation to solve first.**
+- Today one owner user token assigns Copilot and merges PRs. Anything that token can do (approve, label, merge),
+  GitHub sees as the owner.
+- Candidate fix, to be verified in Settings before it is relied on:
+  - move verification and merge to a free GitHub App identity;
+  - reduce the user token to the minimum Copilot assignment needs, on the project repositories only;
+  - protect `main` with a ruleset with no automation bypass;
+  - add a required `kernel-guard` status check from `main` that fails any PR touching kernel paths unless the owner
+    has approved it.
+- If GitHub cannot express this with one personal account, the kernel stays protected by (1) and (2) plus an
+  owner-only merge. That limit is recorded rather than hidden.
+
+**Independent review.** Every kernel change needs a review by a reviewer independent of the author (a separate
+model session or a human), plus explicit owner approval. No standing policy covers kernel changes.
+
+**Rollout.** Owner-created GitHub settings, then a docs PR with the kernel list, then the guard check in report-only
+mode, then enforced.
+
+**Rollback.** Disable the ruleset. Checks (1) and (2) stay in code.
+
+## AL — Alex-lite: Paperworld as the third V5 coding project (design only)
+
+**Purpose.** Alex maintains Paperworld through the existing engine. He does not run a separate engine and does not
+deploy.
+
+**Scope.**
+- Add `paperworld` to the Director registry and the project policy: repository, allowed paths outside the kernel,
+  test ids and test paths.
+- Every project allowlist that A1 moved to the registry picks it up: the dispatcher, the SQL plan check and the
+  mission API.
+- `paperworld-verify.yml` runs the existing CI from `main` on the PR head.
+- A `copilot-setup-steps.yml` provides the local PostgreSQL that the SQL tests need.
+
+**Merge.**
+- Owner approval for every PR at first.
+- After a measured clean record, low-risk non-kernel work may merge under the owner's standing policy (A3).
+
+**Success measures.**
+- First-attempt verified-pass rate.
+- Premium requests used per merged change.
+- Owner interventions per change.
+
+**Rollback.** Remove `paperworld` from the registry project list. Its missions fall to `needs_you`.
+
+## D — Trusted deployment, health checks and rollback (design only)
+
+**Purpose.** Verified changes reach production without the owner doing the deployment by hand.
+
+**Scope.**
+- One deploy workflow, run from `main`, in a GitHub environment with the owner as required reviewer at first. The
+  workflow:
+  - deploys Edge Functions and applies reviewed SQL;
+  - runs post-deploy health checks that reuse `system-health`;
+  - on failure, opens an automatic revert PR and stops dispatch.
+- One owner-provided deploy credential, stored only in that environment. Paperworld's runtime never holds DB-owner
+  credentials.
+
+**Rollback.** The environment can be turned off. Deployment returns to the owner's manual process.
+
+## F — Director Factory (design only; step 7)
+
+**Purpose.** "I need a Director for procurement" becomes a configuration PR, not a custom project.
+
+**The Factory produces a PR, never a runtime change.** The PR contains:
+- a registry entry (identity, project, capabilities, budget, schedule);
+- persona and knowledge files;
+- `SKILL.md` skills;
+- Director Memory scope;
+- routines;
+- tests that verify the integration.
+
+New capabilities that need permissions, credentials, subscriptions or spending are created **disabled**. The owner
+enables each one separately. Characters and workshops are generated as a separate optional task.
+
+**Limits.** New external integrations (APIs, accounts, payments) and new data schemas or UI panels are capability
+integration work. The Factory cannot configure them.
