@@ -5,6 +5,7 @@ function normalized(message){
 }
 export function lunaMode(message){
  const text=normalized(message);
+ if(diagnosticKind(text))return 'read_only';
  if(/(?:read[ -]?only|friends[ -]edition|untouched|unchanged|δεν θα αλλαξ|ανεπαφ|αμεταβλητ|\b(?:no|without|don.t|do not|never|avoid|only|investigat\w*|diagnos\w*)\b|μην|χωρις|μονο|καμια|καθολου|διερευν|ελεγχ)/u.test(text))
   return 'read_only';
  return /^(?:authorize code changes|εγκρινω αλλαγες κωδικα)\s*[:：]\s*\S/u.test(text)?
@@ -17,10 +18,10 @@ export function taskWritesAllowed(mission){
 }
 export function diagnosticKind(message){
  const text=normalized(message);
- const data=/\bdata health\b|υγεια δεδομενων/u.test(text);
- const app=/\bapp inspect(?:or|ion)\b|επιθεωρηση εφαρμογης/u.test(text);
+ const data=/\b(?:data health|data freshness|import freshness|sync freshness)\b|υγεια δεδομενων|φρεσκαδα δεδομενων/u.test(text);
+ const app=/\b(?:app inspect(?:or|ion)|production health|live app health)\b|επιθεωρηση εφαρμογης|υγεια παραγωγης/u.test(text);
  if(/\b(?:do not|don.t|never|avoid|without)\s+(?:run|start|request|refresh|fetch|use)\b|μην|χωρις να/u.test(text))return null;
- const request=/(?:\b(?:run|request|check|show|use|refresh|fetch|latest|start|get)\b|τρεξ|ελεγξ|ζητησ|δειξ|κανε|τελευται)/u.test(text);
+ const request=/(?:\b(?:run|request|check|show|use|refresh|fetch|latest|start|get|verify)\b|τρεξ|ελεγξ|ζητησ|δειξ|κανε|τελευται)/u.test(text);
  return !request||data===app?null:data?'data_health':'app_inspection';
 }
 export function wantsInvestigation(message){

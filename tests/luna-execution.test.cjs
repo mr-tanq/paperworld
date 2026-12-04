@@ -49,6 +49,9 @@ test('only explicit current owner consent authorizes coding, and restrictive lan
  assert.equal(diagnosticKind('Τρέξε την Υγεία Δεδομένων'),'data_health');
  assert.equal(diagnosticKind('Run the App Inspector'),'app_inspection');
  assert.equal(diagnosticKind('Do not run the App Inspector'),null);
+ assert.equal(diagnosticKind('Verify production health for Listening Mirror'),'app_inspection');
+ assert.equal(diagnosticKind('Check the data freshness'),'data_health');
+ assert.equal(lunaMode('Authorize code changes: check production health'),'read_only');
  assert.equal(diagnosticKind('What does App Inspector do?'),null);
 });
 test('acknowledgements distinguish durable states, evidence and pending diagnostics',()=>{
