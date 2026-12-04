@@ -60,7 +60,7 @@ const DETERMINER=/^(?:(?:the|any|my|our|your|their|its|a|an|of|either|neither|bo
 const PATH_LITERAL=/(?<![\p{L}\p{N}_./-])(?:\.\/)?([a-z0-9_][a-z0-9_.-]*(?:\/[a-z0-9_.-]+)*\/?)(?![\p{L}\p{N}_/-])/gu;
 const looksLikePath=t=>/\//.test(t)||/\.[a-z0-9]{1,8}$/.test(t);
 // A new instruction starts here: the restriction's object ends before it.
-const NEXT='(?:fix|repair|patch|implement|build|create|change|update|improve|add|remove|restore|resolve|make|get|bring|leave|keep|run|check|investigate|tell|let|send|just|only|simply|please|then|also|'+
+const NEXT='(?:do not|don\'t|dont|never|μην|μη|min|mhn|fix|repair|patch|implement|build|create|change|update|improve|add|remove|restore|resolve|make|get|bring|leave|keep|run|check|investigate|tell|let|send|just|only|simply|please|then|also|'+
  'φτιαξ\\p{L}*|διορθωσ\\p{L}*|αλλαξ\\p{L}*|προσθεσ\\p{L}*|βελτιωσ\\p{L}*|αφησε|κρατα|τρεξε|ελεγξε|διερευνησε|πες|ενημερωσε|απλα|μονο|μετα|'+
  '(?:f|ph)tia(?:x|ks)\\p{L}*|diorthos\\p{L}*|allax\\p{L}*|allaks\\p{L}*|prosthes\\p{L}*|afise|krata|elegxe|tsekare|pes|apla|mono|meta)'+NOT_LETTER;
 const CLAUSE_END=new RegExp('[!?;\\n]|\\.(?=\\s|$)|\\s(?:because|since|while|so that|γιατι|επειδη|ενω|giati|epeidi|enw)\\s|'+
@@ -74,13 +74,20 @@ const VERB_GR='αγγιξ|αγγιζ|πειραξ|πειραζ|αλλαξ|αλλ
 const NEG_GL='xoris\\s+na|xwris\\s+na|horis\\s+na|choris\\s+na|min|mhn|na\\s+min|den\\s+(?:thelo|thelw|prepei)\\s+na';
 const VERB_GL='agg?ix|agg?iks|agg?iz|peirax|peiraks|peiraz|pirax|piraks|allax|allaks|allaz|tropopoi|akoumpis|graps|grapse|grafeis|svis|diagraps|metonomas';
 const PRON='(?:(?:το|τα|τον|την|τις|τους|to|ta|ton|tin|tis|tous)\\s+)?';
+// Each object is captured in a lookahead, so a later restriction inside an earlier one's span ("without touching
+// scripts and do not touch tests") is still found as its own match.
 const RESTRICTION=[
- new RegExp('\\b(?:'+NEG_EN+')\\s+(?:(?:any|ever|even)\\s+)?(?:'+VERB_EN+')(?:\\s+(?:to|in|on|into|with|of))?(?![\\p{L}])(.*)','gu'),
- /\b(?:no|without|zero)\s+(?:any\s+)?((?:code|source|file|repo|repository)\s+)?(?:changes|edits|modifications|writes|commits)\b(?:\s+(?:to|in|on|of)\s+(.*))?/gu,
- new RegExp('(?:'+NEG_GR+')\\s+'+PRON+'(?:'+VERB_GR+')\\p{L}*(.*)','gu'),
- /(?:χωρις|διχως|καμια|καμμια|δεν\s+θελω(?:\s+να\s+γινουν)?|οχι)\s+(?:καμια\s+|καθολου\s+)?(?:αλλαγ|τροποποιησ|επεμβασ|εγγραφ)\p{L}*(?:\s+(?:στ\p{L}*|σε)\s+(.*))?/gu,
- new RegExp('(?<![\\p{L}])(?:'+NEG_GL+')\\s+'+PRON+'(?:'+VERB_GL+')\\p{L}*(.*)','gu'),
- /\b(?:xoris|xwris|horis|choris|kamia|oxi|den thelo)\s+(?:kamia\s+)?(?:allag|tropopoiis|eggraf)\p{L}*(?:\s+(?:st\p{L}*|se)\s+(.*))?/gu
+ new RegExp('\\b(?:'+NEG_EN+')\\s+(?:(?:any|ever|even)\\s+)?(?:'+VERB_EN+')(?:\\s+(?:to|in|on|into|with|of))?(?![\\p{L}])(?=(.*))','gu'),
+ /\b(?:no|without|zero)\s+(?:any\s+)?((?:code|source|file|repo|repository)\s+)?(?:changes|edits|modifications|writes|commits)\b(?:\s+(?:to|in|on|of)\s+(?=(.*)))?/gu,
+ new RegExp('(?:'+NEG_GR+')\\s+'+PRON+'(?:'+VERB_GR+')\\p{L}*(?=(.*))','gu'),
+ /(?:χωρις|διχως|καμια|καμμια|δεν\s+θελω(?:\s+να\s+γινουν)?|οχι)\s+(?:καμια\s+|καθολου\s+)?(?:αλλαγ|τροποποιησ|επεμβασ|εγγραφ)\p{L}*(?:\s+(?:στ\p{L}*|σε)\s+(?=(.*)))?/gu,
+ new RegExp('(?<![\\p{L}])(?:'+NEG_GL+')\\s+'+PRON+'(?:'+VERB_GL+')\\p{L}*(?=(.*))','gu'),
+ /\b(?:xoris|xwris|horis|choris|kamia|oxi|den thelo)\s+(?:kamia\s+)?(?:allag|tropopoiis|eggraf)\p{L}*(?:\s+(?:st\p{L}*|se)\s+(?=(.*)))?/gu,
+ // "Μην κάνεις αλλαγές στον κώδικα", "να μην γίνει καμία αλλαγή", "min kaneis allages": a negated "make/do" + change noun
+ new RegExp('(?:'+NEG_GR+')\\s+(?:κανεις|κανετε|κανε|γινει|γινουν|φερεις|προχωρησεις\\s+σε)\\s+(?:καμια\\s+|καμμια\\s+|καθολου\\s+|αλλες\\s+)?'+
+  '(?:αλλαγ|τροποποιησ|επεμβασ|εγγραφ)\\p{L}*(?:\\s+(?:στ\\p{L}*|σε)\\s+(?=(.*)))?','gu'),
+ new RegExp('(?<![\\p{L}])(?:'+NEG_GL+')\\s+(?:kaneis|kanete|kane|ginei|ginoun)\\s+(?:kamia\\s+|katholou\\s+)?'+
+  '(?:allag|tropopoiis|eggraf)\\p{L}*(?:\\s+(?:st\\p{L}*|se)\\s+(?=(.*)))?','gu')
 ];
 const NO_MERGE=[
  new RegExp('\\b(?:'+NEG_EN+')\\s+(?:auto[- ]?)?merg\\w*|\\bno\\s+(?:auto[- ]?)?merg\\w*','u'),
@@ -99,7 +106,10 @@ const READ_ONLY=[
  /\b(?:only|just) (?:a |an )?(?:report|investigat\w*|explain|diagnos\w*)\b|\b(?:report|investigat(?:e|ion)|diagnos(?:e|is)|checks?) only\b/u,
  /(?:μην|μη|χωρις\s+να|δεν\s+θελω\s+να)\s+(?:(?:το|τα)\s+)?διορθωσ/u,
  /(?:μονο|απλως) (?:(?:θελω|ενα|μια|να|δωσε|κανε|εναν) )*(?:report|αναφορ|διαγνωσ|διερευν|ελεγχ|τσεκαρ)/u,
- /\b(?:min|mhn|xoris na)\s+(?:(?:to|ta)\s+)?diorthos|\bmono (?:ena |na )?(?:report|anafor|elegx)/u
+ /\b(?:min|mhn|xoris na)\s+(?:(?:to|ta)\s+)?diorthos|\bmono (?:ena |na )?(?:report|anafor|elegx)/u,
+ /\b(?:do not|don't|dont|never|no need to)\s+(?:start|open|create|launch|kick off|assign|hand off)\s+(?:a |an |any )?(?:(?:developer|coding|code)\s+)?(?:task|job|mission|work)\b/u,
+ /(?:μην|μη|χωρις\s+να|δεν\s+θελω\s+να)\s+(?:ξεκινησ|ανοιξ|δημιουργησ|αναθεσ|στειλ)\p{L}*\s+(?:(?:καμια|καμμια|καποια|μια|ενα|εναν)\s+)?(?:developer|εργασι\p{L}*\s+κωδικα|task)/u,
+ /\b(?:min|mhn|xoris na)\s+(?:ksekinis|xekinis|anoix|anoiks|dimiourgis|anathes|steil)\p{L}*\s+(?:(?:kamia|kapoia|mia|ena)\s+)?(?:developer|task)/u
 ];
 function classifyItem(raw,r){
  const item=raw.trim().replace(/^[\s"'«(]+|[\s"'»)]+$/gu,'').replace(DETERMINER,'').trim();
@@ -256,8 +266,8 @@ const DIAGNOSTICS=[
  ['data_health',/\b(?:data health|data freshness|import freshness|sync freshness)\b|υγεια δεδομενων|φρεσκαδα δεδομενων/u],
  ['app_inspection',/\b(?:app inspect(?:or|ion)|production health|live app health)\b|επιθεωρηση εφαρμογης|υγεια παραγωγης/u]
 ];
-const REQUEST=/(?:\b(?:run|request|check|show|use|refresh|fetch|latest|start|get|verify)\b|χρησιμοποιησ|τρεξ|ελεγξ|ζητησ|δειξ|κανε|τελευται)/u;
-const DENY=/(?:\b(?:do not|don't|never|avoid|without)\s+(?:run|start|request|refresh|fetch|use|check)\b|μην\s+(?:τρεξ|χρησιμοποιησ|ελεγξ|ζητησ)|χωρις να\s+(?:τρεξ|χρησιμοποιησ|ελεγξ|ζητησ))/u;
+const REQUEST=/(?:\b(?:run|request|check|show|use|using|via|through|examine|investigate|inspect|refresh|fetch|latest|start|get|verify)\b|χρησιμοποι|τρεξ|ελεγξ|εξετασ|διερευνησ|ζητησ|δειξ|κανε(?!\p{L})|τελευται|μεσω|\b(?:xrisimopoi|xrhsimopoi|trex|treks|elegx|ekseta|exeta|mesw|meso)\p{L}*)/u;
+const DENY=/(?:\b(?:do not|don't|never|avoid|without)\s+(?:run|start|request|refresh|fetch|use|using|check)\b|(?:μην|μη|χωρις να)\s+(?:τρεξ|χρησιμοποι|ελεγξ|ζητησ)|\b(?:min|mhn|xoris na)\s+(?:trex|treks|xrisimopoi|elegx))/u;
 export function diagnosticKinds(message){
  const clauses=normalized(message).split(/[.!?;·,\n]|\b(?:but|however)\b|(?<!\p{L})αλλα(?!\p{L})/u);
  return DIAGNOSTICS.filter(([,name])=>{
