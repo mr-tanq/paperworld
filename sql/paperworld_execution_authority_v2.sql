@@ -31,7 +31,11 @@
 --  5. exact inheritance: a retry (retryOf) or redo (redoOf) of a contract row carries the SAME contract, owner and
 --     project; a contract can be neither dropped, changed nor added by a retry or redo;
 --  6. execution: only with an attestation (above); only a writing contract gets an engine; the spec stays inside the
---     contract's maxFiles and protected paths.
+--     contract's maxFiles and protected paths;
+--  7. (A1.3.1) the attestation is bound to the mission's goal, thread, project and source request as well as its
+--     contract; the goal of a contract row never changes; engine and spec are set once (the execution scope) and never
+--     replaced; inert statuses (draft, completed, failed, cancelled) never skip the engine checks; a row without a
+--     contract can never be pointed at a contract parent afterwards.
 -- Every condition fails closed: a NULL (a missing field) refuses. Errors use errcode 23514 and 'execution_contract_*'.
 --
 -- ROLLBACK: never a bare "drop trigger". Apply sql/paperworld_execution_authority_v2_rollback.sql: it refuses while
@@ -51,6 +55,12 @@ create table if not exists public.paperworld_contract_attestations_v2(
  verified_at timestamptz not null default now(),
  check((verified_by='inherited')=(parent_id is not null))
 );
+-- A1.3.1: the attestation is bound to the mission it authorized: its goal (SHA-256), thread, project and source request
+-- (the provenance). Rows attested before these columns existed have NULL there and no longer authorize anything.
+alter table public.paperworld_contract_attestations_v2 add column if not exists goal_sha256 text;
+alter table public.paperworld_contract_attestations_v2 add column if not exists thread_id uuid;
+alter table public.paperworld_contract_attestations_v2 add column if not exists project_id text;
+alter table public.paperworld_contract_attestations_v2 add column if not exists source jsonb;
 alter table public.paperworld_contract_attestations_v2 enable row level security;
 revoke all on public.paperworld_contract_attestations_v2 from public,anon,authenticated,service_role;
 create or replace function public.paperworld_contract_attestation_immutable_v2()
@@ -62,6 +72,21 @@ revoke all on function public.paperworld_contract_attestation_immutable_v2() fro
 drop trigger if exists paperworld_contract_attestation_immutable_v2 on public.paperworld_contract_attestations_v2;
 create trigger paperworld_contract_attestation_immutable_v2 before update on public.paperworld_contract_attestations_v2
  for each row execute function public.paperworld_contract_attestation_immutable_v2();
+
+create or replace function public.paperworld_goal_sha256_v2(p_goal text)
+returns text language sql immutable set search_path='' as $$
+ select encode(sha256(convert_to(p_goal,'UTF8')),'hex')
+$$;
+revoke all on function public.paperworld_goal_sha256_v2(text) from public,anon;
+-- Does an attestation authorize exactly this mission (contract, owner, goal, thread, project, source request)?
+create or replace function public.paperworld_contract_attested_v2(p_id uuid,p_owner uuid,p_thread uuid,p_project text,
+ p_goal text,p_contract jsonb)
+returns boolean language sql stable security definer set search_path='' as $$
+ select exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=p_id and t.owner_id=p_owner
+  and t.contract=p_contract and t.thread_id=p_thread and t.project_id=p_project
+  and t.goal_sha256=public.paperworld_goal_sha256_v2(p_goal) and t.source=p_contract->'provenance')
+$$;
+revoke all on function public.paperworld_contract_attested_v2(uuid,uuid,uuid,text,text,jsonb) from public,anon,authenticated,service_role;
 
 -- The mission id the CI initiative writer derives from its key (paperworld-watch uuidFrom: SHA-256, version and variant
 -- bits set). A CI contract can only live on the row its own key names.
@@ -211,6 +236,8 @@ declare a jsonb:=new.policy->'authority';
 declare why text; basis text; ref jsonb; expected jsonb; parent_ref text; parent_id uuid;
 declare parent record; has_parent boolean:=false; parent_attested boolean:=true; protected_path text;
 declare uuid_re constant text:='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$';
+-- parent references are looked up with ANY uuid shape (a retry's own id is not version-checked), so no shape escapes
+declare any_uuid constant text:='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$';
 begin
  if tg_op='UPDATE' then
   if (old.policy->'contract') is distinct from c then
@@ -222,34 +249,50 @@ begin
     where (old.policy->k) is distinct from (new.policy->k))) then
    raise exception 'execution_contract_lineage_immutable' using errcode='23514';
   end if;
+  -- the authorized goal is never replaced
+  if c is not null and new.goal is distinct from old.goal then
+   raise exception 'execution_contract_goal_immutable' using errcode='23514';
+  end if;
+  -- the execution scope (engine and spec) is set once, by planning, and never replaced or cleared
+  if c is not null and old.engine is not null and (new.engine is distinct from old.engine or new.spec is distinct from old.spec) then
+   raise exception 'execution_contract_scope_immutable' using errcode='23514';
+  end if;
+  -- a row without a contract can never be pointed at a contract parent afterwards (that would be an unguarded retry)
+  if c is null and exists(select 1 from unnest(array['retryOf','redoOf']) k
+   join public.paperworld_autonomous_missions_v5 m on new.policy->>k ~ any_uuid and m.id=(new.policy->>k)::uuid
+   where (old.policy->k) is distinct from (new.policy->k) and m.policy ? 'contract') then
+   raise exception 'execution_contract_inheritance' using errcode='23514';
+  end if;
  end if;
  if tg_op='INSERT' then
   -- exact inheritance: every parent named by a retry or redo is checked, with or without a contract on this row
   foreach parent_ref in array array['retryOf','redoOf'] loop
    continue when not (new.policy ? parent_ref);
-   if (jsonb_typeof(new.policy->parent_ref)='string' and new.policy->>parent_ref ~ uuid_re) is not true then
+   if (jsonb_typeof(new.policy->parent_ref)='string' and new.policy->>parent_ref ~ any_uuid) is not true then
     if c is not null then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
     continue;
    end if;
    parent_id:=(new.policy->>parent_ref)::uuid;
-   select m.owner_id,m.project_id,m.policy->'contract' as contract,
-    exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id and t.contract=m.policy->'contract'
-     and t.owner_id=m.owner_id) as attested
+   select m.owner_id,m.project_id,m.thread_id,m.goal,m.policy->'contract' as contract,
+    public.paperworld_contract_attested_v2(m.id,m.owner_id,m.thread_id,m.project_id,m.goal,m.policy->'contract') as attested
     into parent from public.paperworld_autonomous_missions_v5 m where m.id=parent_id;
    if not found then
     if c is not null then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
     continue;
    end if;
    has_parent:=true;
-   if parent.contract is distinct from c or (c is not null and (parent.owner_id=new.owner_id and parent.project_id=new.project_id)
-    is not true) then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
+   if parent.contract is distinct from c or (c is not null and (parent.owner_id=new.owner_id and parent.project_id=new.project_id
+    and parent.thread_id=new.thread_id and parent.goal=new.goal) is not true)
+    then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
    parent_attested:=parent_attested and parent.attested;
   end loop;
  end if;
  if c is null then return new; end if;
- -- Inert states (a draft not yet authorized, or a finished mission) are never re-validated on UPDATE, so cancelling or
- -- failing a contract mission always works, even after the registry narrowed.
- if tg_op='UPDATE' and public.paperworld_contract_inert_status_v2(new.status) then return new; end if;
+ -- An UPDATE that only moves a row between inert states (a draft not yet authorized, or a finished mission) and changes
+ -- neither engine nor spec is not re-validated, so cancelling or failing a contract mission always works, even after the
+ -- registry narrowed. Any engine or spec change is validated in every status.
+ if tg_op='UPDATE' and public.paperworld_contract_inert_status_v2(new.status)
+  and new.engine is not distinct from old.engine and new.spec is not distinct from old.spec then return new; end if;
  why:=public.paperworld_execution_contract_structure_v2(c,new.owner_id,new.project_id);
  if why is not null then raise exception 'execution_contract_invalid:%',why using errcode='23514'; end if;
  basis:=c#>>'{provenance,basis}'; ref:=c#>'{provenance,ref}';
@@ -289,26 +332,28 @@ begin
  end if;
  -- AUTHORIZATION: an executable contract mission needs an attestation of exactly this contract (an INSERT can only
  -- inherit its attested parent's; see paperworld_execution_contract_attest_v2).
- if not public.paperworld_contract_inert_status_v2(new.status) then
+ if not public.paperworld_contract_inert_status_v2(new.status) or new.engine is not null or new.spec is not null then
   if tg_op='INSERT' then
    if not (has_parent and parent_attested) then raise exception 'execution_contract_unverified' using errcode='23514'; end if;
-  elsif not exists(select 1 from public.paperworld_contract_attestations_v2 t
-   where t.mission_id=new.id and t.contract=c and t.owner_id=new.owner_id) then
+  elsif not public.paperworld_contract_attested_v2(new.id,new.owner_id,new.thread_id,new.project_id,new.goal,c) then
    raise exception 'execution_contract_unverified' using errcode='23514';
   end if;
  end if;
  -- execution boundaries on the engine: only a writing contract is planned, and the spec stays inside it
- if new.engine is not null then
+ if new.engine is not null or new.spec is not null then
   if ((c->>'writes')::boolean and c->'capabilities' ? 'write_branch') is not true then
    raise exception 'execution_contract_denied' using errcode='23514';
   end if;
-  if (new.spec->'maxFiles') is not null and ((new.spec->>'maxFiles') ~ '^[0-9]+$'
-   and (new.spec->>'maxFiles')::numeric<=(c#>>'{boundaries,maxFiles}')::numeric) is not true then
+  -- the execution scope must be complete and inside the contract: an engine needs a spec with a file limit and paths
+  if (new.engine is not null and jsonb_typeof(new.spec)='object'
+   and jsonb_typeof(new.spec->'maxFiles')='number' and (new.spec->>'maxFiles') ~ '^[1-9][0-9]*$'
+   and (new.spec->>'maxFiles')::numeric<=(c#>>'{boundaries,maxFiles}')::numeric
+   and jsonb_typeof(new.spec->'allowedPaths')='array' and jsonb_array_length(new.spec->'allowedPaths')>0
+   and not exists(select 1 from jsonb_array_elements(new.spec->'allowedPaths') x where jsonb_typeof(x)<>'string' or x#>>'{}'=''))
+   is not true then
    raise exception 'execution_contract_boundary' using errcode='23514';
   end if;
-  if (new.spec->'allowedPaths') is not null then
-   if jsonb_typeof(new.spec->'allowedPaths')<>'array' or exists(select 1 from jsonb_array_elements(new.spec->'allowedPaths') x
-    where jsonb_typeof(x)<>'string') then raise exception 'execution_contract_boundary' using errcode='23514'; end if;
+  begin
    for protected_path in select jsonb_array_elements_text(c->'protectedPaths') loop
     protected_path:=rtrim(protected_path,'/');
     if exists(select 1 from jsonb_array_elements_text(new.spec->'allowedPaths') allowed
@@ -317,7 +362,7 @@ begin
      raise exception 'execution_contract_protected_path' using errcode='23514';
     end if;
    end loop;
-  end if;
+  end;
  end if;
  return new;
 end $$;
@@ -330,14 +375,17 @@ returns trigger language plpgsql security definer set search_path='' as $$
 declare parent_id uuid;
 begin
  if new.policy ? 'contract' then
+  -- the parent's attestation must bind the same contract, owner, goal, thread, project and source request
   select t.mission_id into parent_id from public.paperworld_contract_attestations_v2 t
    where t.mission_id in (select (new.policy->>k)::uuid from unnest(array['retryOf','redoOf']) k
-    where new.policy->>k ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
-    and t.contract=new.policy->'contract' and t.owner_id=new.owner_id
+    where new.policy->>k ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$')
+    and public.paperworld_contract_attested_v2(t.mission_id,new.owner_id,new.thread_id,new.project_id,new.goal,new.policy->'contract')
    order by t.mission_id limit 1;
   if parent_id is not null then
-   insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by,parent_id)
-   values(new.id,new.owner_id,new.policy#>>'{contract,provenance,basis}',new.policy->'contract','inherited',parent_id)
+   insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by,parent_id,
+    goal_sha256,thread_id,project_id,source)
+   values(new.id,new.owner_id,new.policy#>>'{contract,provenance,basis}',new.policy->'contract','inherited',parent_id,
+    public.paperworld_goal_sha256_v2(new.goal),new.thread_id,new.project_id,new.policy#>'{contract,provenance}')
    on conflict (mission_id) do nothing;
   end if;
  end if;
@@ -345,7 +393,8 @@ begin
 end $$;
 revoke all on function public.paperworld_execution_contract_inherit_v2() from public,anon,authenticated,service_role;
 
--- AUTHORIZATION entry point. Only the service-role server calls it, after verifyBinding() against records it fetched
+-- AUTHORIZATION entry point. The attestation binds the contract AND the mission as it stands: goal (SHA-256), thread,
+-- project and source request; any later difference makes it authorize nothing. Only the service-role server calls it, after verifyBinding() against records it fetched
 -- itself. p_owner is the owner id the server took from the owner's verified session (owner bases) or from the record
 -- that started the work (other bases), never from a request body or model output. It verifies everything SQL can:
 --   routine        an enabled routine of the owner, project and thread, and its slot for this exact time and mission;
@@ -362,8 +411,7 @@ begin
  c:=m.policy->'contract';
  if c is null then raise exception 'execution_contract_unverified:no_contract' using errcode='23514'; end if;
  if exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id) then
-  if exists(select 1 from public.paperworld_contract_attestations_v2 t where t.mission_id=m.id and t.contract=c and t.owner_id=m.owner_id)
-  then return 'already_attested'; end if;
+  if public.paperworld_contract_attested_v2(m.id,m.owner_id,m.thread_id,m.project_id,m.goal,c) then return 'already_attested'; end if;
   raise exception 'execution_contract_unverified:attestation_mismatch' using errcode='23514';
  end if;
  if (m.status='draft' and m.engine is null) is not true then
@@ -393,8 +441,10 @@ begin
    then 'database_record' end
   end;
  if kind is null then raise exception 'execution_contract_unverified:provenance' using errcode='23514'; end if;
- insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by)
- values(m.id,m.owner_id,basis,c,kind);
+ if (length(btrim(m.goal))>0) is not true then raise exception 'execution_contract_unverified:goal' using errcode='23514'; end if;
+ insert into public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by,goal_sha256,thread_id,
+  project_id,source)
+ values(m.id,m.owner_id,basis,c,kind,public.paperworld_goal_sha256_v2(m.goal),m.thread_id,m.project_id,c->'provenance');
  return kind;
 end $$;
 revoke all on function public.paperworld_execution_contract_attest_v2(uuid,uuid) from public,anon,authenticated;

@@ -7,9 +7,12 @@
 --  2. REFUSES (execution_contract_rollback_blocked) while any contract mission is executable, that is in any status
 --     but draft, completed, failed or cancelled. Cancel or finish those missions first;
 --  3. replaces the v2 guard with a FREEZE trigger that refuses every new contract row, every change of a contract,
---     its lineage or provenance fields, and every move of a contract row out of draft/completed/failed/cancelled.
---     Cancelling or failing a contract draft stays possible. A v2 writer that is still deployed therefore fails
---     closed instead of writing unguarded rows.
+--     its goal, lineage or provenance fields, engine or spec, and every move of a contract row out of
+--     draft/completed/failed/cancelled. Cancelling or failing a contract draft stays possible. A v2 writer that is still
+--     deployed therefore fails closed instead of writing unguarded rows.
+--     (A1.3.1) It also refuses a retry or redo that simply OMITS the contract: any row, with or without a contract,
+--     whose retryOf/redoOf points at a contract mission (on INSERT, or when added or changed by an UPDATE). Otherwise a
+--     writer could drop policy.contract from a retry and execute its parent's work with no contract guard at all.
 -- A0 (paperworld_execution_authority_v1) is untouched and keeps enforcing policy->'authority'. The registry, the
 -- structure validator and the attestations stay in place, inert.
 -- To restore the full guard, re-apply sql/paperworld_execution_authority_v2.sql (it drops the freeze).
@@ -28,12 +31,20 @@ end $$;
 create or replace function public.paperworld_execution_authority_v2_frozen()
 returns trigger language plpgsql security definer set search_path='' as $$
 begin
+ -- a retry or redo of a contract mission cannot shed the contract while frozen (fail closed on any parent reference)
+ if exists(select 1 from unnest(array['retryOf','redoOf']) k
+  where (tg_op='INSERT' or (old.policy->k) is distinct from (new.policy->k)) and new.policy ? k
+   and (new.policy->>k !~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+    or exists(select 1 from public.paperworld_autonomous_missions_v5 m where m.id=(new.policy->>k)::uuid and m.policy ? 'contract'))
+   is not false) then
+  raise exception 'execution_contract_frozen' using errcode='23514';
+ end if;
  if tg_op='INSERT' then
   if new.policy ? 'contract' then raise exception 'execution_contract_frozen' using errcode='23514'; end if;
   return new;
  end if;
  if not (old.policy ? 'contract' or new.policy ? 'contract') then return new; end if;
- if (old.policy->'contract') is distinct from (new.policy->'contract')
+ if (old.policy->'contract') is distinct from (new.policy->'contract') or new.goal is distinct from old.goal
   or new.id is distinct from old.id or new.owner_id is distinct from old.owner_id
   or new.thread_id is distinct from old.thread_id or new.project_id is distinct from old.project_id
   or exists(select 1 from unnest(array['retryOf','redoOf','retryDepth','retryReason','initiative','initiativeKey',

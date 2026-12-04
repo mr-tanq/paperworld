@@ -526,6 +526,147 @@ DO $$ BEGIN
 END $$;
 ROLLBACK;
 
+-- ── A1.3.1 final authority hardening: attestations bound to goal, thread, project and source; goal immutable;
+--    execution scope set once; inert statuses never skip the engine checks; contractless retries of contract missions
+CREATE FUNCTION pg_temp.mission(p_id uuid,p_policy jsonb,p_goal text DEFAULT 'Synthetic goal',
+ p_thread uuid DEFAULT 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',p_status text DEFAULT 'draft',p_engine text DEFAULT NULL,
+ p_spec jsonb DEFAULT NULL) RETURNS text LANGUAGE sql AS $$
+ SELECT format('INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,engine,spec,policy)'
+  ' VALUES(%L,%L,%L,%L,%L,%L,%L,%L,%L)',p_id,'11111111-1111-4111-8111-111111111111',p_thread,'listening',p_goal,p_status,
+  p_engine,p_spec,p_policy) $$;
+DO $$
+DECLARE
+ F1 constant text:='f1000000-0000-4000-8000-000000000001';
+ F2 constant text:='f1000000-0000-4000-8000-000000000002';
+ F3 constant text:='f1000000-0000-4000-8000-000000000003';
+ ODD constant text:='0f100000-0000-0000-0000-000000000004'; -- a valid uuid that is not version 1..8
+ c1 jsonb:=pg_temp.contract(F1::uuid); c2 jsonb:=pg_temp.contract(F2::uuid); c3 jsonb:=pg_temp.contract(F3::uuid);
+ p1 jsonb; p2 jsonb; p3 jsonb; a record;
+ good constant text:='{"allowedPaths":["js/"],"maxFiles":2}';
+BEGIN
+ p1:=jsonb_build_object('authority',pg_temp.v1(c1),'contract',c1);
+ p2:=jsonb_build_object('authority',pg_temp.v1(c2),'contract',c2);
+ p3:=jsonb_build_object('authority',pg_temp.v1(c3),'contract',c3);
+ EXECUTE pg_temp.mission(F1::uuid,p1);
+ EXECUTE pg_temp.mission(F2::uuid,p2);
+ PERFORM pg_temp.ins('f1000000-0000-4000-8000-000000000009','{"source":"routine"}');
+ -- an original contract row can never be inserted with an execution scope, in any status (it needs an attestation)
+ PERFORM pg_temp.expect(pg_temp.mission(F3::uuid,p3,'Synthetic goal','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','draft','v1',good::jsonb),
+  'execution_contract_unverified','draft inserted with an engine');
+ PERFORM pg_temp.expect(pg_temp.mission(F3::uuid,p3,'Synthetic goal','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','completed','v1',good::jsonb),
+  'execution_contract_unverified','completed inserted with an engine');
+ PERFORM pg_temp.expect(pg_temp.mission(F3::uuid,p3,'Synthetic goal','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','cancelled',NULL,good::jsonb),
+  'execution_contract_unverified','cancelled inserted with a spec');
+ -- the goal is never replaced, before or after the attestation
+ PERFORM pg_temp.expect(pg_temp.upd(F2,$q$goal='Another goal'$q$),'execution_contract_goal_immutable','goal replaced before attestation');
+ ASSERT pg_temp.attest(F1::uuid)='server_owner_session','F1 attested';
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$goal='Another goal'$q$),'execution_contract_goal_immutable','goal replaced after attestation');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$goal=NULL$q$),'execution_contract_goal_immutable','goal cleared after attestation');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$goal='Another goal',status='cancelled'$q$),'execution_contract_goal_immutable',
+  'goal replaced while cancelling');
+ -- the attestation binds the mission as it stood
+ SELECT * INTO a FROM public.paperworld_contract_attestations_v2 WHERE mission_id=F1::uuid;
+ ASSERT a.goal_sha256=encode(sha256(convert_to('Synthetic goal','UTF8')),'hex'),'goal bound';
+ ASSERT a.thread_id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' AND a.project_id='listening','thread and project bound';
+ ASSERT a.source=c1->'provenance','source request bound';
+ -- inert statuses never skip the engine checks: an unattested draft gets no engine in any status
+ PERFORM pg_temp.expect(pg_temp.upd(F2,format($q$engine='v1',spec=%L$q$,good)),'execution_contract_unverified','engine on an unattested draft');
+ PERFORM pg_temp.expect(pg_temp.upd(F2,format($q$engine='v1',spec=%L,status='completed'$q$,good)),'execution_contract_unverified',
+  'engine while completing an unattested draft');
+ PERFORM pg_temp.expect(pg_temp.upd(F2,format($q$spec=%L,status='cancelled'$q$,good)),'execution_contract_unverified',
+  'spec while cancelling an unattested draft');
+ -- ... and an attested one gets no scope outside its contract, whatever the status
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"allowedPaths":[".github/workflows/"],"maxFiles":2}'$q$),
+  'execution_authority_protected_path','protected path while draft (A0 refuses first)');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',status='completed',spec='{"allowedPaths":[".GitHub"],"maxFiles":2}'$q$),
+  'execution_authority_protected_path','protected path while completing (A0 refuses first)');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',status='cancelled',spec='{"allowedPaths":["js/"],"maxFiles":500}'$q$),
+  'execution_contract_boundary','maxFiles over the contract while cancelling');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',status='failed',spec='{"allowedPaths":["js/"],"maxFiles":"9"}'$q$),
+  'execution_contract_boundary','maxFiles as a string while failing');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"allowedPaths":["js/"]}'$q$),'execution_contract_boundary','no file limit');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"maxFiles":2}'$q$),'execution_contract_boundary','no allowed paths');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"allowedPaths":[],"maxFiles":2}'$q$),'execution_contract_boundary','empty paths');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"allowedPaths":[""],"maxFiles":2}'$q$),'execution_contract_boundary','empty path');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='{"allowedPaths":["js/"],"maxFiles":0}'$q$),'execution_contract_boundary','zero files');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec=NULL$q$),'execution_contract_boundary','engine without a spec');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,format($q$spec=%L$q$,good)),'execution_contract_boundary','spec without an engine');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v1',spec='[1]'$q$),'execution_contract_boundary','spec not an object');
+ -- the execution scope is set once (planning) and never replaced, cleared or widened, in any status
+ PERFORM pg_temp.expect(pg_temp.upd(F1,format($q$engine='v1',status='planned',spec=%L$q$,good)),NULL,'planned inside the contract');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$spec='{"allowedPaths":["js/","css/"],"maxFiles":2}'$q$),'execution_contract_scope_immutable',
+  'spec widened after planning');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$spec='{"allowedPaths":["js/"],"maxFiles":1}',status='cancelled'$q$),
+  'execution_contract_scope_immutable','spec changed while cancelling');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine=NULL,spec=NULL,status='draft'$q$),'execution_contract_scope_immutable','scope cleared');
+ PERFORM pg_temp.expect(pg_temp.upd(F1,$q$engine='v2'$q$),'execution_contract_scope_immutable','engine replaced');
+ -- retries and redos keep the authorized goal and thread
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000011',p1||'{"retryOf":"f1000000-0000-4000-8000-000000000001"}',
+  'A different goal'),'execution_contract_inheritance','retry with another goal');
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000011',p1||'{"redoOf":"f1000000-0000-4000-8000-000000000001"}',
+  NULL),'execution_contract_inheritance','redo without a goal');
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000011',p1||'{"retryOf":"f1000000-0000-4000-8000-000000000001"}',
+  'Synthetic goal','bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'),'execution_contract_inheritance','retry in another thread');
+ -- a redo that omits the parent's contract is refused (the full guard)
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000011',
+  jsonb_build_object('authority',pg_temp.v1(c1),'redoOf',F1)),'execution_contract_inheritance','redo drops the contract');
+ -- a proper retry inherits a bound attestation; its own id need not be version-checked
+ EXECUTE pg_temp.mission(ODD::uuid,p1||'{"retryOf":"f1000000-0000-4000-8000-000000000001","retryDepth":1}');
+ SELECT * INTO a FROM public.paperworld_contract_attestations_v2 WHERE mission_id=ODD::uuid;
+ ASSERT a.verified_by='inherited' AND a.parent_id=F1::uuid AND a.goal_sha256=encode(sha256(convert_to('Synthetic goal','UTF8')),'hex')
+  AND a.source=c1->'provenance','retry attestation bound';
+ PERFORM pg_temp.expect(pg_temp.upd(ODD,format($q$engine='v1',status='planned',spec=%L$q$,good)),NULL,'retry planned');
+ -- ... and a contractless retry of it, or a later re-pointing of a row without contract, is refused
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000012',
+  jsonb_build_object('authority',pg_temp.v1(c1),'retryOf',ODD)),'execution_contract_inheritance','contractless retry of an odd-id retry');
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000009',format($q$policy=policy||'{"redoOf":%s}'$q$,to_jsonb(F1))),
+  'execution_contract_inheritance','row without contract re-pointed at a contract parent');
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000009',format($q$policy=policy||'{"retryOf":%s}'$q$,to_jsonb(ODD))),
+  'execution_contract_inheritance','row without contract re-pointed at an odd-id contract retry');
+ -- rows without a contract behave as before, including lineage to rows without a contract
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000009',$q$policy=policy||'{"retryOf":"a1000000-0000-4000-8000-000000000004"}',goal='Changed'$q$),
+  NULL,'row without contract unchanged behaviour');
+ ASSERT (SELECT goal FROM public.paperworld_autonomous_missions_v5 WHERE id='f1000000-0000-4000-8000-000000000009')='Changed',
+  'row without contract updated';
+ -- cancelling a planned contract mission with its scope unchanged always works
+ PERFORM pg_temp.expect(pg_temp.upd(ODD,$q$status='cancelled'$q$),NULL,'cancel a planned retry');
+END $$;
+
+-- An attestation that no longer matches the mission (here: the goal changed while the guard was off, or an
+-- attestation recorded before the A1.3.1 binding columns existed) authorizes nothing and cannot be renewed.
+BEGIN;
+ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER paperworld_execution_authority_v2;
+UPDATE public.paperworld_autonomous_missions_v5 SET goal='Replaced while unguarded' WHERE id='f1000000-0000-4000-8000-000000000001';
+ALTER TABLE public.paperworld_autonomous_missions_v5 ENABLE TRIGGER paperworld_execution_authority_v2;
+DO $$ BEGIN
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000001',$q$status='queued'$q$),'execution_contract_unverified',
+  'goal no longer matches the attestation');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('f1000000-0000-4000-8000-000000000001')$q$,
+  'execution_contract_unverified:attestation_mismatch','attestation cannot be renewed for another goal');
+ PERFORM pg_temp.expect(pg_temp.mission('f1000000-0000-4000-8000-000000000013',
+  jsonb_build_object('authority',pg_temp.v1(pg_temp.contract('f1000000-0000-4000-8000-000000000001')),
+   'contract',pg_temp.contract('f1000000-0000-4000-8000-000000000001'),'retryOf','f1000000-0000-4000-8000-000000000001'),
+  'Replaced while unguarded','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','queued'),'execution_contract_unverified','no inheritance from a stale attestation');
+ -- an attestation without the binding (recorded before A1.3.1) authorizes nothing
+ INSERT INTO public.paperworld_contract_attestations_v2(mission_id,owner_id,basis,contract,verified_by)
+  SELECT id,owner_id,'owner_message',policy->'contract','server_owner_session' FROM public.paperworld_autonomous_missions_v5
+  WHERE id='f1000000-0000-4000-8000-000000000002';
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000002',$q$status='queued'$q$),'execution_contract_unverified',
+  'legacy attestation without binding');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('f1000000-0000-4000-8000-000000000002')$q$,
+  'execution_contract_unverified:attestation_mismatch','legacy attestation is not silently upgraded');
+END $$;
+ROLLBACK;
+-- the attest function refuses an empty goal (structure and provenance are otherwise valid)
+BEGIN;
+ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER paperworld_execution_authority_v2;
+UPDATE public.paperworld_autonomous_missions_v5 SET goal='  ' WHERE id='f1000000-0000-4000-8000-000000000002';
+ALTER TABLE public.paperworld_autonomous_missions_v5 ENABLE TRIGGER paperworld_execution_authority_v2;
+DO $$ BEGIN
+ PERFORM pg_temp.expect($q$SELECT pg_temp.attest('f1000000-0000-4000-8000-000000000002')$q$,'execution_contract_unverified:goal','empty goal');
+END $$;
+ROLLBACK;
+
 -- ── Rollback: refused while a contract mission is executable; afterwards a freeze, never an unguarded table
 \set ON_ERROR_STOP off
 \ir ../../sql/paperworld_execution_authority_v2_rollback.sql
@@ -557,6 +698,23 @@ BEGIN
  PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000005',$q$policy=policy-'retryOf'$q$),'execution_contract_frozen',
   'lineage changed after rollback');
  PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000008',$q$status='cancelled'$q$),NULL,'cancel still works');
+ -- A1.3.1: a retry or redo cannot shed its parent's contract to escape the freeze
+ PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000004','{"retryOf":"b1000000-0000-4000-8000-000000000004","retryDepth":1}')$q$,
+  'execution_contract_frozen','contractless retry of a contract mission after rollback');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000004','{"redoOf":"0f100000-0000-0000-0000-000000000004"}')$q$,
+  'execution_contract_frozen','contractless redo of an odd-id contract retry after rollback');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000004','{"redoOf":"not-a-uuid"}')$q$,
+  'execution_contract_frozen','malformed parent while frozen');
+ PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000004','{"redoOf":null}')$q$,
+  'execution_contract_frozen','null parent while frozen');
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000009',$q$policy=policy||'{"redoOf":"b1000000-0000-4000-8000-000000000004"}'$q$),
+  'execution_contract_frozen','row without contract re-pointed at a contract parent after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('b1000000-0000-4000-8000-000000000004',$q$goal='Another goal'$q$),'execution_contract_frozen',
+  'goal replaced after rollback');
+ PERFORM pg_temp.expect(pg_temp.upd('f1000000-0000-4000-8000-000000000002',$q$engine='v1',spec='{"allowedPaths":["js/"],"maxFiles":2}'$q$),
+  'execution_contract_frozen','engine set on a contract draft after rollback');
+ -- retries of rows without a contract still work while frozen
+ PERFORM pg_temp.ins('e1000000-0000-4000-8000-000000000005','{"retryOf":"f1000000-0000-4000-8000-000000000009","retryDepth":1}');
  -- A0 is untouched and rows without contracts behave as before
  PERFORM pg_temp.expect($q$SELECT pg_temp.ins('e1000000-0000-4000-8000-000000000002','{"authority":{"v":1,"mode":"code_change","writes":"yes","basis":"owner_message","protectedPaths":[]}}')$q$,
   'execution_authority_invalid','A0 still enforced');

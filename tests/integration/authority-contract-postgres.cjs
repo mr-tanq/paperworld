@@ -169,6 +169,42 @@ test('authorization: a structurally valid JS contract runs only after the servic
  }
 });
 
+// A1.3.1: the shapes the real retry (dispatch queueRetry) and redo (v5-autonomous-mission-api) writers produce keep
+// working under the bound attestation; the same writes with the parent's contract dropped, the goal replaced or the
+// execution scope re-planned are refused.
+test('A1.3.1: real retry and redo shapes inherit a bound attestation; dropping the contract or the goal is refused',()=>{
+ const {id,authority,contract}=build('Fix the Archive tab',LUNA,false);
+ const policy={authority:plain(authority),contract:plain(contract)};
+ const q=s=>run(s).error||null;
+ const ins=(mid,pol,goal='Synthetic goal')=>q('insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) values('+
+  "'"+mid+"','"+OWNER+"','"+THREAD+"','listening',"+(goal===null?'null':"'"+goal+"'")+",'draft',"+lit(pol)+')');
+ const plan=(mid,spec)=>q("update public.paperworld_autonomous_missions_v5 set engine='v1',status='planned',spec="+lit(spec)+" where id='"+mid+"'");
+ assert.equal(insert(id,'listening',policy),null);
+ assert.equal(attest(id).value,'server_owner_session');
+ assert.equal(psql("select goal_sha256 from public.paperworld_contract_attestations_v2 where mission_id='"+id+"'",null),
+  crypto.createHash('sha256').update('Synthetic goal').digest('hex'),'the attestation binds the goal');
+ assert.equal(q("update public.paperworld_autonomous_missions_v5 set goal='Something else' where id='"+id+"'"),'execution_contract_goal_immutable');
+ // planning is the one place the execution scope is set; a protected path or a larger scope is refused in any status
+ assert.equal(q("update public.paperworld_autonomous_missions_v5 set engine='v1',status='cancelled',spec="+
+  lit({allowedPaths:['js/'],maxFiles:500})+" where id='"+id+"'"),'execution_contract_boundary');
+ assert.equal(plan(id,{title:'Synthetic',summary:'Synthetic',allowedPaths:['js/'],maxFiles:3}),null);
+ assert.equal(plan(id,{title:'Synthetic',summary:'Synthetic',allowedPaths:['js/','server/'],maxFiles:3}),'execution_contract_scope_immutable');
+ // retry writer: {...mission.policy,retryOf,retryReason,retryDepth}, same goal and thread, then planned
+ const retry=crypto.randomUUID();
+ assert.equal(ins(retry,{...policy,retryOf:id,retryReason:'tests_failed',retryDepth:1}),null);
+ assert.equal(plan(retry,{title:'Synthetic',summary:'Synthetic retry',allowedPaths:['js/'],maxFiles:3}),null);
+ assert.equal(setStatus(retry,'queued'),null);
+ // redo writer: policy minus retry and initiative fields, plus redoOf, goal: orig.goal
+ const {retryOf,retryReason,retryDepth,...base}={...policy,retryOf:id,retryReason:'x',retryDepth:1};
+ const redo=crypto.randomUUID();
+ assert.equal(ins(redo,{...base,redoOf:retry},'Another goal'),'execution_contract_inheritance','redo with another goal');
+ assert.equal(ins(redo,{authority:policy.authority,redoOf:retry}),'execution_contract_inheritance','redo that drops the contract');
+ assert.equal(ins(redo,{...base,redoOf:retry}),null);
+ assert.equal(plan(redo,{title:'Synthetic',summary:'Synthetic redo',allowedPaths:['js/'],maxFiles:2}),null);
+ // finishing or cancelling with the scope unchanged always works
+ assert.equal(setStatus(redo,'cancelled'),null);
+});
+
 test('the service role cannot widen the registry or forge an attestation (Supabase grants, BYPASSRLS)',()=>{
  assert.equal(run("insert into public.paperworld_director_capabilities_v1 values('pokemon-director','diagnostics.data_health.run')").error,
   'permission');

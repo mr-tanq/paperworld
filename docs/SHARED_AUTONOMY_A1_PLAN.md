@@ -231,6 +231,22 @@ instead of loose regex flags, without letting the model grant anything.
   attestation, inheritance, CI id parity, service-role limits, rollback refusal); offline parity and shape tests;
   Phase 5 routines with both files; 46 mutations caught in total.
 
+### A1.3.1 — Final authority hardening (implemented; not applied)
+
+- The rollback freeze refuses retries and redos that omit their contract parent's contract (INSERT, or a later
+  UPDATE of `retryOf`/`redoOf`), failing closed on malformed references; the full guard does the same for any UUID
+  shape.
+- Attestations are bound to the goal (SHA-256), thread, project and source request, checked by one function
+  (`paperworld_contract_attested_v2`) everywhere. The goal of a contract row is immutable; retries and redos keep the
+  parent's goal and thread. Unbound (pre-A1.3.1) or mismatching attestations authorize nothing.
+- Engine and spec are set once on contract rows; inert statuses skip re-validation only when engine and spec are
+  unchanged; any engine or spec needs a bound attestation and a complete spec inside the contract.
+- Compatible with the existing writers: the retry and redo writers copy the goal and thread, and `plan_task` sets
+  engine and spec once (tested against PostgreSQL with their exact policy shapes).
+- Tests: adversarial PostgreSQL cases, the writer shapes in the JS↔SQL test, offline shape tests, 45 mutations caught.
+- Rollout: unchanged (apply the registry file, then v2, when the owner decides). Applying v2 again over A1.3 adds the
+  binding columns; attestations made before have no binding and must be made again (none exist today).
+
 ### A1.4 — Owner-message writers emit v2 (Luna and Joey via chat and Matt)
 
 - **Changes:**
@@ -364,7 +380,7 @@ capability integration is step 7 work and is not part of A1.
 | Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
-| A1.3 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
+| A1.3, A1.3.1 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4, A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |

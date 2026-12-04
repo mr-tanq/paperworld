@@ -2184,3 +2184,13 @@ Findings:
 - Self benchmark (owner, production): Luna did not connect the owner's "yes" to the task she had just proposed.
   Before Structured Intent activates, a confirmation must authorize exactly that proposal: server-issued proposal id,
   bound to owner, thread, Director, source request and decision, with expiry, single use, never wider.
+
+**Shared Autonomy A1.3.1: Final authority hardening (implemented; SQL not applied).**
+- Freeze: a retry or redo that omits its contract parent's contract is refused after rollback (and by the full guard).
+- Attestations bound to goal (SHA-256), thread, project and source request; the goal of a contract row is immutable;
+  retries and redos keep goal and thread; unbound or mismatching attestations authorize nothing.
+- Engine and spec set once on contract rows; inert statuses never skip the engine checks.
+- Adversarial PostgreSQL tests, writer shapes against PostgreSQL, 45 mutations caught. A0 byte-identical.
+- Roadmap: a future Creative Studio inside the Director Factory (shared visual identity, reference assets, autonomous
+  asset generation, validation, integration through the Factory PR; no paid API without the owner's budget).
+- Not applied, not deployed; A1.4 not started.
