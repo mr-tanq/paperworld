@@ -211,8 +211,10 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
       planRun=outcomes.begin({ownerId,surface:'task-planning',requestKey:data.requestId,model:priced[0].id,prompt:specPrompt,brief:goal,luna:specLuna});
       if(planRun.enabled){await planRun.mark(session);planRun.watch(session)}
      }
-     const spec=await session.sendAndWait({prompt:specPrompt});
+     let spec;
      aiTurns=2;
+     try{spec=await session.sendAndWait({prompt:specPrompt})}
+     catch(error){planRun?.fail('task_spec_reply');throw error}
      if(planRun?.enabled){
       await planRun.settle(session);
       if(typeof spec?.data?.content==='string'&&spec.data.content.trim())planRun.done();else planRun.fail('empty_task_spec');
