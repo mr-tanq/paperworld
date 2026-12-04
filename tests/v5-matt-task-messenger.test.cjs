@@ -42,7 +42,7 @@ function create({enabled=true,route='{"director":"listening-director","action":"
 const params={headers:{origin:'https://mr-tanq.github.io',
  authorization:'Bearer abcdefghijklmnop'},
  body:JSON.stringify({threadId:THREAD,requestId:REQUEST,
- message:'Improve Listening Mirror concert recommendations',consent:CONSENT})};
+ message:'Authorize code changes: improve Listening Mirror recommendations',consent:CONSENT})};
 test('one natural Messenger request routes Matt, plans once and queues a durable task',async()=>{
  const f=create();const r=await f.gateway.handle(params);
  assert.equal(r.status,200,JSON.stringify(r.body));
@@ -60,8 +60,8 @@ test('one natural Messenger request routes Matt, plans once and queues a durable
  assert.match(f.prompts[1],/festival_revisit/);
  assert.match(f.prompts[1],/PROJECT_ONLY/);
  // Owner decision 2026-11-20: autonomous fixes, no per-task approval wording.
- assert.match(r.body.content,/Θα βρουν τι φταίει, θα το διορθώσουν και θα το ελέγξουν/);
- assert.doesNotMatch(r.body.content,/μπήκε|δημοσιεύτηκε|ολοκληρώθηκε/,'no claim of finished work at queue time');
+ assert.match(r.body.content,/Εργασία κώδικα. Μπήκε στην ουρά./);
+ assert.doesNotMatch(r.body.content,/διορθώθηκε|δημοσιεύτηκε|ολοκληρώθηκε/,'no claim of finished work at queue time');
 });
 test('when engine is not enabled Matt keeps normal 3-turn advice, no task write',async()=>{
  const f=create({enabled:false});

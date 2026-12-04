@@ -23,6 +23,7 @@ const directorContext=require('./director-context/recipes.cjs');
 // Luna Intelligence Stage 1: Luna Skills selector (existing Skills Engine; OFF by default).
 const {lunaSkills}=require('./luna/luna-skills.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
+const {lunaMode,diagnosticKind,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
@@ -275,9 +276,14 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     }catch(_){}
    }
    const memoryPrompt=formatDirectorMemory(memory)+consultPrompt;
+   const readOnly=route==='listening-director'&&lunaMode(data.message)==='read_only';
+   const research=readOnly&&(taskRequested||routeAction==='investigate'||wantsInvestigation(data.message)||diagnosticKind(data.message))?
+    await investigate(codingIntake,{ownerId,threadId:data.threadId,requestId:data.requestId,
+     message:data.message.trim(),token:bearer.slice(7)}):null;
+   if(research)workProposal=null;
    // A real coding request needs both standing owner consent and a live v1
    // controller. Ordinary Matt conversations retain their previous behavior.
-   if(taskRequested&&await codingIntake.available()){
+   if(taskRequested&&!readOnly&&!wantsInvestigation(data.message)&&await codingIntake.available()){
     stage='task_spec';
     const specLuna=route==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
     const specPrompt=buildTaskPrompt({
@@ -299,11 +305,11 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
      ownerId,threadId:data.threadId,requestId:data.requestId,
      directorId:route,message:data.message,modelOutput:specOutput
     });
-    if(task.state!=='queued'&&task.state!=='planned')
+    if(!task.missionId)
      throw Error('task_intake_not_ready');
     planRun?.linkRef({id:task.missionId,created:true});
     const who=route==='listening-director'?'Luna':'Joey';
-    const message=task.state==='queued'?
+    const message=route==='listening-director'?missionAcknowledgement(task):task.state==='queued'?
      'Το ανέλαβε '+(who==='Luna'?'η Luna':'ο Joey')+' μαζί με τον Developer: «'+task.title+'». '+
       'Θα βρουν τι φταίει, θα το διορθώσουν και θα το ελέγξουν. '+
       'Δεν χρειάζεται να κάνεις τίποτα· θα σου πω τι βρήκαμε μόλις τελειώσει.':
@@ -316,7 +322,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
      directorId:route,content:message,aiTurns,requestId:data.requestId,
      routeMethod,routeStatus:'selected',execution:task.state,
      taskMission:{id:task.missionId,projectId:task.projectId,
-      title:task.title,status:task.state},workProposal:null,
+      title:task.title,status:task.state,mode:task.mode},workProposal:null,
      persisted,handoffStored:false,
      memory:{projectId:memory.projectId,included:memory.included},consulted}};
    }
@@ -330,10 +336,11 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // Luna Skills (OFF by default): only an explicit investigate/build routing result selects a skill; an owner-
    // selected target or an 'answer' route has no explicit task and loads nothing.
    const luna=route==='listening-director'?lunaSkills('delegation',{task:routeAction===null?undefined:routeAction}):null;
-   const {text:directorPrompt}=directorContext.delegation({route,director,replyLanguage:data.replyLanguage,crow,luna,
+   const {text:baseDirectorPrompt}=directorContext.delegation({route,director,replyLanguage:data.replyLanguage,crow,luna,
     memoryText:formatDirectorMemory(memory),consultText:consultPrompt,
     dossier:route==='studio-director'?buildReferenceDossier(data.message,{memoryText:memory.text}).text:'',
     dialogue,message:data.message});
+   const directorPrompt=baseDirectorPrompt+investigationPrompt(research);
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
    // L15: Luna's report turn (the owner will see MATT's summary of it: result_author 'matt').
@@ -348,11 +355,12 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    stage='matt_report';
    let snapshotText='Current team information is unavailable. Do not guess progress.';
    try{snapshotText=JSON.stringify(await teamView.load(ownerId))}catch(_){}
-   const final=await turn('matt',directorContext.mattSummary({route,director,replyLanguage:data.replyLanguage,
-    dialogue,snapshotText,message:data.message,report}).text);
+   const summary=await turn('matt',directorContext.mattSummary({route,director,replyLanguage:data.replyLanguage,
+    dialogue,snapshotText,message:data.message,report}).text+investigationPrompt(research));
    // For Crow, its own response is the source of truth. A second Matt
    // paraphrase can misstate whether Crow worked, confuse Director names or
    // truncate a structured song. Do not surface that paraphrase to the owner.
+   const final=research?summary+'\n\n'+missionAcknowledgement(research):summary;
    const userFacing=route==='studio-director'?report:final;
    stage='persist_verified_matt_reply';
    const persisted=await history.save({threadId:data.threadId,ownerId,
@@ -372,7 +380,9 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     directorId:route,directorName:director.name,directorReport:report,
     content:userFacing,aiTurns,requestId:data.requestId,
     routeMethod,routeStatus:'selected',workProposal,
-    execution:'analysis_only',persisted,handoffStored,
+    execution:research?'read_only':'analysis_only',persisted,handoffStored,
+    ...(research?.missionId?{taskMission:{id:research.missionId,title:research.title,
+     projectId:'listening',mode:research.mode,status:research.state}}:{}),
     memory:{projectId:memory.projectId,included:memory.included},consulted}};
   }catch(_){
    // No raw exception, token, user message or model output in HTTP/logs.

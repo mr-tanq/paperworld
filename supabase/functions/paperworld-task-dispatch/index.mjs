@@ -3,6 +3,7 @@
  * reservation. A verified PR is merged ONLY when the owner switched on
  * controller.auto_merge_verified and the trusted workflow proved its exact head.
  */
+import {taskWritesAllowed} from './luna-mode.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
 
@@ -123,6 +124,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    if(!UUID.test(e.mission_id)||e.reconcile_attempts>=6)continue;
    let m;
    try{m=await readMission(e.mission_id)}catch(_){continue}
+   if(!taskWritesAllowed(m))continue;
    if(m.status==='completed'||m.status==='cancelled')continue;
    const steps=await readSteps(m.id);
    const issueStep=steps.find(s=>s.capability==='create_issue');
@@ -185,7 +187,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   if(depth>=2||!AUTO_RETRY.includes(reason))
    return {state:'not_retried'};
   // Luna L8 finding tasks are not executable (the database also refuses it): never retried.
-  if(mission?.policy?.source==='luna_finding')return {state:'not_retried'};
+  if(!taskWritesAllowed(mission)||mission?.policy?.source==='luna_finding')return {state:'not_retried'};
   if(!UUID.test(mission.thread_id||'')||typeof mission.goal!=='string')return {state:'not_retried'};
   const id=await retryId(mission.id);
   const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+'; at most '+
@@ -258,6 +260,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    !['create_issue','start_agent','await_agent','verify','report'].includes(step.capability))
    throw Error('invalid_task_claim');
   const mission=await readMission(step.mission_id);
+  if(!taskWritesAllowed(mission))return fail(step.step_id,worker,'write_authorization_required');
   const project=mission.project_id,spec=mission.spec;
   const config=taskProject(project);
   const steps=await readSteps(mission.id);

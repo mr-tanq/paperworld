@@ -23,7 +23,7 @@ function minutes(m){const a=Date.parse(m.createdAt),b=Date.parse(m.updatedAt);
  return Number.isFinite(a)&&Number.isFinite(b)&&b>=a?Math.round((b-a)/60000):null}
 function summary(missions,now=Date.now(),days=30){
  const since=now-days*864e5;
- let rows=(Array.isArray(missions)?missions:[]).filter(m=>m&&m.simulation!==true&&
+ let rows=(Array.isArray(missions)?missions:[]).filter(m=>m&&m.simulation!==true&&m.mode!=='read_only'&&
   ['listening','pokemon'].includes(m.projectId)&&Date.parse(m.createdAt)>=since);
  // A first attempt the team redid on its own is not "needed you": the redo counts.
  const redone=new Set(rows.flatMap(m=>[m.retryOf,m.redoOf]).filter(Boolean));

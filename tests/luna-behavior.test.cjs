@@ -21,7 +21,7 @@ const both=fn=>{for(const [mode,cases] of [['off',OFF],['on',ON]])fn(cases,mode)
 const turn=(cases,id,surface)=>{const c=cases[id];const i=c.surfaces.indexOf(surface);assert.ok(i>=0,id+' has '+surface);return c.turns[i]};
 const lunaTurns=cases=>Object.entries(cases).flatMap(([id,c])=>c.turns.map((t,i)=>({id,surface:c.surfaces[i],t})).filter(x=>LUNA_SURFACES.includes(x.surface)));
 
-test('L13: the Luna baselines hold — OFF byte-identical to pre-Stage-1 main, ON = OFF + one Luna-only skill block, engine-off wins, 24 golden OFF',async()=>{
+test('L13: the Luna baselines hold — OFF matches the committed prompt baseline, ON = OFF + one Luna-only skill block, engine-off wins, 24 golden OFF',async()=>{
  await ready;
  assert.deepEqual(checks,[]);
  assert.equal(Object.keys(fixture.off).length,72);

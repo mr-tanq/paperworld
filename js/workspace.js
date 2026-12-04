@@ -313,7 +313,7 @@ function itemCard(item,{showProject=true}={}){
  // A stopped coding task: one tap hands it back to the Developer (no re-explaining).
  const mission=String(item.key||'').startsWith('mission:')?
   (state.missions||[]).find(m=>'mission:'+m.id===item.key):null;
- if(mission&&['needs_you','failed'].includes(mission.status)&&mission.lastError!=='agent_no_changes'&&
+ if(mission&&!mission.writeBlocked&&mission.mode!=='read_only'&&['needs_you','failed'].includes(mission.status)&&mission.lastError!=='agent_no_changes'&&
   ['listening','pokemon'].includes(mission.projectId)&&typeof cloud()?.redoMission==='function'){
   const again=button('🔁 Ξαναδοκίμασε','pw-chip pw-chip-accent',async()=>{
    again.disabled=true;again.textContent='Το ξαναδίνω…';

@@ -47,8 +47,8 @@ function fixture({policy={},existingRetry=null,runConclusion='failure'}={}){
    if(u.pathname.endsWith('/paperworld_autonomous_missions_v5')){
     const id=u.searchParams.get('id');
     if(method==='POST'){retryRow={...calls.at(-1).body};return json([retryRow])}
-    if(id==='eq.'+mission)return json([{id:mission,owner_id:owner,thread_id:thread,goal:'Λείπουν συναυλίες',
-     engine:'v1',project_id:'listening',status:'verifying',spec,policy}]);
+    if(id==='eq.'+mission)return json([{id:mission,owner_id:owner,thread_id:thread,goal:'Εγκρίνω αλλαγές κώδικα: διόρθωσε τις ελλείψεις',
+     engine:'v1',project_id:'listening',status:'verifying',spec,policy:{lunaExecution:'code_change',...policy}}]);
     return json(retryRow?[{id:retryRow.id,status:retryRow.status}]:[]);
    }
    if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);
@@ -124,9 +124,9 @@ test('a PR with no changes stops cleanly as agent_no_changes (no loop, no retry)
    return json(name==='paperworld_v5_resume_due_budget'?0:true)}
   if(u.pathname.endsWith('/paperworld_autonomous_controller_v5'))return json([{engine:'v1',dispatch_enabled:true,live_adapters:['copilot_agent']}]);
   if(u.pathname.endsWith('/paperworld_autonomous_effects_v5'))return json([]);
-  if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))return json([{id:mission,owner_id:mission,thread_id:mission,goal:'g',engine:'v1',project_id:'listening',status:'verifying',
+  if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))return json([{id:mission,owner_id:mission,thread_id:mission,goal:'Authorize code changes: fix the fixture',engine:'v1',project_id:'listening',status:'verifying',
    spec:{projectId:'listening',directorId:'listening-director',repository:'mr-tanq/concerts',title:'t',summary:'s',acceptance:['a'],
-    requiredTests:['festival_discovery'],allowedPaths:['js/'],maxFiles:3,noAutoMerge:true,noAutoDeploy:true},policy:{}}]);
+    requiredTests:['festival_discovery'],allowedPaths:['js/'],maxFiles:3,noAutoMerge:true,noAutoDeploy:true},policy:{lunaExecution:'code_change'}}]);
   if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);
   if(u.pathname.endsWith('/pulls/11'))return json({state:'open',draft:true,head:{sha:HEAD}});
   if(u.pathname.endsWith('/pulls/11/files'))return json([]);

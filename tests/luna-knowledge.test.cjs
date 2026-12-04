@@ -162,10 +162,10 @@ test('L11 surfaces: only Luna\'s prompts carry her knowledge; the Developer hand
    createSession:async()=>({sendAndWait:async({prompt})=>{prompts.push(prompt);return {data:{content:'synthetic reply'}}},disconnect:async()=>{}})})});
  const r=await api.handle({headers:{origin:'https://mr-tanq.github.io',authorization:'Bearer aaa.bbb.fake12345678'},
   body:JSON.stringify({agentId:'listening-director',threadId:'22222222-2222-4222-8222-222222222222',requestId:'33333333-3333-4333-8333-333333333333',
-   message:'How is the app doing?',consent:CONSENT})});
+   message:'Authorize code changes: fix the concert list.',consent:CONSENT})});
  assert.equal(r.status,200);assert.equal(prompts.length,1);
  assert.ok(prompts[0].includes('You CAN hand real code work to your Developer')&&prompts[0].includes(chat));
- assert.ok(prompts[0].indexOf(chat)<prompts[0].indexOf('Current user message: How is the app doing?'));
+ assert.ok(prompts[0].indexOf(chat)<prompts[0].indexOf('Current user message: Authorize code changes: fix the concert list.'));
 });
 
 test('L11 golden refresh: only Luna\'s cases changed; every other case and every Crow source is byte-identical to the archived baseline',async()=>{

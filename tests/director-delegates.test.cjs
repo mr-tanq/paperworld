@@ -25,7 +25,7 @@ function setup({agentId='listening-director',available=true,reply='Θα το δ�
    createSession:async()=>({sendAndWait:async({prompt})=>{seen.prompts.push(prompt);
     return {data:{content:seen.prompts.length===1?reply:'{"title":"x"}'}}},disconnect:async()=>{}})})
  });
- const run=(message='μπορείς όμως να ρωτήσεις τον developer σου να το κοιτάξει;')=>api.handle({headers,
+ const run=(message='Εγκρίνω αλλαγές κώδικα: διόρθωσε την εύρεση συναυλιών.')=>api.handle({headers,
   body:JSON.stringify({agentId,threadId:thread,requestId:id,message,consent:CONSENT})});
  return {run,seen};
 }
@@ -34,15 +34,15 @@ test('asked to involve the developer: Luna hands it over and Matt will report ba
  assert.equal(r.status,200);assert.equal(r.body.execution,'task_queued');assert.equal(r.body.aiTurns,2);
  assert.match(seen.prompts[0],/You CAN hand real code work to your Developer/);
  assert.doesNotMatch(r.body.content,/START_DEVELOPER_TASK/);
- assert.match(r.body.content,/Το ανέθεσα στον Developer: «Διόρθωση εύρεσης συναυλιών»/);
+ assert.match(r.body.content,/Εργασία κώδικα. Μπήκε στην ουρά./);
  assert.equal(seen.submits.length,1);
  const s=seen.submits[0];
  assert.equal(s.threadId,mattThread,'mission lives in the Matt thread so Matt reports it');
  assert.equal(s.directorId,'listening-director');assert.equal(s.requestId,id);
- assert.match(s.message,/πρόβλημα στην εύρεση συναυλιών/,'short follow-ups carry the conversation context');
+ assert.match(s.message,/^Εγκρίνω αλλαγές κώδικα:/,'only the current message grants authority');
  assert.doesNotMatch(s.message,/Δεν μπορώ να στείλω/,'never the Director\'s own words');
  assert.match(seen.prompts[1],/bounded coding-task planner/);
- assert.match(seen.saved,/Το ανέθεσα στον Developer/);
+ assert.match(seen.saved,/Μπήκε στην ουρά/);
 });
 test('no marker → plain advice, no task, one AI turn',async()=>{
  const {run,seen}=setup({reply:'Οι συναυλίες στην Αθήνα αυτόν τον μήνα…'});const r=await run('Τι συναυλίες έχει;');

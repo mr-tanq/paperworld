@@ -341,14 +341,14 @@ test('idempotency and ordering are passed to the database; database refusals are
  w=await world({dbError:'luna_run_conflict'});r=await results(await w.call());assert.ok(r.every(x=>x.state==='rejected'&&x.error==='luna_run_conflict'));
  w=await world({dbError:'something with a secret detail'});r=await results(await w.call());assert.ok(r.every(x=>x.error==='database_rejected'),'no raw database text');
 });
-test('the function contains no AI, notification, Developer assignment, schedule or GitHub write; the SQL is additive',()=>{
+test('the function contains no AI, notification, Developer assignment, schedule or GitHub repository write; the SQL is additive',()=>{
  const dir=path.join(__dirname,'..','supabase','functions','paperworld-luna-health');
  const src=fs.readFileSync(path.join(dir,'index.mjs'),'utf8')+fs.readFileSync(path.join(dir,'zip.mjs'),'utf8');
- assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|\/dispatches|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
- assert.equal([...src.matchAll(/method:'POST'/g)].length,1,'the only POST is the database RPC helper');
- assert.deepEqual([...src.matchAll(/rpc\((?:b|budget\(LIMITS\.finishMs\)),\s*'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1','paperworld_luna_ingest_v1',
-  'paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1']);
- assert.equal([...src.matchAll(/rpc\(/g)].length,7,'the helper + these 6 calls: no other database call');
+ assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
+ assert.equal([...src.matchAll(/method:'POST'/g)].length,2,'only database RPCs and the fixed workflow dispatch');
+ assert.deepEqual([...src.matchAll(/rpc\((?:b|budget\(LIMITS\.finishMs\)),\s*'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1',
+  'paperworld_luna_diagnostic_claim_v1','paperworld_luna_diagnostic_report_v1','paperworld_luna_ingest_v1','paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1']);
+ assert.equal([...src.matchAll(/rpc\(/g)].length,9,'the helper and eight allowlisted RPC calls');
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');

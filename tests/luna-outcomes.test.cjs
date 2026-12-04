@@ -87,7 +87,7 @@ async function matt({net,outcomes,ledger,intent,intake=false,spec=SPEC_OK,report
   taskIntake:{available:async()=>intake,submit:async()=>({state:'planned',missionId:REQ,projectId:'listening',title:'Synthetic task'})},
   memoryLoader:{load:async p=>memoryOf(p.actor,{'listening-director':'workshop','studio-director':'studio','pokemon-director':'pokemon'}[p.actor])},
   fetcher:net.fetcher,outcomeLedger:ledger,lunaOutcomes:outcomes,clientFactory:s.factory});
- const r=await gateway.handle({headers:HEADERS,body:JSON.stringify({threadId:THREAD,requestId:REQ,message:'Synthetic request about the concert list.',consent:CONSENT})});
+ const r=await gateway.handle({headers:HEADERS,body:JSON.stringify({threadId:THREAD,requestId:REQ,message:intake?'Authorize code changes: fix the concert list.':'Synthetic request about the concert list.',consent:CONSENT})});
  await settled();
  return {r,prompts:s.prompts};
 }
@@ -134,7 +134,7 @@ const without=(b,keys)=>{const o=JSON.parse(JSON.stringify(b));for(const k of ke
 
 test('OFF by default: no Luna run, no ledger call, and exactly the same replies on every Luna surface',async()=>{
  for(const flow of [
-  o=>chat({...o,canDelegate:true,reply:'I will hand this over. START_DEVELOPER_TASK'}),
+  o=>chat({...o,canDelegate:true,message:'Authorize code changes: fix the concert list.',reply:'I will hand this over. START_DEVELOPER_TASK'}),
   o=>matt({...o,intent:{director:'listening-director',action:'investigate'}}),
   o=>matt({...o,intent:{director:'listening-director',action:'build'},intake:true}),
   o=>investigate(o)]){
@@ -218,8 +218,8 @@ test('attribution: Matt\'s routing and summary, the Worker and the Developer are
 
 test('task planning: its own run, usage split from the reply in the same session, linked to the mission; Developer outcomes are not Luna\'s',async()=>{
  const net=network();const rec=recorder(net);
- const {r}=await chat({net,...rec,canDelegate:true,reply:'I will hand this over. START_DEVELOPER_TASK'});
- assert.equal(r.body.execution,'task_queued');
+ const {r}=await chat({net,...rec,canDelegate:true,message:'Authorize code changes: fix the concert list.',reply:'I will hand this over. START_DEVELOPER_TASK'});
+ assert.equal(r.body.execution,'task_planned');
  const runs=lunaRuns(net.calls);
  assert.deepEqual(runs.map(x=>x.row.turn_kind),['reply','task_spec']);
  const [reply,plan]=runs;

@@ -22,6 +22,7 @@ const STATUS=Object.freeze({
 const ACTIVE=new Set(['queued','running','working','verifying']);
 // Why a task stopped, in plain words (same wording Matt uses in the chat).
 const STOP_REASON=Object.freeze({
+ write_authorization_required:'Η εργασία σταμάτησε πριν από νέα ενέργεια. Χρειάζεται ρητή έγκριση για αλλαγές κώδικα.',
  agent_no_changes:'Ο Developer το έλεγξε και δεν βρήκε κάτι να αλλάξει. Αν υπάρχει πρόβλημα, ένα συγκεκριμένο παράδειγμα θα βοηθήσει.',
  trusted_verification_failed:'Η διόρθωση δεν πέρασε τα tests, οπότε δεν μπήκε στην εφαρμογή.',
  trusted_verification_timed_out:'Ο έλεγχος με τα tests δεν τελείωσε εγκαίρως.',
@@ -60,7 +61,11 @@ function view(raw){
  const merged=Boolean(link)&&raw.report.merged===true;
  return Object.freeze({id:String(raw.id||''),person:PERSON[raw.projectId],
   projectId:raw.projectId,title,status:raw.status,
-  message:isSimulation?'Ολοκληρώθηκε μόνο δοκιμή υποδομής, όχι πραγματική εργασία.':
+  message:raw.mode==='read_only'&&completed?
+   (raw.report?.diagnosticState==='requested'?'Ζητήθηκε έλεγχος. Εκκρεμεί επαληθευμένη αναφορά.':
+    raw.report?.diagnosticState==='pending'?'Εκκρεμεί διαθέσιμη επαληθευμένη αναφορά.':
+    raw.report?.verified?'Καταγράφηκαν επαληθευμένα στοιχεία για τη διερεύνηση.':'Καταγράφηκε αποτέλεσμα διερεύνησης.'):
+   isSimulation?'Ολοκληρώθηκε μόνο δοκιμή υποδομής, όχι πραγματική εργασία.':
    raw.status==='needs_you'&&typeof raw.lastError==='string'&&STOP_REASON[raw.lastError]?
     STOP_REASON[raw.lastError]:
    completed&&!reviewed?'Η εργασία καταγράφηκε ως ολοκληρωμένη. Δεν υπάρχει εδώ επαληθευμένο αποτέλεσμα.':

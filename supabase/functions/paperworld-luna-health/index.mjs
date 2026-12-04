@@ -180,8 +180,8 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   return {meta,report};
  }
  // `known`: run attempts already stored, as "workflow#run#attempt" (from the gate).
- async function ingest(owner,b=budget(),known=new Set()){
-  const results=[],files=Object.entries(WORKFLOWS);
+ async function ingest(owner,b=budget(),known=new Set(),onlyFile=null){
+  const results=[],files=Object.entries(WORKFLOWS).filter(([file])=>!onlyFile||file===onlyFile);
   for(const [i,[file,spec]] of files.entries()){
    // A fair share of what is left, so one workflow cannot starve the other.
    const shareEnd=clock()+b.left()/(files.length-i);
@@ -315,6 +315,40 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    day_state:typeof rec?.day_state==='string'?rec.day_state:null,data_health:out.data_health.state,app_inspection:out.app_inspection.state,
    usable:{data_health:out.data_health.usable??null,app_inspection:out.app_inspection.usable??null},error};
  }
+ // Reuse the L4 verifier and ingest budget. This entry never polls or retries a dispatch.
+ async function diagnostic(owner,kind,b){
+  const args={p_owner:owner,p_kind:kind};
+  const read=()=>rpc(b,'paperworld_luna_diagnostic_report_v1',args);
+  let report=await read();
+  if(report?.kind===kind)return {state:'verified',report};
+  const file=Object.keys(WORKFLOWS).find(file=>WORKFLOWS[file].kind===kind);
+  try{
+   const known=await gate(b,owner);
+   await ingest(owner,b,known,file);
+  }catch(e){if(e?.message==='luna_rate_limited')return {state:'pending'};throw e}
+  report=await read();
+  if(report?.kind===kind)return {state:'verified',report};
+  const dispatchToken=env('PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN');
+  if(typeof dispatchToken!=='string'||dispatchToken.length<20)return {state:'unavailable'};
+  const wf=await github(b,'/actions/workflows/'+file);
+  if(!ID(wf?.id)||wf.path!=='.github/workflows/'+file||wf.state!=='active')throw Error('workflow_not_approved');
+  const recent=await github(b,'/actions/workflows/'+file+'/runs?branch=main&per_page=10');
+  if(!Array.isArray(recent?.workflow_runs))throw Error('workflow_runs_unavailable');
+  if(recent.workflow_runs.some(run=>run?.status!=='completed'))return {state:'pending'};
+  const claim=await rpc(b,'paperworld_luna_diagnostic_claim_v1',args);
+  if(claim==='verified'){
+   report=await read();
+   return report?.kind===kind?{state:'verified',report}:{state:'unavailable'};
+  }
+  if(claim!=='claimed')return {state:claim==='pending'?'pending':'unavailable'};
+  b.request();
+  const response=await fetcher(API+'/repos/'+REPO+'/actions/workflows/'+file+'/dispatches',{
+   method:'POST',redirect:'error',signal:b.timeout(LIMITS.requestMs),
+   headers:{...ghHeaders(),Authorization:'Bearer '+dispatchToken,'Content-Type':'application/json'},
+   body:JSON.stringify({ref:'main'})
+  });
+  return {state:response?.status===204?'requested':'unavailable'};
+ }
  async function sameSecret(a,b){
   const [x,y]=await Promise.all([a,b].map(v=>crypto.subtle.digest('SHA-256',new TextEncoder().encode(v))));
   const p=new Uint8Array(x),q=new Uint8Array(y);let d=0;for(let i=0;i<p.length;i++)d|=p[i]^q[i];return d===0;
@@ -337,14 +371,15 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(typeof ownerId!=='string'||!UUID.test(ownerId))return respond(503,{error:'owner_not_configured'},origin);
   if(!dbKey()||!token())return respond(503,{error:'credentials_unavailable'},origin);
   let body;try{body=await request.json()}catch(_){return respond(400,{error:'invalid_request'},origin)}
-  if(!body||typeof body!=='object'||Array.isArray(body)||body.action!=='ingest')return respond(400,{error:'invalid_action'},origin);
+  if(!body||typeof body!=='object'||Array.isArray(body)||!['ingest','diagnostic'].includes(body.action))return respond(400,{error:'invalid_action'},origin);
   const keys=Object.keys(body);
   // L6.1 scheduled entry: trigger secret only, never a browser origin.
-  if(keys.length===2&&body.source==='schedule'){
+  if(body.action==='ingest'&&keys.length===2&&body.source==='schedule'){
    if(origin)return respond(403,{error:'origin_not_allowed'},origin);
    return handleScheduled(request,ownerId);
   }
-  if(keys.length!==1)return respond(400,{error:'invalid_action'},origin);
+  const requestDiagnostic=body.action==='diagnostic'&&keys.length===2&&KINDS.includes(body.kind);
+  if(body.action==='diagnostic'?!requestDiagnostic:keys.length!==1)return respond(400,{error:'invalid_action'},origin);
   // The trigger secret is never an owner session: refused here, without being sent anywhere.
   const trigger=env('PAPERWORLD_DISPATCH_TRIGGER_SECRET');
   if(typeof trigger==='string'&&trigger.length>=32&&await sameSecret(request.headers.get('authorization')||'','Bearer '+trigger))
@@ -353,6 +388,11 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   let owner;try{owner=await ownerOf(b,request.headers.get('authorization')||'')}catch(_){owner=null}
   if(!owner)return respond(401,{error:'unauthorized'},origin);
   if(owner!==ownerId.toLowerCase())return respond(403,{error:'owner_only'},origin);
+  if(requestDiagnostic){
+   if(env('PAPERWORLD_LUNA_DIAGNOSTICS')!=='on')return respond(200,{state:'unavailable'},origin);
+   try{return respond(200,await diagnostic(owner,body.kind,b),origin)}
+   catch(_){return respond(503,{error:'diagnostic_unavailable'},origin)}
+  }
   // Rate limit BEFORE any GitHub request; the gate also lists the run attempts already stored.
   let known;
   try{known=await gate(b,owner)}catch(e){return e?.message==='luna_rate_limited'?respond(429,{error:'rate_limited'},origin):respond(503,{error:'ingest_unavailable'},origin)}

@@ -23,6 +23,7 @@ const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
+const {lunaMode,diagnosticKind,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
@@ -152,6 +153,11 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const profile=DIRECTORS[agentId];
    let canDelegate=false;
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
+   const isLuna=agentId==='listening-director';
+   const readOnly=isLuna&&lunaMode(data.message)==='read_only';
+   const research=readOnly&&(wantsInvestigation(data.message)||diagnosticKind(data.message))?
+    await investigate(intake,{ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token}):null;
+   if(readOnly||wantsInvestigation(data.message))canDelegate=false;
    const crow=agentId==='studio-director'?crowContext('chat'):null;
    // Crow resolves references to the owner's own catalogue against curated
    // context + APPROVED memory only, separating known facts from inference.
@@ -162,8 +168,9 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // server/director-context/). The composer refuses another Director's context.
    // Luna Skills (OFF by default): direct chat has no explicit task context today, so nothing is selected (fail safe).
    const luna=agentId==='listening-director'?lunaSkills('chat'):null;
-   const {text:prompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
+   const {text:basePrompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
+   const prompt=basePrompt+investigationPrompt(research);
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    // L15: Luna's own reply turn (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
    if(luna)lunaRun=outcomes.begin({ownerId,surface:'chat',requestKey:data.requestId,model:priced[0].id,prompt,brief:data.message,luna});
@@ -182,9 +189,11 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // its usage is never mixed with the next turn's.
    if(lunaRun?.enabled){await lunaRun.settle(session);lunaRun.done()}
    // The Director decided to hand the work to the Developer: plan and queue it.
-   let taskMission=null,aiTurns=1;
-   const handoff=canDelegate&&content.includes(TASK_MARKER);
-   if(handoff)content=content.split(TASK_MARKER).join('').trim();
+   let taskMission=research?.missionId?{id:research.missionId,title:research.title,
+    status:research.state,mode:research.mode}:null,aiTurns=1;
+   const markerPresent=content.includes(TASK_MARKER);
+   const handoff=canDelegate&&markerPresent;
+   if(markerPresent)content=content.split(TASK_MARKER).join('').trim();
    // L16: what Luna's model actually wrote (before any server-authored sentence is appended); validated in memory only.
    const lunaText=content;
    if(handoff){
@@ -193,7 +202,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      const mattThread=await findMattThread(ownerId);
      if(!mattThread)throw Error('matt_thread_missing');
      const ask=data.message.trim();
-     const goal=ownerGoal(previous,ask);
+     const goal=isLuna?ask:ownerGoal(previous,ask);
      const specLuna=agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
      const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna});
      // L15: Luna's task specification is its own run; its usage is reconciled from the session's totals
@@ -211,21 +220,23 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      }
      const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,
       directorId:agentId,message:goal,modelOutput:spec?.data?.content});
-     if(task.state!=='queued'&&task.state!=='planned')throw Error('task_not_queued');
-     taskMission={id:task.missionId,title:task.title,status:task.state};
+     if(!task.missionId||task.state==='disabled')throw Error('task_not_queued');
+     taskMission={id:task.missionId,title:task.title,status:task.state,mode:task.mode};
      planRun?.linkRef({id:task.missionId,created:true});
-     content+='\n\n'+(task.state==='queued'?'Το ανέθεσα στον Developer: «'+task.title+'». '+
+     content+='\n\n'+(isLuna?missionAcknowledgement(task):task.state==='queued'?'Το ανέθεσα στον Developer: «'+task.title+'». '+
       'Θα το ψάξει, θα το διορθώσει και θα ελεγχθεί. Ο Matt θα σου πει τι βρήκαμε μόλις τελειώσει.':
       'Ετοίμασα την εργασία «'+task.title+'» για τον Developer· θα ξεκινήσει μόλις υπάρξει διαθέσιμο όριο.');
     }catch(_){
      // A failed hand-off is not a Luna reply failure: only her specification turn, if it did not complete, failed.
-     planRun?.fail('task_handoff');planRun?.linkRef({created:false});
+     planRun?.linkRef({created:false});
      content+='\n\nΔεν μπόρεσα να το αναθέσω στον Developer αυτή τη στιγμή. Πες το στον Matt και θα το αναλάβει.';
     }
    }
+   if(research)content+='\n\n'+missionAcknowledgement(research);
+   else if(readOnly&&markerPresent)content=missionAcknowledgement({mode:'read_only',state:'unconfirmed'});
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
-   lunaRun?.check({text:lunaText,facts:lunaFacts.reply({executed:taskMission?[taskMission.status==='queued'?'task_queued':'task_planned']:[]})});
+   lunaRun?.check({text:lunaText,facts:lunaFacts.reply({executed:['queued','planned'].includes(taskMission?.status)?['task_'+taskMission.status]:[]})});
    // Crow/Dave tools: strict action lines become structured actions that the
    // owner's own app session executes (never run here, never shown as text).
    const tool=directorActions.extract(agentId,content,{today:require('../js/dave-training-log.js').today(new Date(clock()))});
@@ -253,7 +264,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     executed:true,model:priced[0].id,requestId:data.requestId,
     persisted,persistedExcerpt:persisted&&content.trim().length>
      (agentId==='studio-director'?6000:2000),
-    execution:taskMission?'task_queued':actions.length?'owner_actions':'chat_only',aiTurns,
+    execution:research?'read_only':taskMission?'task_'+taskMission.status:actions.length?'owner_actions':'chat_only',aiTurns,
     ...(taskMission?{taskMission}:{}),...(actions.length?{actions}:{}),
     ...(tool.actionError?{actionError:tool.actionError}:{})}};
   }catch(error){
