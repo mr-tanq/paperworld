@@ -235,7 +235,7 @@ test('repository.explore (A2, Reflections benchmark): bounded, inside the projec
  assert.deepEqual({...R.EXPLORE_LIMITS},{maxFiles:40,maxBytesPerFile:20000,maxBytes:200000,maxEntries:2000,maxQueryLength:80});
 });
 
-test('inert in A1.1 and A1.2: no production code imports the registry, the contract or the intent, and none does IO',()=>{
+test('inert in A1.1–A1.3: no production code imports the registry, the contract or the intent, and none does IO',()=>{
  const sources=['supabase/functions/paperworld-task-dispatch/capability-registry.mjs',
   'supabase/functions/paperworld-task-dispatch/authority-contract.mjs',
   'supabase/functions/paperworld-task-dispatch/intent.mjs'];
@@ -252,5 +252,6 @@ test('inert in A1.1 and A1.2: no production code imports the registry, the contr
    /capability-registry\.mjs|authority-contract\.mjs|\/intent\.mjs/.test(fs.readFileSync(path.join(ROOT,rel),'utf8')))callers.push(rel);
  }};
  for(const dir of ['server','supabase','js','scripts'])walk(dir);
- assert.deepEqual(callers,[]);
+ // A1.3: the offline generator of the SQL registry seed is a build tool (no IO beyond its own SQL file), not a caller.
+ assert.deepEqual(callers,['scripts/capability-registry-sql.cjs']);
 });

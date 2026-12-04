@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1 and A1.2 implemented (inert); A1.3+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3 implemented (inert; A1.3 SQL not applied); A1.4+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -348,7 +348,7 @@ The full shape and rules are in the A1 plan.
   capability and a write mode. A read-only contract holds read capabilities only. Luna findings and owner drafts
   never write.
 - **A0 preserved.** `toV1(contract)` equals the A0 decision for every case. `taskWritesAllowed` is unchanged and
-  refuses a v2 object in `policy.authority` until A1.3 adds the SQL guard and A1.8 switches the readers.
+  refuses a v2 object in `policy.authority` (A1.3 added the SQL guard for `policy.contract`; A1.8 switches the readers).
 - **Dual-write rollout.**
   1. `dualWrite()` returns the unchanged v1 decision plus the contract.
   2. A1.4 stores the contract as `policy.contract`, beside `policy.authority`, only after A1.3's SQL guard makes it
@@ -515,6 +515,77 @@ intake decides for Luna and Joey only.
 3. Remove the A0 legacy fallback after the backfill is reviewed.
 
 **Rollback.** Readers fall back to A0's `policy.authority`. The contract tables stay inert.
+
+### A1.3 — Database Authority Protection (implemented; SQL not applied)
+
+**Guiding principle (owner, 2026-12-04).** The owner defines objectives. Directors own execution, investigation,
+coordination and verification. The database guard exists so that this division can grow safely: whatever a Director,
+a writer or a model does, a stored contract can never hold more than the owner's decision and the registry allow.
+
+**What it adds** (two SQL files, not applied; nothing in production writes a contract yet):
+- `sql/paperworld_capability_registry_v1.sql`: the Capability Registry in SQL (capabilities, Directors, grants,
+  registry version). The seed is generated from the reviewed JS registry by `scripts/capability-registry-sql.cjs`
+  and parity-tested; nobody edits it by hand. Authenticated users can read it; nobody can write it through the API; a
+  trigger refuses restricted capabilities and writes for Directors without an engine project.
+- `sql/paperworld_execution_authority_v2.sql`: `paperworld_execution_contract_check_v2()` (the validator) and a
+  **second** trigger, `paperworld_execution_authority_v2`, on the missions table. When `policy.contract` is present it
+  enforces:
+  - **immutable contracts**: written only with the row's INSERT, never added, changed or removed later;
+  - **owner and mission binding**: `subject.owner` is the row's owner; on an original row `subject.mission` is the
+    row's id;
+  - **provenance bound to the owner's own records**: the request id or draft id is the row's id; a routine, CI run or
+    Luna finding must equal the row's own fields and belong to the same owner (routines also the same project);
+  - **project scope**: Director, project and repository from the SQL registry, and the row's own project;
+  - **capabilities**: registered for the Director, implemented, never restricted, and exactly the grant SQL recomputes
+    per mode (a write mission holds the engine set; other non-read modes nothing). Planned and unavailable
+    capabilities are refused. A registry change can only narrow existing contracts (tested);
+  - **retrieval apart from trigger**: a trigger only in a read-only owner_message contract, beside its retrieval;
+  - **protected paths and execution boundaries**: A0's path rule (verbatim); maxFiles within the project limit; merge
+    `owner_switch` or `never`; deploy `never`; additional spend 0; once planned, the engine spec stays inside them;
+    non-writing contracts are never planned;
+  - **v1/v2 consistency**: for owner bases `policy.authority` must equal the contract's v1 view exactly; standing and
+    non-writing bases carry no v1 decision;
+  - **exact inheritance**: a retry (`retryOf`) or redo (`redoOf`) carries its parent's contract unchanged, with the
+    same owner and project. A retry can neither drop, change nor add a contract; a missing or malformed parent of a
+    contract row is refused.
+
+**Design decision: a separate trigger.** The A1 plan said "replace the trigger function". A1.3 adds a second trigger
+instead, so A0's file is byte-identical (tested by hash) and every A0 safeguard runs first (PostgreSQL fires same-event
+triggers in name order). Rollback is one `drop trigger`. Both functions are `SECURITY DEFINER` with an empty
+`search_path`, so the guard never depends on, or widens, the writer's grants (a real gap found by the cross-language
+test: service_role had no grant on the new registry).
+
+**Known limit, documented and tested.** SQL cannot read the owner's message. For read-only contracts it enforces the
+upper bound (read_repo plus the Director's implemented diagnostics). Which evidence a mission actually holds inside that
+bound is computed from the deterministic intent in JS (`buildContract`), never requested by a writer or the model.
+
+**Tests.**
+- `tests/sql/paperworld-execution-authority-v2.sql` (PostgreSQL): every validator reason, every guard refusal,
+  valid contracts for all six bases, A0 rows unchanged, registry access per role, files applied twice.
+- `tests/integration/authority-contract-postgres.cjs`: every JS dual-write (EN/EL/Greeklish, Luna, Joey, routed) and
+  its inherited retry and redo are stored as service_role; every mutation JS refuses, SQL refuses too; widening the
+  computed grant is refused.
+- `tests/a1-sql-authority.test.cjs`: registry parity, A0 file unchanged, path-rule parity, error-name coverage,
+  inertness.
+- The Phase 5 routine integration also applies both files: routine missions without contracts are unchanged.
+- 21 mutations of the guard, all caught.
+
+**Rollout (owner, later; not now).** Apply `paperworld_capability_registry_v1.sql`, then
+`paperworld_execution_authority_v2.sql`. Nothing changes until A1.4 writers emit `policy.contract`.
+**Rollback.** `drop trigger if exists paperworld_execution_authority_v2 on public.paperworld_autonomous_missions_v5;`
+Stored contracts become inert; A0 keeps enforcing `policy.authority`.
+
+**Self benchmark: contextual authorization (owner, 2026-12-04).** In production, Luna proposed a task and the owner
+replied "yes". Luna did not connect that "yes" to the proposal she had just made, so the owner had to repeat the
+instruction. Before Structured Intent is activated, a confirmation must be safe *and* contextual:
+- every proposal the server shows gets a server-issued proposal id, bound to the owner, thread, Director, the mission or
+  request it came from, the exact decision it would create (mode, writes, restrictions) and an expiry;
+- a short follow-up ("yes", "ναι", "ok, go ahead") authorizes **only** that pending proposal: consumed once, refused
+  after expiry, after a newer proposal, or from another owner or thread;
+- the confirmation becomes the provenance of the new request (a new request id with a reference to the proposal), so
+  the contract's binding and inheritance rules apply unchanged; it never widens the proposal;
+- without a live proposal, "yes" stays conversation.
+This is an acceptance benchmark for the activation stage (A1.4+), not part of A1.3.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

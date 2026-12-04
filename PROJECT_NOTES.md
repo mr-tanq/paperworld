@@ -2157,3 +2157,20 @@ Findings:
     multi-stage projects);
   - the fixtures are paraphrased and contain no private owner text.
 
+**Shared Autonomy A1.3: Database Authority Protection (implemented; SQL not applied).**
+- `sql/paperworld_capability_registry_v1.sql`: the registry in SQL, generated from the JS registry by
+  `scripts/capability-registry-sql.cjs` (`--check` in CI). Read-only for authenticated users, no API writes.
+- `sql/paperworld_execution_authority_v2.sql`: a second trigger beside A0's (A0's file is byte-identical and runs
+  first). For rows with `policy.contract`: immutable; owner, mission and provenance bound to the row and the owner's
+  own records; project scope; exact capability grant recomputed in SQL; protected paths and execution boundaries;
+  v1/v2 consistency; exact inheritance on retry and redo. `SECURITY DEFINER`, empty `search_path`.
+- Read-only contracts: SQL enforces the upper bound; the exact evidence comes from the deterministic intent.
+- Tests: PostgreSQL integration (`tests/sql/paperworld-execution-authority-v2.sql`), JS↔SQL integration
+  (`tests/integration/authority-contract-postgres.cjs`), offline parity (`tests/a1-sql-authority.test.cjs`), Phase 5
+  routines with both files applied; 21 guard mutations caught.
+- Nothing applied or deployed. Rows without a contract (all rows today) are untouched. Rollback: drop the v2 trigger.
+- Guiding principle (owner): the owner defines objectives; Directors own execution, investigation, coordination and
+  verification.
+- Self benchmark (owner, production): Luna did not connect the owner's "yes" to the task she had just proposed.
+  Before Structured Intent activates, a confirmation must authorize exactly that proposal: server-issued proposal id,
+  bound to owner, thread, Director, source request and decision, with expiry, single use, never wider.

@@ -45,6 +45,11 @@ on:
       - 'js/workspace.js'
       - 'sql/paperworld_routine_loop_release_v1.sql'
       - 'sql/paperworld_execution_authority_v1.sql'
+      - 'sql/paperworld_execution_authority_v2.sql'
+      - 'sql/paperworld_capability_registry_v1.sql'
+      - 'scripts/capability-registry-sql.cjs'
+      - 'tests/a1-sql-authority.test.cjs'
+      - 'tests/integration/authority-contract-postgres.cjs'
       - 'tests/shared-autonomy-a0.test.cjs'
       - 'tests/shared-autonomy-a0-restrictions.test.cjs'
       - 'tests/luna-diagnostics-intent.test.cjs'
@@ -323,6 +328,9 @@ jobs:
           node --check js/skill-week.js
           node --check tests/integration/supabase-two-auth-memory.mjs
           node --check tests/integration/luna-ledger-postgres.cjs
+          node --check tests/integration/authority-contract-postgres.cjs
+          node --check scripts/capability-registry-sql.cjs
+          node scripts/capability-registry-sql.cjs --check
           node --check tests/integration/luna-evolution-postgres.cjs
           node --check js/skill-proposals.js
       - name: Test agent registry, conversation, cloud storage and UI
@@ -357,6 +365,7 @@ jobs:
             tests/a1-capability-registry.test.cjs \
             tests/a1-authority-contract.test.cjs \
             tests/a1-structured-intent.test.cjs \
+            tests/a1-sql-authority.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -588,6 +597,14 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d phase5_synthetic \
             -f tests/sql/paperworld-phase5-routines-integration.sql
+      - name: Shared Autonomy A1.3 — Capability Registry and Authority Contract v2 guard (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres authority_v2_synthetic
+          psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d authority_v2_synthetic \
+            -f tests/sql/paperworld-execution-authority-v2.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -688,6 +705,14 @@ jobs:
           PGUSER: postgres
           PGDATABASE: skill_ledger_synthetic
         run: node --test tests/integration/luna-ledger-postgres.cjs
+      - name: Shared Autonomy A1.3 — JS contracts against the SQL guard on PostgreSQL 17 (synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: authority_v2_synthetic
+        run: node --test tests/integration/authority-contract-postgres.cjs
       - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
         env:
           PGPASSWORD: synthetic-only
