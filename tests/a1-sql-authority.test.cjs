@@ -55,7 +55,7 @@ test('A0 is preserved: the v1 trigger file is byte-identical and v2 is a separat
  assert.ok('paperworld_execution_authority_v1'<'paperworld_execution_authority_v2');
  assert.match(V2_SQL,/create trigger paperworld_execution_authority_v2\s+before insert or update on public\.paperworld_autonomous_missions_v5/);
  // the guard never depends on the writer's grants: structure, guard, inheritance and attestation run as the owner
- assert.equal((V2_SQL.match(/security definer set search_path=''/g)||[]).length,4);
+ assert.equal((V2_SQL.match(/security definer set search_path=''/g)||[]).length,5);
  assert.match(ROLLBACK_SQL,/security definer set search_path=''/);
 });
 
@@ -80,10 +80,30 @@ test('fail closed on NULL: every refusal in the guard is written so that NULL re
 });
 
 test('lineage and provenance fields: the guard and the rollback freeze protect the same list',()=>{
- const list=s=>/array\[('retryOf'[^\]]*)\]/.exec(s)[1].replace(/\s+/g,'');
+ const list=s=>/array\[('retryOf','redoOf','retryDepth'[^\]]*)\]/.exec(s)[1].replace(/\s+/g,'');
  assert.equal(list(ROLLBACK_SQL),list(V2_SQL.slice(V2_SQL.indexOf('paperworld_contract_lineage_keys_v2'))));
  for(const k of ['retryOf','redoOf','retryDepth','initiativeKey','initiativeWorkflow','initiativeRun','routineId','scheduledAt','source'])
   assert.ok(list(V2_SQL.slice(V2_SQL.indexOf('paperworld_contract_lineage_keys_v2'))).includes("'"+k+"'"),k);
+});
+
+test('A1.3.1: attestations bind goal, thread, project and source; goal and execution scope cannot be replaced',()=>{
+ for(const col of ['goal_sha256 text','thread_id uuid','project_id text','source jsonb'])
+  assert.ok(V2_SQL.includes('add column if not exists '+col),col);
+ // one binding check, used by the gate, inheritance, the inherit trigger and the attest function
+ const bound=/function public\.paperworld_contract_attested_v2[\s\S]*?\$\$;/.exec(V2_SQL)[0];
+ for(const k of ['t.contract=p_contract','t.owner_id=p_owner','t.thread_id=p_thread','t.project_id=p_project',
+  "t.goal_sha256=public.paperworld_goal_sha256_v2(p_goal)","t.source=p_contract->'provenance'"])assert.ok(bound.includes(k),k);
+ assert.ok((strip(V2_SQL).match(/paperworld_contract_attested_v2\(/g)||[]).length>=5);
+ assert.match(V2_SQL,/revoke all on function public\.paperworld_contract_attested_v2\([^)]*\) from public,anon,authenticated,service_role;/);
+ // the goal is immutable and engine/spec are set once on contract rows
+ assert.match(V2_SQL,/new\.goal is distinct from old\.goal then\s+raise exception 'execution_contract_goal_immutable'/);
+ assert.match(V2_SQL,/old\.engine is not null and \(new\.engine is distinct from old\.engine or new\.spec is distinct from old\.spec\)/);
+ assert.match(ROLLBACK_SQL,/new\.goal is distinct from old\.goal/);
+ // inertness is not an escape: the early return requires engine and spec unchanged, and the gate runs for any scope
+ assert.match(V2_SQL,/inert_status_v2\(new\.status\)\s+and new\.engine is not distinct from old\.engine and new\.spec is not distinct from old\.spec then return new/);
+ assert.match(V2_SQL,/if not public\.paperworld_contract_inert_status_v2\(new\.status\) or new\.engine is not null or new\.spec is not null then/);
+ // the freeze refuses a contractless retry or redo of a contract mission, failing closed on any malformed reference
+ assert.match(ROLLBACK_SQL,/unnest\(array\['retryOf','redoOf'\]\)[\s\S]*?m\.policy \? 'contract'\)\)\s+is not false\) then\s+raise exception 'execution_contract_frozen'/);
 });
 
 test('rollback never removes contract protection while v2 missions or writers may be active',()=>{

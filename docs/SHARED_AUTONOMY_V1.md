@@ -620,6 +620,32 @@ instruction. Before Structured Intent is activated, a confirmation must be safe 
 - without a live proposal, "yes" stays conversation.
 This is an acceptance benchmark for the activation stage (A1.4+), not part of A1.3.
 
+### A1.3.1 — Final authority hardening (implemented; SQL not applied)
+
+Closes three gaps found before A1.3 goes to production. Same files, still inert (no writer emits contracts), A0
+byte-identical, rows without a contract unchanged.
+- **No freeze bypass by dropping the contract.** After the rollback, the freeze also refuses a retry or redo that
+  omits `policy.contract` while its `retryOf`/`redoOf` points at a contract mission (any UUID shape; a malformed or
+  NULL reference fails closed), and an UPDATE that later points a row without a contract at a contract parent. The
+  full guard refuses the same, also for parents whose id is a UUID of any version.
+- **Attestations bound to the authorized mission.** `paperworld_contract_attestations_v2` also stores the goal's
+  SHA-256, thread, project and source request (`contract.provenance`). One SECURITY DEFINER check
+  (`paperworld_contract_attested_v2`) is used by the executable gate, inheritance, the inherit trigger and the attest
+  function. The goal of a contract row can never change (`execution_contract_goal_immutable`); a retry or redo must
+  keep the parent's goal and thread; an attestation recorded without the binding, or for another goal, authorizes
+  nothing and cannot be renewed (`attestation_mismatch`). An empty goal is never attested.
+- **Execution scope set once.** On contract rows, engine and spec are set once (planning, as `plan_task` already does)
+  and never replaced, widened or cleared (`execution_contract_scope_immutable`).
+- **Inert statuses are not an escape.** Moving between draft, completed, failed and cancelled skips re-validation only
+  when engine and spec do not change. Setting an engine or spec in any status needs a bound attestation, and the spec
+  must be complete and inside the contract: a positive numeric `maxFiles` no larger than the contract's, a non-empty
+  list of non-empty paths, no protected path. Cancelling or finishing with the scope unchanged always works.
+- **Tests.** New adversarial PostgreSQL cases (goal replaced before and after attestation, while cancelling, or while
+  the guard was off; legacy attestations; engines and specs set while draft, completed, failed or cancelled; scope
+  replaced after planning; retries with another goal or thread; contractless retries and redos under the guard and
+  the freeze; non-v4 retry ids), the real retry and redo writer shapes against PostgreSQL, and 45 guard mutations, all
+  caught.
+
 ## A2 — Bounded Evidence Discovery (not implemented)
 
 **Purpose.** Replace fixed per-category reader samples with bounded, auditable discovery over the whole allowed
@@ -843,3 +869,24 @@ enables each one separately. Characters and workshops are generated as a separat
 
 **Limits.** New external integrations (APIs, accounts, payments) and new data schemas or UI panels are capability
 integration work. The Factory cannot configure them.
+
+### Creative Studio (future, within the Director Factory; not designed in detail, not implemented)
+
+**Purpose.** Directors and their worlds look like one Paperworld. The Creative Studio is the Factory's visual workshop:
+it produces and maintains the assets a Director needs (character, workshop, icons, scene pieces) from one shared
+identity, instead of each Director inventing its own style.
+- **Shared visual identity.** One versioned style guide in the repository: palette, line and paper texture, proportions,
+  lighting, typography, sprite sizes and naming. Every asset request names the version it follows.
+- **Reference assets.** A small, owner-approved reference set (existing village characters and buildings) that every
+  new asset is compared against. References are added or replaced only by the owner.
+- **Autonomous asset generation.** Given a Director's registry entry and persona, the Studio plans the asset list and
+  generates drafts with the tools the owner has already approved. It uses **no paid image or model API** unless the
+  owner has enabled that capability with an explicit budget; by default it uses procedural/SVG generation and the
+  existing repository assets. Any new paid capability is created disabled (as for every Factory capability).
+- **Validation.** Deterministic checks before anything is proposed: sizes, formats, file weight, palette distance from
+  the style guide, transparent edges, naming, no text or likeness that is not the owner's, licence of every source.
+  A visual comparison against the references is recorded as evidence; the owner approves the final look.
+- **Integration.** The approved assets enter the village only through the Factory's PR (registry entry, persona,
+  assets, tests); never a runtime change, never a deployment by the Studio itself.
+- **Authority.** The Studio is a capability under the same Authority Contract: writes are limited to asset paths,
+  spending is 0 unless the owner sets a budget, merge and deploy stay with the owner.
