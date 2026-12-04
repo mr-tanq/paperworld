@@ -43,14 +43,14 @@ const LOGS=['github.actions.list_runs','github.actions.read_jobs','github.action
 const owner=(basis,requestId=RID)=>({basis,ref:{requestId}});
 const subject={owner:OWNER,mission:RID};
 const ctx=(message,directorId,basis,extra={})=>({directorId,provenance:owner(basis),subject,
- intent:I.readIntent(message,{directorId}),...extra});
+ intent:I.readIntent(message,{directorId,requestId:RID}),...extra});
 const plain=v=>JSON.parse(JSON.stringify(v));
 
 test('A0 preserved: the deterministic intent agrees with the A0 decision for every corpus message',()=>{
  let cases=0;
  for(const message of CORPUS)for(const [directorId,routed] of [[LUNA,false],[JOEY,false],[JOEY,true]]){
   const decision=ownerAuthority(message,{directorId,routed});
-  const intent=I.readIntent(message,{directorId});
+  const intent=I.readIntent(message,{directorId,requestId:RID});
   assert.equal(I.validateIntent(intent).valid,true,message);
   assert.equal(I.intentMatchesDecision(intent,decision),true,message+' '+directorId+' '+routed);
   // the restrictions are A0's own reading, unchanged
@@ -70,22 +70,22 @@ test('A0 preserved: the deterministic intent agrees with the A0 decision for eve
  }
  assert.equal(cases,CORPUS.length*3);
  // a mismatched pair is detected
- const fix=I.readIntent('Fix the Archive tab',{directorId:LUNA});
+ const fix=I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID});
  assert.equal(I.intentMatchesDecision(fix,ownerAuthority(PRODUCTION,{directorId:LUNA})),false);
 });
 
 test('the exact production request: typed evidence, retrieval and trigger kept apart',()=>{
- const intent=I.readIntent(PRODUCTION,{directorId:LUNA});
- assert.deepEqual(plain(intent),{v:1,registry:2,director:LUNA,action:'investigate',
+ const intent=I.readIntent(PRODUCTION,{directorId:LUNA,requestId:RID});
+ assert.deepEqual(plain(intent),{v:1,registry:2,director:LUNA,request:RID,action:'investigate',purpose:'diagnostics',
   restrictions:{repository:true,paths:[],noMerge:false,unresolved:[]},evidence:ORDERED,gaps:[]});
  assert.ok(Object.isFrozen(intent)&&Object.isFrozen(intent.evidence)&&Object.isFrozen(intent.restrictions));
  // Joey has no Luna diagnostics: the same request is an explicit, typed gap, never a grant
- const joey=I.readIntent(PRODUCTION,{directorId:JOEY});
+ const joey=I.readIntent(PRODUCTION,{directorId:JOEY,requestId:RID});
  assert.deepEqual(plain(joey.gaps).map(g=>g.reason),ORDERED.map(()=>'capability_not_registered_for_director'));
 });
 
 test('evidence: retrieving an existing report versus starting a new run (EN, EL, Greeklish)',()=>{
- const ev=m=>[...I.readIntent(m,{directorId:LUNA}).evidence];
+ const ev=m=>[...I.readIntent(m,{directorId:LUNA,requestId:RID}).evidence];
  // a question about existing results retrieves only
  for(const m of ['What does the latest Data Health say?','Τι δείχνει το τελευταίο Data Health;',
   'Show the previous Data Health report'])
@@ -93,7 +93,7 @@ test('evidence: retrieving an existing report versus starting a new run (EN, EL,
  // A0 does not recognise this Greeklish question: the deterministic reading stays a conversation (A0 unchanged), and
  // the model reader in the existing reply turn can only SUGGEST the retrieval it names: never a grant, never a run.
  const greeklish='Ti deixnei to teleutaio Data Health?';
- const intent=I.readIntent(greeklish,{directorId:LUNA});
+ const intent=I.readIntent(greeklish,{directorId:LUNA,requestId:RID});
  assert.deepEqual([intent.action,[...intent.evidence]],['converse',[]]);
  const r=I.reconcile(intent,{action:'investigate',evidence:['diagnostics.data_health.read_report']});
  assert.deepEqual([r.narrowedAction,[...r.suggested],[...r.ownerRequired]],['converse',['diagnostics.data_health.read_report'],[]]);
@@ -108,7 +108,7 @@ test('evidence: retrieving an existing report versus starting a new run (EN, EL,
 });
 
 test('evidence: GitHub Actions requests become typed gaps, never a request that the owner fetch logs',()=>{
- const read=m=>I.readIntent(m,{directorId:LUNA});
+ const read=m=>I.readIntent(m,{directorId:LUNA,requestId:RID});
  for(const m of ['Check the GitHub Actions logs for the failed import','Δες τα logs του GitHub Actions και πες μου γιατί απέτυχε',
   'Des ta logs tou GitHub Actions','Fix the Archive tab and check the CI logs']){
   const intent=read(m);
@@ -164,8 +164,9 @@ test('model reader: the instruction is fixed, carries no owner text and lists on
  const text=I.proposalInstruction(LUNA);
  assert.equal(text,I.proposalInstruction(LUNA));
  assert.ok(text.includes('grants nothing'));
- assert.deepEqual([...I.proposalVocabulary(LUNA)],[...ORDERED,...LOGS,'github.actions.rerun']);
- assert.deepEqual([...I.proposalVocabulary(JOEY)],[...LOGS,'github.actions.rerun']);
+ const PROJECT=['repository.explore','project.coordinate'];
+ assert.deepEqual([...I.proposalVocabulary(LUNA)],[...ORDERED,...LOGS,'github.actions.rerun',...PROJECT]);
+ assert.deepEqual([...I.proposalVocabulary(JOEY)],[...LOGS,'github.actions.rerun',...PROJECT]);
  for(const id of ['studio-director','wellbeing-director','shop-director','markets-director'])
   assert.deepEqual([...I.proposalVocabulary(id)],[],id);
  for(const id of ['plan','read_repo','write_branch','run_tests','draft_pr','merge','deploy'])
@@ -175,7 +176,7 @@ test('model reader: the instruction is fixed, carries no owner text and lists on
 });
 
 test('reconcile: the model can narrow or record, never widen',()=>{
- const intent=I.readIntent(PRODUCTION,{directorId:LUNA});
+ const intent=I.readIntent(PRODUCTION,{directorId:LUNA,requestId:RID});
  const same=r=>{assert.equal(r.intent,intent);assert.equal(r.intent.action,'investigate')};
  // absent proposal: the deterministic intent alone
  const none=I.reconcile(intent,null);same(none);assert.equal(none.proposal.status,'absent');
@@ -183,16 +184,16 @@ test('reconcile: the model can narrow or record, never widen',()=>{
  const logs=I.reconcile(intent,{action:'investigate',evidence:['diagnostics.data_health.read_report','github.actions.read_logs']});
  same(logs);
  assert.deepEqual(plain(logs.gaps),[{capability:'github.actions.read_logs',reason:'capability_planned',phase:'A2'}]);
- assert.deepEqual(plain(logs.agreement),{action:true,evidence:false});
+ assert.deepEqual(plain(logs.agreement),{action:true,purpose:null,evidence:false});
  // a wider action is recorded as a disagreement, never applied
  const wider=I.reconcile(intent,{action:'change',evidence:[]});
  same(wider);assert.equal(wider.narrowedAction,'investigate');assert.equal(wider.agreement.action,false);
  // a narrower action is recorded (applying it is a later, owner-approved step)
- const fix=I.readIntent('Fix the Archive tab',{directorId:LUNA});
+ const fix=I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID});
  assert.equal(I.reconcile(fix,{action:'converse',evidence:[]}).narrowedAction,'converse');
  assert.equal(I.reconcile(fix,{action:'change',evidence:[]}).narrowedAction,'change');
  // extra executable retrieval is only a suggestion; an extra trigger needs the owner
- const conv=I.readIntent('What do you think about the new festival page?',{directorId:LUNA});
+ const conv=I.readIntent('What do you think about the new festival page?',{directorId:LUNA,requestId:RID});
  const extra=I.reconcile(conv,{action:'converse',evidence:['diagnostics.data_health.read_report','diagnostics.app_inspection.run']});
  assert.deepEqual([...extra.suggested],['diagnostics.data_health.read_report']);
  assert.deepEqual([...extra.ownerRequired],['diagnostics.app_inspection.run']);
@@ -206,7 +207,7 @@ test('reconcile: the model can narrow or record, never widen',()=>{
   same(r);assert.deepEqual(plain(r.proposal),{status:'rejected',reason},JSON.stringify(evidence));
   assert.deepEqual([...r.suggested,...r.ownerRequired],[]);
  }
- const joey=I.readIntent('Fix the battle scene',{directorId:JOEY});
+ const joey=I.readIntent('Fix the battle scene',{directorId:JOEY,requestId:RID});
  assert.equal(I.reconcile(joey,{action:'change',evidence:['diagnostics.data_health.read_report']}).proposal.reason,
   'capability_not_registered_for_director');
  for(const p of [{action:'change'},{action:'deploy',evidence:[]},{action:'change',evidence:[],writes:true},'change',7])
@@ -217,7 +218,7 @@ test('reconcile: the model can narrow or record, never widen',()=>{
 
 test('only an intent issued by the deterministic reader reaches a contract; model output never does',()=>{
  const decision=ownerAuthority(PRODUCTION,{directorId:LUNA});
- const intent=I.readIntent(PRODUCTION,{directorId:LUNA});
+ const intent=I.readIntent(PRODUCTION,{directorId:LUNA,requestId:RID});
  const base={directorId:LUNA,provenance:owner('owner_message'),subject};
  const reconciled=I.reconcile(intent,{action:'investigate',evidence:['github.actions.read_logs']});
  const expected=C.buildContract(decision,{...base,intent});
@@ -229,7 +230,7 @@ test('only an intent issued by the deterministic reader reaches a contract; mode
   ['intent_not_issued',undefined],['intent_not_issued',null]])
   assert.throws(()=>C.buildContract(decision,{...base,intent:forged}),{message:code});
  // an issued intent for another message, Director or decision is refused
- assert.throws(()=>C.buildContract(decision,{...base,intent:I.readIntent('Fix the Archive tab',{directorId:LUNA})}),
+ assert.throws(()=>C.buildContract(decision,{...base,intent:I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID})}),
   {message:'intent_decision_mismatch'});
  assert.throws(()=>C.buildContract(ownerAuthority(PRODUCTION,{directorId:JOEY}),{...base,directorId:JOEY,intent}),
   {message:'intent_director_mismatch'});
@@ -319,3 +320,150 @@ test('inert in A1.2: the reply prompt is unchanged and no server path emits or r
  for(const dir of ['server','supabase','js','scripts','skills'].filter(d=>fs.existsSync(path.join(ROOT,d))))walk(dir);
  assert.deepEqual(hits,[]);
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Review of commit 5301482: the intent must be bound to the SAME owner request and its restrictions, not just the action.
+test('binding: same action, different restrictions or request: the intent and the decision never mix',()=>{
+ const pairs=[
+  // [message A, message B]: same action (and same mode), different restrictions
+  ['Fix the Archive tab','Fix the Archive tab without touching the CI configuration'],// protected paths
+  ['Fix the Archive tab without touching scripts','Fix the Archive tab without touching tests'],// different paths
+  ['Fix the Archive tab','Fix the Archive tab but do not merge it'],// noMerge
+  ['Φτιάξε την καρτέλα Archive','Φτιάξε την καρτέλα Archive χωρίς να πειράξεις τα τεστ'],
+  ['Kane to Archive na douleuei ksana','Ftiaxe to Archive tab xoris na peirakseis ta scripts'],
+  ['Fix the Archive tab but do not merge it','Fix the Archive tab without touching the CI configuration']
+ ];
+ for(const [a,b] of pairs)for(const [x,y] of [[a,b],[b,a]]){
+  const intentX=I.readIntent(x,{directorId:LUNA,requestId:RID});
+  const decisionY=ownerAuthority(y,{directorId:LUNA});
+  assert.equal(intentX.action,I.readIntent(y,{directorId:LUNA,requestId:RID}).action,x+' / '+y);// same action
+  assert.equal(I.decisionMismatch(intentX,decisionY),'intent_restrictions_mismatch',x+' / '+y);
+  assert.equal(I.intentMatchesDecision(intentX,decisionY),false);
+  assert.throws(()=>C.buildContract(decisionY,{directorId:LUNA,provenance:owner('owner_message'),subject,intent:intentX}),
+   {message:'intent_restrictions_mismatch'},x+' / '+y);
+  // the matching pair still builds
+  assert.equal(I.decisionMismatch(intentX,ownerAuthority(x,{directorId:LUNA})),null,x);
+ }
+ // the same message read for ANOTHER owner request is refused, even with identical action and restrictions
+ const m='Fix the Archive tab without touching the CI configuration';
+ const other=I.readIntent(m,{directorId:LUNA,requestId:RID2});
+ const decision=ownerAuthority(m,{directorId:LUNA});
+ assert.equal(I.decisionMismatch(other,decision),null);
+ assert.equal(I.decisionMismatch(other,decision,{requestId:RID}),'intent_request_mismatch');
+ assert.equal(I.decisionMismatch(other,decision,{requestId:undefined}),'intent_request_mismatch');
+ assert.throws(()=>C.buildContract(decision,{directorId:LUNA,provenance:owner('owner_message',RID),subject,intent:other}),
+  {message:'intent_request_mismatch'});
+ assert.equal(C.buildContract(decision,{directorId:LUNA,provenance:owner('owner_message',RID2),subject,intent:other}).provenance.ref.requestId,RID2);
+ // A repository-wide restriction and a diagnostics request give IDENTICAL v1 decisions (read_only, no writes, no paths):
+ // the decision cannot tell them apart, so the request identity does. Diagnostics from one request never reach the
+ // contract of the other, and a repository-restricted intent never goes with a writing decision.
+ const diag=I.readIntent('Run Data Health and the App Inspector',{directorId:LUNA,requestId:RID2});
+ const ro=ownerAuthority('Investigate the Archive tab, read only',{directorId:LUNA});
+ assert.deepEqual(plain(ro),plain(ownerAuthority('Run Data Health and the App Inspector',{directorId:LUNA})));
+ assert.throws(()=>C.buildContract(ro,{directorId:LUNA,provenance:owner('owner_message',RID),subject,intent:diag}),
+  {message:'intent_request_mismatch'});
+ const restricted=I.readIntent('Investigate the Archive tab, read only',{directorId:LUNA,requestId:RID});
+ assert.equal(restricted.restrictions.repository,true);
+ assert.deepEqual([...C.buildContract(ro,{directorId:LUNA,provenance:owner('owner_message',RID),subject,intent:restricted})
+  .capabilities],['read_repo']);
+ for(const tampered of [{...ro,writes:true},{...ro,mode:'maintenance',writes:true}])
+  assert.notEqual(I.decisionMismatch(restricted,tampered),null,JSON.stringify(tampered));
+ // a read-only decision of another request cannot be paired with a change intent (no implicit narrowing)
+ assert.equal(I.decisionMismatch(I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID}),
+  ownerAuthority('Run Data Health',{directorId:LUNA})),'intent_decision_mismatch');
+ // tampered decisions: a removed protected path, a dropped noMerge
+ const guarded=ownerAuthority('Fix the Archive tab without touching the CI configuration but do not merge it',{directorId:LUNA});
+ const gi=I.readIntent('Fix the Archive tab without touching the CI configuration but do not merge it',{directorId:LUNA,requestId:RID});
+ assert.equal(I.decisionMismatch(gi,guarded),null);
+ assert.equal(I.decisionMismatch(gi,{...guarded,protectedPaths:[]}),'intent_restrictions_mismatch');
+ const {noMerge,...merged}=guarded;assert.equal(noMerge,true);
+ assert.equal(I.decisionMismatch(gi,merged),'intent_restrictions_mismatch');
+ assert.throws(()=>I.readIntent('Fix it',{directorId:LUNA}),{message:'request_invalid'});
+ assert.throws(()=>I.readIntent('Fix it',{directorId:LUNA,requestId:'latest'}),{message:'request_invalid'});
+});
+
+// Reflections (owner benchmark, 2026-12-04): a project-discovery request for a listening-recap feature, explicitly
+// without coding. Production read the English request as MAINTENANCE with writes (task-planning turns that found no
+// fault) and gave only the fixed 3-file sample. The fixtures paraphrase the request (no private owner text) and
+// reproduce the same A0 readings.
+const REFLECTIONS_EN='Luna, take ownership of Reflections, our listening recap. Act as Project Owner. Research, inspect our '+
+ 'repository and available data, design the experience. Start with Phase 1: discovery, data feasibility, visual identity and '+
+ 'implementation roadmap. No coding yet. No fabricated statistics or breaking existing features.';
+const REFLECTIONS_EL='Luna, θέλω να αναλάβεις το νέο project Reflections. Ξεκίνα με διερεύνηση του repository, των διαθέσιμων '+
+ 'δεδομένων, της αισθητικής και του πλάνου υλοποίησης. Όχι αλλαγές στον κώδικα ακόμη. Χωρίς επιπλέον κόστος ή προβλήματα στις '+
+ 'υπάρχουσες λειτουργίες.';
+test('Reflections benchmark: project discovery is not bug maintenance, and it never writes',()=>{
+ const en=ownerAuthority(REFLECTIONS_EN,{directorId:LUNA}),el=ownerAuthority(REFLECTIONS_EL,{directorId:LUNA});
+ // the A0 readings observed in production (unchanged in A1.2)
+ assert.deepEqual([en.mode,en.writes],['maintenance',true]);
+ assert.deepEqual([el.mode,el.writes],['read_only',false]);
+ for(const [m,decision] of [[REFLECTIONS_EN,en],[REFLECTIONS_EL,el]]){
+  const intent=I.readIntent(m,{directorId:LUNA,requestId:RID});
+  assert.equal(intent.purpose,'discovery',m);
+  // discovery needs bounded exploration of the whole allowed repository (A2) and durable stages (A3): typed gaps
+  assert.deepEqual([...intent.evidence],['repository.explore','project.coordinate']);
+  assert.deepEqual(plain(intent.gaps),[{capability:'repository.explore',reason:'capability_planned',phase:'A2'},
+   {capability:'project.coordinate',reason:'capability_planned',phase:'A3'}]);
+  // executed narrowing (activated later): read-only discovery, no writes, no task-planning turn
+  const narrowed=I.narrowDecision(decision,intent);
+  assert.deepEqual(plain(narrowed),{v:1,mode:'read_only',writes:false,basis:'owner_message',protectedPaths:[]});
+  const c=C.buildContract(narrowed,{directorId:LUNA,provenance:owner('owner_message'),subject,intent});
+  assert.deepEqual([c.mode,c.writes,[...c.capabilities]],['read_only',false,['read_repo']]);
+ }
+ // the A0 write decision itself can never be lifted with a discovery intent (fail closed)
+ const ie=I.readIntent(REFLECTIONS_EN,{directorId:LUNA,requestId:RID});
+ assert.equal(I.decisionMismatch(ie,en),'intent_discovery_with_writes');
+ assert.throws(()=>C.buildContract(en,{directorId:LUNA,provenance:owner('owner_message'),subject,intent:ie}),
+  {message:'intent_discovery_with_writes'});
+ // bug maintenance and real change requests stay what they were
+ for(const [m,purpose] of [['TicketSwap is broken, can you check it?','maintenance'],['Fix the Archive tab','change'],
+  ['Το TicketSwap δεν δουλεύει, μπορείς να το ελέγξεις;','maintenance'],['Run Data Health','diagnostics'],
+  ['Investigate the Archive tab, read only','investigation'],['What do you think about the new festival page?','conversation'],
+  // a discovery-like word next to a reported fault is maintenance, and a roadmap request that asks to build is a change
+  ['The roadmap page is broken, can you check it?','maintenance'],['Build phase 1 of the roadmap for the archive','change']])
+  assert.equal(I.readIntent(m,{directorId:LUNA,requestId:RID}).purpose,purpose,m);
+ // no corpus message is misread as discovery
+ for(const m of CORPUS)assert.notEqual(I.readIntent(m,{directorId:LUNA,requestId:RID}).purpose,'discovery',m);
+});
+
+test('narrowDecision: executed narrowing only ever narrows, and only for its own intent',()=>{
+ const props=[null,{action:'converse',evidence:[]},{action:'investigate',evidence:[]},{action:'check',evidence:[]},
+  {action:'change',evidence:[]},{action:'change',purpose:'discovery',evidence:[]},{action:'converse',evidence:['merge']}];
+ let cases=0;
+ for(const m of [...CORPUS,REFLECTIONS_EN,REFLECTIONS_EL])for(const [directorId,routed] of [[LUNA,false],[JOEY,true]]){
+  const decision=ownerAuthority(m,{directorId,routed});
+  const intent=I.readIntent(m,{directorId,requestId:RID});
+  for(const p of props){
+   const r=p?I.reconcile(intent,p):null;
+   const n=I.narrowDecision(decision,intent,r);
+   assert.ok(!n.writes||decision.writes,m);// never gains writes
+   assert.ok(['conversation','read_only','maintenance','code_change'].indexOf(n.mode)<=
+    ['conversation','read_only','maintenance','code_change'].indexOf(decision.mode)||n===decision,m);
+   assert.deepEqual([...n.protectedPaths],[...decision.protectedPaths]);
+   assert.equal(n.noMerge,decision.noMerge);assert.equal(n.basis,decision.basis);
+   // the narrowed decision lifts to a valid contract with the same intent, and maps back to itself
+   const c=C.buildContract(n,{directorId,provenance:owner(n.basis),subject,intent});
+   assert.ok(C.sameContract(C.toV1(c),n),m);
+   cases++;
+  }
+ }
+ assert.ok(cases>300);
+ // a proposal narrows a write request before any hand-off; a wider one changes nothing
+ const fix=I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID});
+ const fd=ownerAuthority('Fix the Archive tab',{directorId:LUNA});
+ assert.deepEqual(plain(I.narrowDecision(fd,fix,I.reconcile(fix,{action:'converse',evidence:[]}))),
+  {v:1,mode:'conversation',writes:false,basis:'owner_message',protectedPaths:[]});
+ assert.equal(I.narrowDecision(fd,fix,I.reconcile(fix,{action:'change',evidence:[]})),fd);
+ assert.equal(I.narrowDecision(fd,fix,I.reconcile(fix,{action:'converse',evidence:['nope']})),fd);// rejected
+ // only for its own intent and decision
+ assert.throws(()=>I.narrowDecision(fd,{...fix}),{message:'intent_not_issued'});
+ const other=I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID2});
+ assert.throws(()=>I.narrowDecision(fd,fix,I.reconcile(other,{action:'converse',evidence:[]})),{message:'reconciled_intent_mismatch'});
+ assert.throws(()=>I.narrowDecision(ownerAuthority('Run Data Health',{directorId:LUNA}),fix),{message:'intent_decision_mismatch'});
+ // a narrowed decision is accepted only together with the intent that produced it
+ const narrowed=I.narrowDecision(fd,fix,I.reconcile(fix,{action:'investigate',evidence:[]}));
+ assert.equal(I.decisionMismatch(fix,narrowed),null);
+ assert.equal(I.decisionMismatch(I.readIntent('Fix the Archive tab',{directorId:LUNA,requestId:RID}),narrowed),'intent_decision_mismatch');
+ assert.equal(I.decisionMismatch(fix,{...narrowed}),'intent_decision_mismatch');// a copy is not the narrowed decision
+});
+

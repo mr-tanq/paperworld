@@ -95,7 +95,7 @@ test('status: implemented engine and diagnostic capabilities; planned GitHub Act
  for(const d of ['listening-director','pokemon-director'])
   assert.equal(R.check(d,'github.actions.rerun').reason,'capability_unavailable');
  for(const id of R.capabilities())if(R.capability(id).effect==='trigger')
-  assert.ok(id.endsWith('.run')||id==='github.actions.rerun',id);
+  assert.ok(id.endsWith('.run')||['github.actions.rerun','project.coordinate'].includes(id),id);
  for(const id of ACTIONS){
   assert.equal(R.capability(id).status,'planned');
   assert.equal(R.capability(id).effect,'read');
@@ -109,7 +109,7 @@ test('status: implemented engine and diagnostic capabilities; planned GitHub Act
  for(const id of R.capabilities()){
   const c=R.capability(id);
   if(c.status==='implemented')assert.ok(c.enforcedBy.length>10,id);
-  if(c.status==='planned')assert.equal(c.phase,'A2',id);
+  if(c.status==='planned')assert.equal(c.phase,id==='project.coordinate'?'A3':'A2',id);
   if(c.status==='unavailable'&&c.effect!=='restricted')assert.ok(['F','owner_decision'].includes(c.phase),id);
   if(c.effect==='restricted')assert.notEqual(c.status,'implemented',id);
  }
@@ -191,7 +191,48 @@ test('read-only interfaces: requests are normalised and bounded, the repository 
   assert.ok(i.resource.startsWith('/repos/{repository}/actions/'));
  }
  assert.equal(R.READ_ONLY_INTERFACES['github.actions.read_logs'].result.redaction,'required');
- assert.deepEqual(Object.keys(R.READ_ONLY_INTERFACES).sort(),[...ACTIONS].sort());
+ assert.deepEqual(Object.keys(R.READ_ONLY_INTERFACES).sort(),[...ACTIONS,'repository.explore'].sort());
+});
+
+test('repository.explore (A2, Reflections benchmark): bounded, inside the project, planned and never executable',()=>{
+ const L='listening-director';
+ for(const d of [L,'pokemon-director']){
+  assert.equal(R.check(d,'repository.explore').reason,'capability_planned');
+  assert.equal(R.check(d,'project.coordinate').reason,'capability_planned');
+ }
+ assert.equal(R.capability('repository.explore').effect,'read');
+ assert.equal(R.capability('project.coordinate').effect,'trigger');
+ const ok=(request)=>({...R.describeReadOnlyCall(L,'repository.explore',request)});
+ assert.deepEqual(ok({mode:'tree'}).request,{mode:'tree'});
+ assert.equal(ok({mode:'tree'}).executable,false);
+ assert.equal(ok({mode:'tree'}).repository,'mr-tanq/concerts');
+ // reads: the write-allowed paths plus the fixed top-level documents (README.md, package.json, index.html, docs/)
+ assert.deepEqual([...ok({mode:'read',paths:['js/warmup-setlist-model.js','README.md','docs/data.md','package.json']}).request.paths],
+  ['README.md','docs/data.md','js/warmup-setlist-model.js','package.json']);
+ assert.deepEqual({...ok({mode:'search',query:' listening history '}).request},{mode:'search',query:'listening history'});
+ for(const [request,code] of [
+  [{mode:'clone'},'capability_request_mode'],[{},'capability_request_mode'],
+  [{mode:'tree',paths:['js/']},'capability_request_shape'],[{mode:'tree',query:'x'},'capability_request_shape'],
+  [{mode:'read'},'capability_request_paths'],[{mode:'read',paths:[]},'capability_request_paths'],
+  [{mode:'read',paths:Array.from({length:41},(_,i)=>'js/f'+i+'.js')},'capability_request_paths'],
+  [{mode:'read',paths:['js/a.js','js/a.js']},'capability_request_paths'],
+  [{mode:'read',paths:['../secrets']},'capability_request_path'],[{mode:'read',paths:['/etc/passwd']},'capability_request_path'],
+  [{mode:'read',paths:['.github/workflows/deploy.yml']},'capability_request_path'],
+  [{mode:'read',paths:['.env']},'capability_request_path'],[{mode:'read',paths:['jsx/a.js']},'capability_request_path'],
+  [{mode:'read',paths:['js/../.env']},'capability_request_path'],
+  [{mode:'search',query:''},'capability_request_query'],[{mode:'search',query:'x'.repeat(81)},'capability_request_query'],
+  [{mode:'search',query:'a\nb'},'capability_request_query'],[{mode:'search',query:'x',paths:['js/']},'capability_request_query'],
+  [{mode:'tree',repository:'mr-tanq/other'},'capability_request_field:repository'],
+  [{mode:'tree',url:'https://evil.example/'},'capability_request_field:url']
+ ])assert.throws(()=>R.describeReadOnlyCall(L,'repository.explore',request),{message:code},JSON.stringify(request));
+ // Joey's project bounds Joey's reads
+ assert.throws(()=>R.describeReadOnlyCall('pokemon-director','repository.explore',{mode:'read',paths:['js/app.js']}),
+  {message:'capability_request_path'});
+ assert.throws(()=>R.describeReadOnlyCall('studio-director','repository.explore',{mode:'tree'}),
+  {message:'capability_not_registered_for_director'});
+ const i=R.READ_ONLY_INTERFACES['repository.explore'];
+ assert.equal(i.executor,null);assert.equal(i.method,'GET');assert.equal(i.result.trust,'untrusted_evidence');
+ assert.deepEqual({...R.EXPLORE_LIMITS},{maxFiles:40,maxBytesPerFile:20000,maxBytes:200000,maxEntries:2000,maxQueryLength:80});
 });
 
 test('inert in A1.1 and A1.2: no production code imports the registry, the contract or the intent, and none does IO',()=>{

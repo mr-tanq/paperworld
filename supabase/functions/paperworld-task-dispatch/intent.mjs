@@ -23,6 +23,11 @@
 //  - buildContract() (authority-contract.mjs) accepts only an intent issued by readIntent() in this process
 //    (isIssued); a reconciled object, a copy or a hand-made intent is refused.
 //
+// Binding (A1.2 review): an intent carries the id of the owner request it was read from, and decisionMismatch() pairs it
+// only with a decision that has exactly its restrictions (protected paths, noMerge, repository). `purpose` separates
+// project discovery from bug maintenance; discovery never writes. narrowDecision() is how narrowing will change
+// execution once activated.
+//
 // A1.2 is INERT: no production file imports this module, the reply prompt is unchanged and nothing is stored. Using
 // the model reader in the reply turn is a later, owner-approved step (a few output tokens in an existing turn).
 // Pure: no IO, no clock, no model call.
@@ -39,9 +44,14 @@ const ACTION_OF=Object.freeze(Object.fromEntries(Object.entries(MODE_OF).map(([a
 const EVIDENCE_EFFECTS=Object.freeze(['read','trigger']);
 // Evidence capabilities: the diagnostic and GitHub Actions families. Engine capabilities (plan, read_repo, …) are
 // granted by the decision itself, never named as evidence.
-const EVIDENCE_FAMILY=/^(?:diagnostics|github\.actions)\./;
+const EVIDENCE_FAMILY=/^(?:diagnostics|github\.actions|repository|project)\./;
 const isEvidence=c=>!!c&&EVIDENCE_EFFECTS.includes(c.effect)&&EVIDENCE_FAMILY.test(c.id);
-const KEYS=Object.freeze(['v','registry','director','action','restrictions','evidence','gaps']);
+const KEYS=Object.freeze(['v','registry','director','request','action','purpose','restrictions','evidence','gaps']);
+// What the request is FOR. `action` is the authority it needs; `purpose` tells apart requests with the same action,
+// most importantly PROJECT DISCOVERY (explore, assess feasibility, design, plan; no fault, no code yet) from BUG
+// MAINTENANCE (a reported fault that a bounded fix may follow). Discovery never writes.
+export const PURPOSES=Object.freeze(['conversation','investigation','diagnostics','discovery','maintenance','change']);
+const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const NOT_LETTER='(?![\\p{L}\\p{N}])',START='(?<![\\p{L}\\p{N}])';
 const isObject=o=>!!o&&typeof o==='object'&&!Array.isArray(o);
 function fail(code){const e=new Error(code);e.code=code;throw e}
@@ -100,10 +110,31 @@ function actionsEvidence(text){
  }
  return [...out];
 }
+// Project discovery (the Reflections benchmark). Discovery words, no reported fault, and either an explicit "no code
+// yet" or no A0 code-change reading. A fault mentioned only inside a "no …"/"without …" constraint ("no fabricated
+// statistics or problems in existing features") is a requirement, not a reported fault.
+const DISCOVERY=new RegExp(START+'(?:discovery|discover|feasibility|roadmap|visual identity|design the experience|'+
+ 'project owner|take ownership|implementation plan|phase 1|phased plan)'+NOT_LETTER+
+ '|ανακαλυψ|εφικτοτητ|σκοπιμοτητ|οδικο χαρτη|πλανο υλοποιησ|σχεδιο υλοποιησ|υπευθυνη του project|υπευθυνος του project|'+
+ 'να αναλαβεις .{0,40}project|αισθητικ|'+START+'(?:anakalyps|efiktotit|skopimotit|plano ylopoiis|plano ulopoiis)','u');
+const NO_CODE=new RegExp(START+'(?:no (?:coding|code|code changes)(?: yet)?|without (?:coding|writing code)|do not (?:code|write code)|'+
+ 'before (?:any )?coding)'+NOT_LETTER+'|οχι (?:αλλαγες στον κωδικα|κωδικα|κωδικας)|χωρις (?:κωδικα|αλλαγες στον κωδικα)|'+
+ 'μην γραψεις κωδικα|'+START+'(?:oxi allages ston kodika|xoris kodika|min grapseis kodika)','u');
+const FAULT=new RegExp(START+'(?:broken|bugs?|failing|fails|failed|errors?|crash\w*|freez\w*|not working|doesn\'t work|regression)'+NOT_LETTER+
+ '|προβλημ|βλαβ|σφαλμ|δεν δουλευ|δεν λειτουργ|χαλασ|κολλα|'+START+'(?:provlim|problim|den doulev|den douleu|xalas)','u');
+const CONSTRAINT=/(?:^|[\s,(])(?:no|without|χωρις|οχι|μην|xoris|oxi)\s[^.!?;\n]{0,90}/gu;
+const OWNERSHIP=new RegExp(START+'(?:take ownership|project owner|phase \\d|later phases|coordinate|project memory|track progress)'+NOT_LETTER+
+ '|αναλαβεις|υπευθυνη του project|συντονισμ|παρακολουθηση της προοδου|φασ(?:η|εις)|'+START+'(?:analaveis|syntonism)','u');
+function discoveryReading(text,mode){
+ const fault=FAULT.test(text.replace(CONSTRAINT,' '));
+ const noCode=NO_CODE.test(text);
+ const discovery=DISCOVERY.test(text)&&!fault&&(noCode||mode!=='code_change');
+ return {discovery,evidence:discovery?['repository.explore',...(OWNERSHIP.test(text)?['project.coordinate']:[])]:[]};
+}
 // Evidence ids in registry order, for stable comparison.
 const ORDER=['diagnostics.data_health.read_report','diagnostics.data_health.run','diagnostics.app_inspection.read_report',
  'diagnostics.app_inspection.run','github.actions.list_runs','github.actions.read_jobs','github.actions.read_logs',
- 'github.actions.rerun'];
+ 'github.actions.rerun','repository.explore','project.coordinate'];
 const sortEvidence=ids=>[...new Set(ids)].sort((a,b)=>(ORDER.indexOf(a)+1||99)-(ORDER.indexOf(b)+1||99)||(a<b?-1:a>b?1:0));
 // A capability the request needs but the Director cannot use now: an explicit, typed gap.
 function gapsFor(directorId,ids){
@@ -117,17 +148,24 @@ function gapsFor(directorId,ids){
 
 // ---------------------------------------------------------------------------------------------------
 // The deterministic reader. Fails closed on an unknown Director.
-export function readIntent(message,{directorId}={}){
+// `requestId` is the server's id of the authenticated owner request this message came from: the intent is bound to it,
+// so an intent read from one request can never be used for another one (decisionMismatch, buildContract).
+export function readIntent(message,{directorId,requestId}={}){
  const d=registryDirector(directorId);
  if(!d)fail('director_unknown');
+ if(typeof requestId!=='string'||!UUID.test(requestId))fail('request_invalid');
  const text=normalizeMessage(message);
  const mode=lunaMode(message);
  const restrictions=requestRestrictions(message);
  // A0 grants diagnostics only to a read-only request; the evidence reading follows the same rule, so the intent
  // never names a run the A0 decision would not perform.
  const kinds=mode==='read_only'?diagnosticKinds(message):[];
- const evidence=sortEvidence([...diagnosticEvidence(text,kinds),...actionsEvidence(text)]);
- const intent=deepFreeze({v:INTENT_VERSION,registry:REGISTRY_VERSION,director:d.id,action:ACTION_OF[mode],
+ const found=discoveryReading(text,mode);
+ const evidence=sortEvidence([...diagnosticEvidence(text,kinds),...actionsEvidence(text),...found.evidence]);
+ const purpose=found.discovery?'discovery':mode==='code_change'?'change':mode==='maintenance'?'maintenance':
+  mode==='conversation'?'conversation':kinds.length?'diagnostics':'investigation';
+ const intent=deepFreeze({v:INTENT_VERSION,registry:REGISTRY_VERSION,director:d.id,request:requestId.toLowerCase(),
+  action:ACTION_OF[mode],purpose,
   restrictions:{repository:restrictions.repository,paths:[...restrictions.paths],noMerge:restrictions.noMerge,
    unresolved:[...restrictions.unresolved]},
   evidence,gaps:gapsFor(d.id,evidence)});
@@ -143,6 +181,11 @@ export function validateIntent(intent){
  if(intent.registry!==REGISTRY_VERSION)return no('intent_registry_version');
  if(!registryDirector(intent.director))return no('director_unknown');
  if(!ACTIONS.includes(intent.action))return no('intent_action');
+ if(typeof intent.request!=='string'||!UUID.test(intent.request))return no('intent_request');
+ if(!PURPOSES.includes(intent.purpose))return no('intent_purpose');
+ const r=intent.restrictions;
+ if(!isObject(r)||typeof r.repository!=='boolean'||typeof r.noMerge!=='boolean'||!Array.isArray(r.paths)||!Array.isArray(r.unresolved))
+  return no('intent_restrictions');
  if(!Array.isArray(intent.evidence)||new Set(intent.evidence).size!==intent.evidence.length)return no('intent_evidence');
  for(const id of intent.evidence){
   const c=typeof id==='string'?registryCapability(id):null;
@@ -167,8 +210,9 @@ export function proposalVocabulary(directorId){
 export function proposalInstruction(directorId){
  const vocabulary=proposalVocabulary(directorId);
  return '\n\nINTENT LINE (for the server only; never shown; grants nothing). After your reply, write exactly one final line: '+
-  PROPOSAL_MARKER+' {"action":"<'+ACTIONS.join('|')+'>","evidence":[<ids>]} '+
-  'where action is what the owner asked for in this message, and evidence lists only the ids below that are needed '+
+  PROPOSAL_MARKER+' {"action":"<'+ACTIONS.join('|')+'>","purpose":"<'+PURPOSES.join('|')+'>","evidence":[<ids>]} '+
+  'where action is what the owner asked for in this message, purpose is discovery for exploring or planning a project '+
+  'and maintenance only for a reported fault, and evidence lists only the ids below that are needed '+
   'to answer it, whether or not you can use them now: '+(vocabulary.length?vocabulary.join(', '):'(none)')+'.';
 }
 // Strip every marker line from the reply and parse the final one. A marker anywhere but the final non-empty line, more
@@ -187,13 +231,15 @@ export function extractProposal(reply){
  if(!raw||raw.length>PROPOSAL_MAX)return out(null,'proposal_size');
  let value;
  try{value=JSON.parse(raw)}catch(_){return out(null,'proposal_json')}
- if(!isObject(value)||Object.keys(value).some(k=>!['action','evidence'].includes(k))||!Object.hasOwn(value,'action'))
+ if(!isObject(value)||Object.keys(value).some(k=>!['action','purpose','evidence'].includes(k))||!Object.hasOwn(value,'action'))
   return out(null,'proposal_fields');
  if(!ACTIONS.includes(value.action))return out(null,'proposal_action');
+ if(value.purpose!==undefined&&!PURPOSES.includes(value.purpose))return out(null,'proposal_purpose');
  const evidence=value.evidence===undefined?[]:value.evidence;
  if(!Array.isArray(evidence)||evidence.length>8||evidence.some(id=>typeof id!=='string'||id.length>64)||
   new Set(evidence).size!==evidence.length)return out(null,'proposal_evidence');
- return out(Object.freeze({action:value.action,evidence:Object.freeze([...evidence])}),'parsed');
+ return out(Object.freeze({action:value.action,...(value.purpose!==undefined?{purpose:value.purpose}:{}),
+  evidence:Object.freeze([...evidence])}),'parsed');
 }
 
 // ---------------------------------------------------------------------------------------------------
@@ -207,8 +253,8 @@ export function reconcile(intent,proposal){
  const done=v=>deepFreeze({...v,suggested:[...v.suggested],ownerRequired:[...v.ownerRequired],gaps:[...v.gaps]});
  if(proposal===null||proposal===undefined)return done({...base,proposal:{status:'absent'}});
  const reject=reason=>done({...base,proposal:{status:'rejected',reason}});
- if(!isObject(proposal)||Object.keys(proposal).some(k=>!['action','evidence'].includes(k))||!ACTIONS.includes(proposal.action)||
-  !Array.isArray(proposal.evidence))return reject('proposal_invalid');
+ if(!isObject(proposal)||Object.keys(proposal).some(k=>!['action','purpose','evidence'].includes(k))||!ACTIONS.includes(proposal.action)||
+  (proposal.purpose!==undefined&&!PURPOSES.includes(proposal.purpose))||!Array.isArray(proposal.evidence))return reject('proposal_invalid');
  const d=registryDirector(intent.director);
  // Fail closed on the first id that is not a registered evidence capability of this Director.
  for(const id of proposal.evidence){
@@ -221,12 +267,15 @@ export function reconcile(intent,proposal){
  const proposed=sortEvidence(proposal.evidence);
  const extra=proposed.filter(id=>!intent.evidence.includes(id));
  const executable=id=>check(d.id,id).allowed;
+ // Discovery never writes: a proposal that reads the request as discovery narrows a write action to investigate.
+ const proposedAction=proposal.purpose==='discovery'&&rank(proposal.action)>rank('investigate')?'investigate':proposal.action;
  return done({...base,
-  proposal:{status:'accepted',action:proposal.action,evidence:proposed},
+  proposal:{status:'accepted',action:proposal.action,...(proposal.purpose!==undefined?{purpose:proposal.purpose}:{}),evidence:proposed},
   agreement:{action:proposal.action===intent.action,
+   purpose:proposal.purpose===undefined?null:proposal.purpose===intent.purpose,
    evidence:proposed.length===intent.evidence.length&&proposed.every(id=>intent.evidence.includes(id))},
   // Narrowing only: a wider proposal never raises the action.
-  narrowedAction:rank(proposal.action)<rank(intent.action)?proposal.action:intent.action,
+  narrowedAction:rank(proposedAction)<rank(intent.action)?proposedAction:intent.action,
   // Retrieval the owner did not ask for: offered, never granted. A trigger always needs the owner.
   suggested:extra.filter(id=>executable(id)&&registryCapability(id).effect==='read'),
   ownerRequired:extra.filter(id=>executable(id)&&registryCapability(id).effect==='trigger'),
@@ -247,9 +296,59 @@ export function gapNotice(gaps){
  if(!labels.length)return '';
  return 'Δεν μπορώ ακόμη '+labels.join(', ')+'· η δυνατότητα δεν είναι ενεργή.';
 }
-// The deterministic action as the A0 mode: the dual-write check that the intent and the stored decision agree.
-export function intentMatchesDecision(intent,decision){
- if(validateIntent(intent).valid!==true||!isObject(decision))return false;
- if(decision.basis==='director_route')return intent.action==='converse'&&decision.mode==='code_change';
- return MODE_OF[intent.action]===decision.mode;
+// The binding check between an intent and an A0 decision (or a narrowed one, see narrowDecision). Returns null when
+// they belong together, else the first reason. Same action is NOT enough: the intent must come from the same owner
+// request (when `requestId` is given), and carry exactly the decision's restrictions: protected paths, noMerge and a
+// repository-wide restriction. A discovery intent never goes with a writing decision.
+const NARROWED=new WeakMap();
+const samePaths=(a,b)=>Array.isArray(a)&&Array.isArray(b)&&a.length===b.length&&[...a].sort().every((p,i)=>p===[...b].sort()[i]);
+export function decisionMismatch(intent,decision,binding={}){
+ const v=validateIntent(intent);
+ if(!v.valid)return v.reason;
+ if(!isObject(decision)||typeof decision.writes!=='boolean'||!Array.isArray(decision.protectedPaths))return 'decision_invalid';
+ if(Object.hasOwn(binding||{},'requestId')&&(typeof binding.requestId!=='string'||intent.request!==binding.requestId.toLowerCase()))
+  return 'intent_request_mismatch';
+ // A narrower mode than the intent's action is accepted only for the decision narrowDecision() produced from THIS
+ // intent in this process: never for a read-only decision of another request.
+ const narrowedFrom=NARROWED.get(decision)===intent&&ACTION_OF[decision.mode]!==undefined&&
+  rank(ACTION_OF[decision.mode])<rank(intent.action)&&!decision.writes;
+ const sameMode=decision.basis==='director_route'?
+  intent.action==='converse'&&(decision.mode==='code_change'||(decision.mode==='conversation'&&!decision.writes)):
+  MODE_OF[intent.action]===decision.mode||narrowedFrom;
+ if(!sameMode)return 'intent_decision_mismatch';
+ const r=intent.restrictions;
+ if(!samePaths(r.paths,decision.protectedPaths)||r.noMerge!==(decision.noMerge===true))return 'intent_restrictions_mismatch';
+ if(r.repository&&(!['read_only','conversation'].includes(decision.mode)||decision.writes))return 'intent_restrictions_mismatch';
+ if(intent.purpose==='discovery'&&decision.writes)return 'intent_discovery_with_writes';
+ return null;
+}
+export function intentMatchesDecision(intent,decision,binding){
+ return decisionMismatch(intent,decision,binding)===null;
+}
+
+// ---------------------------------------------------------------------------------------------------
+// How narrowing changes EXECUTION once activated (A1.4+). Inert in A1.2: nothing calls it in production.
+// It turns an A0 decision into the decision that is stored and enforced, using:
+//  1. the deterministic intent, BEFORE the reply turn: a discovery intent never writes, so a discovery request that A0
+//     read as code_change or maintenance becomes read_only: no Developer hand-off, no task-planning turn, a read-only
+//     discovery mission instead (the Reflections benchmark: no more planning turns that end in "no fault found");
+//  2. the reconciled model proposal, AFTER the reply turn and BEFORE any hand-off: a narrower action replaces the
+//     decision's mode and removes writes (converse → conversation; investigate → read_only). A planning turn and a
+//     task are then never started. A wider or rejected proposal changes nothing.
+// It only ever narrows: writes can turn false, never true; protected paths, noMerge and the basis are kept.
+export function narrowDecision(decision,intent,reconciled=null){
+ if(!isIssued(intent))fail('intent_not_issued');
+ const why=decisionMismatch(intent,{...decision,writes:false});
+ if(why&&why!=='intent_discovery_with_writes')fail(why);
+ if(reconciled!==null&&(!isObject(reconciled)||reconciled.intent!==intent))fail('reconciled_intent_mismatch');
+ let action=ACTION_OF[decision.mode];
+ if(intent.purpose==='discovery'&&rank(action)>rank('investigate'))action='investigate';
+ const proposed=reconciled?.proposal?.status==='accepted'?reconciled.narrowedAction:null;
+ if(proposed&&rank(proposed)<rank(action))action=proposed;
+ if(action===ACTION_OF[decision.mode]&&!(intent.purpose==='discovery'&&decision.writes))return decision;
+ const narrowed={...decision,mode:MODE_OF[action],writes:false};
+ delete narrowed.finding;
+ const result=Object.freeze({...narrowed,protectedPaths:Object.freeze([...decision.protectedPaths])});
+ NARROWED.set(result,intent);
+ return result;
 }

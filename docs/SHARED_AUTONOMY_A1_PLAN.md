@@ -169,6 +169,13 @@ What was built, and how it differs from the sketch below (which is kept for the 
   - updated A1.1 tests;
   - 10 mutations of the new safeguards, all caught.
 - **Behaviour, prompts and goldens are unchanged.** Nothing imports the modules, and nothing is stored or deployed.
+- **Review of commit 5301482.**
+  - The intent is bound to its `request` and to the decision's protected paths, noMerge and repository restriction
+    (`decisionMismatch`), with negative tests for same-action pairs.
+  - `purpose` separates project discovery from bug maintenance (the Reflections benchmark).
+  - `narrowDecision` defines how narrowing changes execution once activated, and is inert.
+  - Registry additions, both planned: `repository.explore` (A2, with a bounded interface) and `project.coordinate`
+    (A3).
 - **Activating the model reader is a separate owner decision.** It costs a few output tokens in an existing turn,
   with no new call. It records only: its suggestions are never granted.
 
@@ -208,6 +215,8 @@ instead of loose regex flags, without letting the model grant anything.
     retry or redo the parent's `subject.mission`;
   - (A1.2 requirement) the trigger rules of `validateContract`: read-only mode, owner_message basis, matching
     retrieval.
+  - (A1.2 review) the stored decision is the A0 decision narrowed by the intent (`narrowDecision`); the guard refuses a
+    contract whose writes exceed the A0 decision of the same row.
 - **Rollout:** apply after A1.1. It is inert until a writer emits `policy.contract`. **Rollback:** re-apply the v1
   SQL file.
 

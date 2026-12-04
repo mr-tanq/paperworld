@@ -69,6 +69,13 @@ const CATALOGUE=[
   summary:'Read the jobs and step conclusions of one workflow run.'},
  {id:'github.actions.read_logs',requiresProject:true,status:'planned',effect:'read',phase:'A2',
   summary:'Read a bounded, redacted excerpt of one job log.'},
+ // Project discovery (Reflections benchmark). Bounded exploration of the WHOLE allowed repository tree replaces the
+ // fixed per-category sample (README.md, package.json and one model file) that discovery requests get today (A2).
+ {id:'repository.explore',requiresProject:true,status:'planned',effect:'read',phase:'A2',
+  summary:'Explore the allowed repository tree: list, search and read selected files within fixed caps.'},
+ // Durable multi-stage project coordination: one owner-approved project, several stages and missions over time (A3).
+ {id:'project.coordinate',requiresProject:true,status:'planned',effect:'trigger',phase:'A3',
+  summary:'Coordinate a multi-stage project: durable stages, owner checkpoints, follow-up missions.'},
  // Starting or re-running a GitHub workflow is a TRIGGER, never part of retrieving evidence. No executor and no
  // roadmap phase: it needs its own owner decision (credentials with actions:write, rate limits) before it is planned.
  {id:'github.actions.rerun',requiresProject:true,status:'unavailable',effect:'trigger',phase:'owner_decision',
@@ -85,6 +92,7 @@ const CATALOGUE=[
 ];
 const CODING=['plan','read_repo','write_branch','run_tests','draft_pr'];
 const ACTIONS_READ=['github.actions.list_runs','github.actions.read_jobs','github.actions.read_logs'];
+const PROJECT=['repository.explore','project.coordinate'];
 const DIAGNOSTICS=['diagnostics.data_health.read_report','diagnostics.data_health.run',
  'diagnostics.app_inspection.read_report','diagnostics.app_inspection.run'];
 
@@ -95,9 +103,9 @@ const DIRECTORS=[
  // routeGrantsWrites mirrors ownerAuthority() (A0): a Director or Matt route keeps Joey's standing pre-L18 hand-off
  // authorisation; Luna's conversation never codes. Changing it is an authority change and needs owner review.
  {id:'listening-director',role:'Luna',uiProject:'workshop',project:'listening',private:false,routeGrantsWrites:false,
-  capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun']},
+  capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,routeGrantsWrites:true,
-  capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun']},
+  capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
@@ -211,7 +219,38 @@ function only(request,keys){
  if(!request||typeof request!=='object'||Array.isArray(request))fail('capability_request_invalid');
  for(const k of Object.keys(request))if(!keys.includes(k))fail('capability_request_field:'+k);
 }
+// Bounded repository exploration (A2, Reflections benchmark). Paths are relative and must lie inside the project's
+// allowed paths or READ_ALSO; the reader returns at most maxFiles files and maxBytes in total.
+const EXPLORE=freeze({maxFiles:40,maxBytesPerFile:20000,maxBytes:200000,maxEntries:2000,maxQueryLength:80});
+const REL_PATH=/^(?!.*\.\.)(?!\/)[A-Za-z0-9_.\-/]{1,160}$/;
+// Reading is wider than writing, but still fixed: the write-allowed paths plus the project's top-level documents.
+const READ_ALSO=freeze(['README.md','package.json','index.html','docs/']);
+const inside=(path,allowed)=>allowed.some(a=>{const p=a.replace(/\/+$/,'');return path===p||path.startsWith(p+'/')});
 export const READ_ONLY_INTERFACES=freeze({
+ 'repository.explore':freeze({
+  method:'GET',host:'api.github.com',resource:'/repos/{repository}/git/trees/{ref} and /repos/{repository}/contents/{path}',
+  executor:null,
+  // mode 'tree': list the allowed tree (entries capped); 'read': read up to maxFiles named files inside allowed paths;
+  // 'search': a plain-text query over the listed tree's paths and the files already read (no code-search API).
+  normalize(request={},project){
+   only(request,['mode','paths','query']);
+   if(!project||!Array.isArray(project.allowedPaths))fail('capability_request_project');
+   if(!['tree','read','search'].includes(request.mode))fail('capability_request_mode');
+   if(request.mode==='tree'){if(request.paths!==undefined||request.query!==undefined)fail('capability_request_shape');return freeze({mode:'tree'})}
+   if(request.mode==='search'){
+    if(request.paths!==undefined||typeof request.query!=='string'||!request.query.trim()||request.query.length>EXPLORE.maxQueryLength||
+     /[\u0000-\u001f]/.test(request.query))fail('capability_request_query');
+    return freeze({mode:'search',query:request.query.trim()});
+   }
+   if(request.query!==undefined||!Array.isArray(request.paths)||!request.paths.length||request.paths.length>EXPLORE.maxFiles||
+    new Set(request.paths).size!==request.paths.length)fail('capability_request_paths');
+   for(const path of request.paths)if(typeof path!=='string'||!REL_PATH.test(path)||!inside(path,[...project.allowedPaths,...READ_ALSO]))
+    fail('capability_request_path');
+   return freeze({mode:'read',paths:freeze([...request.paths].sort())});
+  },
+  result:freeze({fields:freeze(['path','sha','excerpt','truncated']),maxItems:EXPLORE.maxFiles,maxBytes:EXPLORE.maxBytes,
+   maxBytesPerFile:EXPLORE.maxBytesPerFile,maxEntries:EXPLORE.maxEntries,trust:'untrusted_evidence'})
+ }),
  'github.actions.list_runs':freeze({
   method:'GET',host:'api.github.com',resource:'/repos/{repository}/actions/runs',executor:null,
   normalize(request={}){
@@ -253,6 +292,7 @@ export const READ_ONLY_INTERFACES=freeze({
  })
 });
 export const READ_ONLY_LIMITS=LIMITS;
+export const EXPLORE_LIMITS=EXPLORE;
 // Shape a future read-only call for a Director, without performing it. Fails closed for an unknown capability, a
 // Director that does not hold it, a Director without an engine project, or a malformed request. A capability that
 // is only planned is described ({executable:false}); it is never performed here or anywhere else.
@@ -266,5 +306,5 @@ export function describeReadOnlyCall(directorId,capabilityId,request){
  if(!d.project)fail('director_without_project');
  const i=READ_ONLY_INTERFACES[capabilityId];
  return freeze({capability:capabilityId,director:d.id,repository:d.project.repository,method:i.method,host:i.host,
-  request:i.normalize(request),executable:isExecutable(capabilityId)&&typeof i.executor==='function'});
+  request:i.normalize(request,d.project),executable:isExecutable(capabilityId)&&typeof i.executor==='function'});
 }

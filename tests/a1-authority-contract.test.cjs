@@ -41,7 +41,7 @@ const OWNER='1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9';
 const subject={owner:OWNER,mission:RID};
 // The server's context for one owner message: the deterministic intent (A1.2) and the authenticated subject.
 const ctx=(message,directorId,basis,extra={})=>({directorId,provenance:owner(basis),subject,
- intent:readIntent(message,{directorId}),...extra});
+ intent:readIntent(message,{directorId,requestId:RID}),...extra});
 function contractFor(message,directorId,routed){
  const decision=ownerAuthority(message,{directorId,routed});
  return {decision,contract:C.buildContract(decision,ctx(message,directorId,decision.basis))};

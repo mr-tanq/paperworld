@@ -420,6 +420,47 @@ tested:
   - updated A1.1 tests;
   - 10 mutations of the new safeguards, each caught.
 
+**Review of commit 5301482: the intent is bound to its request and restrictions.**
+- The same action is not enough. The intent carries the `request` id it was read from. `decisionMismatch()` refuses
+  the pair unless:
+  - the protected paths are equal;
+  - `noMerge` is equal;
+  - a repository-wide restriction goes only with a non-writing read-only or conversation decision;
+  - a discovery intent goes only with a non-writing decision.
+- `buildContract` also requires `intent.request` to equal the provenance `requestId`.
+- Negative tests use pairs of requests with the same action and different restrictions, in English, Greek and
+  Greeklish, both ways, plus the same message read for another request.
+- A repository-wide restriction and a diagnostics request produce **identical** v1 decisions. Only the request
+  identity tells them apart, and it is tested.
+
+**Purpose: project discovery is not bug maintenance.** The intent has a `purpose`:
+- `discovery`: explore, assess feasibility, design or plan; no reported fault; "no code yet" or no A0 code-change
+  reading;
+- `maintenance`: a reported fault;
+- also `change`, `diagnostics`, `investigation` and `conversation`.
+
+A fault named only inside a "no …" or "without …" constraint is a requirement, not a reported fault. Discovery needs
+`repository.explore` (planned, A2) and, when the owner hands over a project in phases, `project.coordinate`
+(planned, A3). Both are typed gaps until those stages exist.
+
+**How narrowing changes execution once activated** (`narrowDecision`, inert and tested). The stored and enforced
+decision is the A0 decision narrowed in two places:
+1. **Before the reply turn, by the deterministic intent.** A discovery request that A0 read as code_change or
+   maintenance becomes `read_only` with no writes. Luna then gets no Developer hand-off, no maintenance prompt and no
+   task-planning turn: a read-only discovery mission runs instead, with `repository.explore` once A2 implements it.
+2. **After the reply turn, before any hand-off, by the reconciled model proposal.** A narrower action replaces the
+   mode and removes writes. `converse` becomes conversation, and `investigate`, or the `discovery` purpose, becomes
+   read_only. The planning turn and the task are then never started, which also saves that AI turn. A wider or
+   rejected proposal changes nothing.
+3. **What the owner sees.**
+   - Gaps are added as the server-worded `gapNotice`.
+   - `suggested` retrievals and `ownerRequired` triggers become explicit offers. Acting on one needs a new owner
+     message, which is a new request with its own decision.
+4. **What is stored.** The contract is built from the narrowed decision. `decisionMismatch` accepts a narrower mode
+   only for the decision that `narrowDecision` produced from that same intent in the same process; a copy or another
+   request's read-only decision is refused. Writes can only turn false. Protected paths, noMerge and the basis are
+   kept.
+
 **Inactive.**
 - No production file imports the registry, the contract or the intent (tested), and nothing is stored.
 - The reply prompt is unchanged: no server path emits or reads the intent line (tested), and the golden baselines
@@ -485,6 +526,25 @@ search within allowed paths, and the history of the cited file. Every packet rec
 files, bytes and calls. Discovery reuses the L18 investigation missions and the L4/L6.1 verified ingestion. There is
 no shell, checkout or write.
 
+**Reflections benchmark (owner, 2026-12-04; long-term acceptance).** The owner asked Luna to own Reflections, a
+listening-recap feature: project discovery, data feasibility, visual design and a phased roadmap, explicitly with no
+code yet. Production produced:
+- four read-only missions: two completed and two failed (`investigation_unavailable`);
+- the completed ones read only `README.md`, `package.json` and `js/warmup-setlist-model.js`, the fixed sample;
+- three unnecessary task-planning turns, because A0 read the English request as maintenance with writes;
+- no meaningful discovery.
+
+A2 must make this request yield relevant, bounded exploration. A1.2 registers `repository.explore` as planned, with a
+bounded interface:
+- `tree`, `read` and `search` modes;
+- at most 40 files, 20 KB per file, 200 KB in total and 2,000 tree entries;
+- reads inside the project's allowed paths plus `README.md`, `package.json`, `index.html` and `docs/`;
+- no `.github/`, no traversal, no input repository, no executor.
+
+Acceptance: for the Reflections request, discovery cites the data sources (listening history, Archive concerts), the
+UI entry points and the existing statistics code, with blob SHAs, and states what data is missing, without inventing
+statistics.
+
 **Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery. A1.1 already
 registers `github.actions.list_runs`, `read_jobs` and `read_logs` as planned, with bounded request interfaces (see
 A1.1 above); A2 implements their executors.
@@ -520,8 +580,19 @@ maintenance plans.
 
 **Depends on.** A1 for the contract and A2 for the evidence.
 
+**Reflections benchmark: durable multi-stage project coordination** (`project.coordinate`, planned in A1.2). A
+project the owner hands over in phases is one durable record, not a series of unrelated chat requests:
+- stages (discovery → design → implementation PRs → reviews), each with its own decision and contract;
+- owner checkpoints between stages, for example approving the roadmap before any code;
+- project memory and actual progress, reported from server records.
+
+A later stage never widens what the owner approved for it. Moving into an implementation stage needs the owner's
+explicit go-ahead, which is a new owner-message basis.
+
 **Acceptance criteria.**
 - Each step has an end-to-end synthetic run on PostgreSQL for both projects.
+- Reflections: phase 1 (discovery) ends in a verified report and a proposed roadmap with no code. Phase 2 starts only
+  after the owner approves, as manageable PRs.
 - No path skips verification.
 - A failed or zero-change agent run is never reported as fixed.
 - Budgets are unchanged.

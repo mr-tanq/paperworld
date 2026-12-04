@@ -2137,3 +2137,23 @@ Findings:
   - goldens byte-identical.
 - Nothing imports the modules and no prompt changed. Turning on the model reader is a later owner decision (a few
   output tokens, no new call).
+
+**A1.2 review fixes (PR #387) and the Reflections benchmark.**
+- Binding:
+  - the intent carries its `request` id;
+  - `decisionMismatch()` checks protected paths, noMerge, the repository restriction and the request, not only the
+    action;
+  - `buildContract` requires `intent.request` to equal the provenance `requestId`;
+  - negative tests cover same-action pairs with different restrictions.
+- `purpose` separates `discovery` from `maintenance`. Discovery never writes.
+- `narrowDecision()` (inert) defines executed narrowing:
+  - deterministic discovery → read_only before the reply turn (no task-planning turn);
+  - a narrower model proposal → applied before any hand-off;
+  - never wider.
+- Reflections (owner benchmark, 2026-12-04):
+  - A0 read the English request as maintenance with writes, which caused three unnecessary task-planning turns;
+  - the read-only missions saw only the fixed 3-file sample, and two failed (`investigation_unavailable`);
+  - registered as typed gaps: `repository.explore` (A2, bounded interface) and `project.coordinate` (A3, durable
+    multi-stage projects);
+  - the fixtures are paraphrased and contain no private owner text.
+

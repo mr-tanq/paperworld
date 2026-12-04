@@ -39,7 +39,7 @@
 // A1.1 added this module and A1.2 extended it, with NO callers in production paths. Nothing is stored, deployed or
 // activated until the SQL guard (A1.3), the binding check in the writers (A1.4) and the execution boundaries exist.
 import {AUTHORITY_VERSION as V1,protectablePath} from './luna-mode.mjs';
-import {isIssued,validateIntent,intentMatchesDecision} from './intent.mjs';
+import {isIssued,validateIntent,decisionMismatch} from './intent.mjs';
 import {REGISTRY_VERSION,director as registryDirector,capability as registryCapability,check} from './capability-registry.mjs';
 
 export const CONTRACT_VERSION=2;
@@ -146,7 +146,8 @@ function grantFor(d,{mode,writes},intent){
 }
 // Lift an A0 decision into a v2 contract. `decision` is ownerAuthority()'s result (or a stored v1 authority);
 // `directorId`, `subject` and `provenance` come from the server's authenticated context; `intent` is the deterministic
-// intent readIntent() issued for the same message and Director (A1.2). A copied, reconciled or hand-made intent is
+// intent readIntent() issued for the same request, message and Director (A1.2). `decision` may be narrowDecision()'s
+// narrower form of the A0 decision. A copied, reconciled or hand-made intent is
 // refused, so model output can never reach the grant. Throws a coded Error on anything unexpected.
 export function buildContract(decision,{directorId,provenance,subject,intent,maxFiles}={}){
  if(!validV1(decision))fail('decision_invalid');
@@ -157,7 +158,10 @@ export function buildContract(decision,{directorId,provenance,subject,intent,max
  const iv=validateIntent(intent);
  if(!iv.valid)fail(iv.reason);
  if(intent.director!==d.id)fail('intent_director_mismatch');
- if(!intentMatchesDecision(intent,decision))fail('intent_decision_mismatch');
+ // Same action is not enough: the restrictions (protected paths, noMerge, repository) must be the decision's own,
+ // and a discovery intent never goes with writes. The request identity is checked below, once provenance is valid.
+ const why=decisionMismatch(intent,decision);
+ if(why)fail(why);
  const contract={v:CONTRACT_VERSION,registry:REGISTRY_VERSION,director:d.id,project:d.project.id,
   repository:d.project.repository,mode:decision.mode,writes:decision.writes,
   capabilities:grantFor(d,decision,intent),
@@ -172,6 +176,9 @@ export function buildContract(decision,{directorId,provenance,subject,intent,max
  if(!isObject(contract.provenance)||contract.provenance.basis!==decision.basis)fail('provenance_basis_mismatch');
  const verdict=validateContract(contract);
  if(!verdict.valid)fail(verdict.reason);
+ // The intent must have been read from THIS owner request: an intent of another request (even with the same action
+ // and restrictions) is refused.
+ if(decisionMismatch(intent,decision,{requestId:contract.provenance.ref.requestId}))fail('intent_request_mismatch');
  return deepFreeze(contract);
 }
 // The v1 view of a v2 contract, for the A0 field that stays enforced. Defined only for the bases v1 knows.
