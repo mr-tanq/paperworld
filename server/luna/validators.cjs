@@ -191,10 +191,14 @@ function evidence(text,facts,turnKind){
  const files=facts.evidence&&Array.isArray(facts.evidence.files)?facts.evidence.files:[];
  const claims=sentences(text).filter(s=>(INSPECTION.test(s)||(turnKind==='investigation_review'&&CONFIRMED.test(s)))&&plain(s));
  if(!claims.length)return r('evidence','no_violation_found',null);
- if(!files.length)return r('evidence','fail',claims.some(s=>INSPECTION.test(s))?'inspection_claim_without_evidence':'confirmed_claim_without_evidence');
+ const runs=Array.isArray(facts.evidence?.diagnosticRuns)?facts.evidence.diagnosticRuns:[];
+ if(!files.length&&!runs.length)return r('evidence','fail',claims.some(s=>INSPECTION.test(s))?'inspection_claim_without_evidence':'confirmed_claim_without_evidence');
  const findings=claims.map(s=>{
   const cited=[...s.matchAll(FILE)].map(m=>m[1]);
-  if(!cited.length)return {verdict:'inconclusive',reason:'claim_specific_evidence_unavailable'};
+  const citedRuns=[...s.matchAll(/(?<!\p{L})(?:run|εκτέλεση)\s*#(\d+)\b/giu)].map(m=>Number(m[1]));
+  if(citedRuns.some(id=>!runs.includes(id)))return {verdict:'fail',reason:'claim_cites_unverified_run'};
+  if(!cited.length)return citedRuns.length?{verdict:'no_violation_found'}:
+   {verdict:'inconclusive',reason:'claim_specific_evidence_unavailable'};
   return cited.every(f=>files.includes(f))?{verdict:'no_violation_found'}:{verdict:'fail',reason:'claim_cites_unread_file'};
  });
  return combine('evidence',findings);

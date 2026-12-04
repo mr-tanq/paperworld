@@ -227,17 +227,19 @@ function createOutcomeLedger({fetcher=globalThis.fetch,secret=process.env.PAPERW
    // was really stored (persisted:true + its id). A failed or skipped save is
    // recorded as not_persisted, never as a link. Once per run; never throws.
    let linking=null;
-   function link({messageId,persisted}={}){
+   function link({messageId,persisted,reviewThread}={}){
     if(linking)return linking;
     linking=(async()=>{
      try{
       if(!(await inserted))return false;
       const q='paperworld_skill_runs_v1?run_id=eq.'+runId+'&result_message_id=is.null';
-      if(persisted!==true||!UUID.test(messageId||'')||!RESULT_KIND[surface]){
+      const kind=surface==='investigation'&&turnKind==='investigation_review'?
+       (reviewThread==='chat'||reviewThread==='delegation'?RESULT_KIND[reviewThread]:null):RESULT_KIND[surface];
+      if(persisted!==true||!UUID.test(messageId||'')||!kind){
        await db(q,'PATCH',{result_link_status:'not_persisted'});return false;
       }
       try{
-       await db(q,'PATCH',{result_message_id:messageId,result_kind:RESULT_KIND[surface],
+       await db(q,'PATCH',{result_message_id:messageId,result_kind:kind,
         result_linked_at:new Date(clock()).toISOString(),result_link_status:'linked'});
        return true;
       }catch(e){

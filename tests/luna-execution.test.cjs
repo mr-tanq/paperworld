@@ -2,7 +2,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {makeMattTaskIntake}=require('../server/v5-matt-task-intake.cjs');
-const {lunaMode,diagnosticKind,missionAcknowledgement}=require('../server/luna/execution.cjs');
+const {lunaMode,diagnosticKinds,missionAcknowledgement}=require('../server/luna/execution.cjs');
 const {FILES}=require('../server/listening-repo-reader.cjs');
 const ownerId='11111111-1111-4111-8111-111111111111';
 const requestId='22222222-2222-4222-8222-222222222222';
@@ -46,13 +46,13 @@ test('only explicit current owner consent authorizes coding, and restrictive lan
  assert.equal(lunaMode('Εγκρίνω αλλαγές κώδικα: διόρθωσε τη λίστα.'),'code_change');
  assert.equal(lunaMode('Authorize code changes: investigate only.'),'read_only');
  assert.equal(lunaMode('Εγκρίνω αλλαγές κώδικα: μην αλλάξεις αρχεία.'),'read_only');
- assert.equal(diagnosticKind('Τρέξε την Υγεία Δεδομένων'),'data_health');
- assert.equal(diagnosticKind('Run the App Inspector'),'app_inspection');
- assert.equal(diagnosticKind('Do not run the App Inspector'),null);
- assert.equal(diagnosticKind('Verify production health for Listening Mirror'),'app_inspection');
- assert.equal(diagnosticKind('Check the data freshness'),'data_health');
+ assert.deepEqual(diagnosticKinds('Τρέξε την Υγεία Δεδομένων'),['data_health']);
+ assert.deepEqual(diagnosticKinds('Run the App Inspector'),['app_inspection']);
+ assert.deepEqual(diagnosticKinds('Do not run the App Inspector'),[]);
+ assert.deepEqual(diagnosticKinds('Verify production health for Listening Mirror'),['app_inspection']);
+ assert.deepEqual(diagnosticKinds('Check the data freshness'),['data_health']);
  assert.equal(lunaMode('Authorize code changes: check production health'),'read_only');
- assert.equal(diagnosticKind('What does App Inspector do?'),null);
+ assert.deepEqual(diagnosticKinds('What does App Inspector do?'),[]);
 });
 test('acknowledgements distinguish durable states, evidence and pending diagnostics',()=>{
  const statuses=['planned','queued','working','reported','failed','verified'];
@@ -65,10 +65,41 @@ test('acknowledgements distinguish durable states, evidence and pending diagnost
  assert.match(missionAcknowledgement({state:'completed',mode:'read_only',
   report:{kind:'app_inspection',diagnosticState:'requested'}}),/Εκκρεμεί επαληθευμένη αναφορά/);
 });
-test('diagnostic boundary reuses trusted reports, authenticates the owner, and dispatches one fixed workflow',async()=>{
+const SMOKE='Θέλω να αναλάβεις εσύ τη διερεύνηση. Χρησιμοποίησε τους διαθέσιμους μηχανισμούς Data Health και App Inspector ή ανάθεσε την απαραίτητη διερεύνηση στον κατάλληλο worker. Θέλω τεκμηριωμένο report, χωρίς αλλαγές στον κώδικα και χωρίς μη εγκεκριμένο κόστος.';
+const BOTH=['data_health','app_inspection'];
+test('the exact Greek smoke request persists both pending diagnostics and never enters task_v1',async()=>{
+ assert.deepEqual(diagnosticKinds(SMOKE),BOTH);
+ assert.deepEqual(diagnosticKinds('Run Data Health and App Inspector without making code changes.'),BOTH);
+ assert.deepEqual(diagnosticKinds('Χρησιμοποίησε Data Health και App Inspector χωρίς να αλλάξεις κώδικα.'),BOTH);
+ assert.deepEqual(diagnosticKinds('Run Data Health, but do not run App Inspector.'),['data_health']);
+ assert.equal(lunaMode(SMOKE),'read_only');
+ let row,requests=0;
+ const intake=makeMattTaskIntake({secret:'sb_secret_synthetic',fetcher:async(url,args)=>{
+  const u=new URL(url);
+  if(u.pathname.endsWith('/paperworld-luna-health')){
+   assert.deepEqual(JSON.parse(args.body),{action:'diagnostic',kinds:BOTH});
+   requests++;
+   return json({state:'pending',statuses:{data_health:'requested',app_inspection:'pending'}});
+  }
+  assert.equal(u.pathname,'/rest/v1/paperworld_autonomous_missions_v5');
+  if(args.method==='POST'){
+   if(row)return new Response(null,{status:409});
+   row=JSON.parse(args.body);
+  }else assert.equal(args.method,'GET');
+  return json([row]);
+ }});
+ const input={ownerId,threadId,requestId,directorId:'listening-director',message:SMOKE,token,
+  modelOutput:JSON.stringify({maxFiles:1,allowedPaths:['js/']})};
+ assert.equal((await intake.submit(input)).state,'verifying');
+ assert.equal((await intake.submit(input)).state,'verifying');
+ assert.equal(row.policy.executionMode,'read_only');
+ assert.equal(row.spec,undefined);
+ assert.equal(requests,1);
+});
+test('both diagnostics share an owner boundary and ingest gate, and each dispatch is durably deduped',async()=>{
  const {createLunaHealth}=await import('../supabase/functions/paperworld-luna-health/index.mjs');
- let cached=false,claimed=false,dispatches=0;
- const calls=[];
+ let cached=false;
+ const claimed=new Set(),dispatches=[],calls=[];
  const service=createLunaHealth({environment:key=>({
   PAPERWORLD_OWNER_ID:ownerId,PAPERWORLD_LUNA_DIAGNOSTICS:'on',
   PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN:'synthetic_actions_token_12345678',
@@ -78,33 +109,40 @@ test('diagnostic boundary reuses trusted reports, authenticates the owner, and d
   const u=new URL(url);
   calls.push(u.hostname);
   if(u.pathname==='/auth/v1/user')return json({id:args.headers.Authorization==='Bearer '+token?ownerId:threadId});
-  if(u.pathname.endsWith('_report_v1'))return json(cached?{kind:'app_inspection',runId:123,checks:[]}:null);
+  if(u.pathname.endsWith('_report_v1')){
+   const kind=JSON.parse(args.body).p_kind;
+   return json(cached?{kind,runId:123,checks:[]}:null);
+  }
   if(u.pathname.endsWith('_begin_ingest_v1'))return json({state:'allowed',known:[]});
+  if(u.pathname.endsWith('_reconcile_diagnostics_v1'))return json(cached?[]:BOTH);
   if(u.pathname.endsWith('_claim_v1')){
-   assert.equal(JSON.parse(args.body).p_owner,ownerId);
-   if(claimed)return json('pending');
-   claimed=true;return json('claimed');
+   const claim=JSON.parse(args.body);
+   assert.equal(claim.p_owner,ownerId);
+   if(claimed.has(claim.p_kind))return json('pending');
+   claimed.add(claim.p_kind);return json('claimed');
   }
   assert.equal(u.hostname,'api.github.com');
-  const path='/repos/mr-tanq/paperworld/actions/workflows/luna-app-inspector.yml';
-  if(u.pathname===path)return json({id:1,path:'.github/workflows/luna-app-inspector.yml',state:'active'});
-  if(u.pathname===path+'/runs')return json({workflow_runs:[]});
-  assert.equal(u.pathname,path+'/dispatches');
+  const match=/^\/repos\/mr-tanq\/paperworld\/actions\/workflows\/(luna-(?:app-inspector|data-health)\.yml)(?:\/(runs|dispatches))?$/.exec(u.pathname);
+  assert.ok(match);
+  if(!match[2])return json({id:1,path:'.github/workflows/'+match[1],state:'active'});
+  if(match[2]==='runs')return json({workflow_runs:[]});
   assert.equal(args.method,'POST');
+  assert.equal(args.headers.Authorization,'Bearer synthetic_actions_token_12345678');
   assert.deepEqual(JSON.parse(args.body),{ref:'main'});
-  dispatches++;
+  dispatches.push(match[1]);
   return new Response(null,{status:204});
  }});
  const request=(bearer=token)=>service.handle(new Request('https://example.invalid/',{
   method:'POST',headers:{Authorization:'Bearer '+bearer},
-  body:JSON.stringify({action:'diagnostic',kind:'app_inspection'})
+  body:JSON.stringify({action:'diagnostic',kinds:BOTH})
  }));
  assert.equal((await request('synthetic_other_owner_123456')).status,403);
  assert.equal(calls.includes('api.github.com'),false);
  const results=await Promise.all([request(),request()]).then(rs=>Promise.all(rs.map(r=>r.json())));
- assert.deepEqual(results.map(r=>r.state).sort(),['pending','requested']);
- assert.equal(dispatches,1);
+ assert.ok(results.every(r=>r.state==='pending'));
+ for(const kind of BOTH)assert.deepEqual(results.map(r=>r.statuses[kind]).sort(),['pending','requested']);
+ assert.deepEqual(dispatches.sort(),['luna-app-inspector.yml','luna-data-health.yml']);
  cached=true;calls.length=0;
- assert.equal((await (await request()).json()).report.runId,123);
+ assert.equal((await (await request()).json()).state,'verified');
  assert.equal(calls.includes('api.github.com'),false);
 });

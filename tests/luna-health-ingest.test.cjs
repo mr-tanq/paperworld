@@ -67,6 +67,10 @@ async function world(o={}){
    stored[b.p_meta.workflow+'#'+b.p_meta.run_id+'#'+b.p_meta.run_attempt]=b.p_meta;
    return j(200,{state:o.dbState||'applied',inspection_id:crypto.randomUUID()});
   }
+  if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_reconcile_diagnostics_v1'){
+   assert.deepEqual(JSON.parse(init.body),{p_owner:OWNER});
+   return j(200,o.pendingDiagnostics||[]);
+  }
   if(url==='https://jrevhzvrgenucuozjowm.supabase.co/rest/v1/rpc/paperworld_luna_pipeline_begin_v1'){
    rpc.push({begin:JSON.parse(init.body)});
    if(o.beginError)return j(400,{message:o.beginError});
@@ -102,7 +106,7 @@ async function world(o={}){
   const p=m[1];
   let r;
   if((r=/^\/actions\/workflows\/([a-z-]+\.yml)$/.exec(p)))return j(200,{id:WF[r[1]].id,path:'.github/workflows/'+r[1],state:'active',...(o.workflow||{})});
-  if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&status=success&per_page=5$/.exec(p)))return j(200,{workflow_runs:runs[r[1]]});
+  if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&status=success&per_page=([15])$/.exec(p)))return j(200,{workflow_runs:runs[r[1]].slice(0,Number(r[2]))});
   if((r=/^\/actions\/workflows\/([a-z-]+\.yml)\/runs\?branch=main&event=schedule&per_page=3$/.exec(p))){
    if(o.scheduleListError)return j(500,{});
    return j(200,{workflow_runs:(o.scheduled||runs)[r[1]]||[]});
@@ -347,8 +351,8 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
  assert.equal([...src.matchAll(/method:'POST'/g)].length,2,'only database RPCs and the fixed workflow dispatch');
  assert.deepEqual([...src.matchAll(/rpc\((?:b|budget\(LIMITS\.finishMs\)),\s*'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1',
-  'paperworld_luna_diagnostic_claim_v1','paperworld_luna_diagnostic_report_v1','paperworld_luna_ingest_v1','paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1']);
- assert.equal([...src.matchAll(/rpc\(/g)].length,9,'the helper and eight allowlisted RPC calls');
+  'paperworld_luna_diagnostic_claim_v1','paperworld_luna_diagnostic_report_v1','paperworld_luna_ingest_v1','paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1','paperworld_luna_reconcile_diagnostics_v1']);
+ assert.equal([...src.matchAll(/rpc\(/g)].length,10,'the helper and nine allowlisted RPC calls');
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');
@@ -584,4 +588,14 @@ test('fix 5 — a "successful" scheduled run without artifact: the real job conc
  // with an artifact present the jobs are not consulted
  w=await world({...bothScheduled(),jobs:['skipped']});b=await (await w.scheduledCall()).json();
  assert.equal(b.data_health,'stored');assert.ok(!w.calls.some(c=>c.url.includes('/jobs?')));
+});
+
+test('L18 scheduled reconciliation verifies a pending on-demand report within the existing attempt',async()=>{
+ const w=await world({env:{PAPERWORLD_LUNA_DIAGNOSTICS:'on'},pendingDiagnostics:['app_inspection'],
+  runs:{[DH]:[],[INSPECTOR]:[run(INSPECTOR,9202)]},scheduled:{[DH]:[],[INSPECTOR]:[]}});
+ const r=await (await w.scheduledCall()).json();
+ assert.equal(r.app_inspection,'not_started','the L6.1 schedule record still describes scheduled runs');
+ assert.equal(w.gate.length,1);
+ assert.deepEqual(w.rpc.map(x=>[x.p_meta.workflow,x.p_meta.event]),[[INSPECTOR,'workflow_dispatch']]);
+ assert.ok(w.calls.every(c=>!c.url.endsWith('/dispatches')),'reconciliation never spends another run');
 });

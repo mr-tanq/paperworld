@@ -24,7 +24,8 @@ CREATE TABLE public.paperworld_agent_messages(id uuid PRIMARY KEY,thread_id uuid
 \ir ../../sql/paperworld_luna_pipeline_v1.sql
 
 -- Minimal mission shape for the L18 trigger; Task Engine itself has its own integration suite.
-CREATE TABLE public.paperworld_autonomous_missions_v5(id int PRIMARY KEY,policy jsonb NOT NULL,engine text);
+CREATE TABLE public.paperworld_autonomous_missions_v5(id int PRIMARY KEY,policy jsonb NOT NULL,engine text,
+ owner_id uuid,project_id text,status text,report jsonb,created_at timestamptz not null default now(),updated_at timestamptz);
 \ir ../../sql/paperworld_luna_execution_v1.sql
 \ir ../../sql/paperworld_luna_execution_v1.sql
 
@@ -359,7 +360,7 @@ DO $$ DECLARE o uuid:='11111111-1111-4111-8111-111111111111'; BEGIN
  ASSERT public.paperworld_luna_diagnostic_claim_v1(o,'app_inspection')='unavailable';
  ASSERT NOT has_function_privilege('authenticated','public.paperworld_luna_diagnostic_claim_v1(uuid,text)','EXECUTE');
  ASSERT NOT has_function_privilege('anon','public.paperworld_luna_diagnostic_report_v1(uuid,text)','EXECUTE');
- INSERT INTO public.paperworld_autonomous_missions_v5 VALUES(1,'{"executionMode":"read_only"}',NULL);
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,policy,engine) VALUES(1,'{"executionMode":"read_only"}',NULL);
  PERFORM t.raises($q$UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1' WHERE id=1$q$,'luna_read_only_engine_denied');
  PERFORM t.raises($q$UPDATE public.paperworld_autonomous_missions_v5 SET policy='{"executionMode":"task_v1"}' WHERE id=1$q$,'luna_read_only_mode_immutable');
 END $$;

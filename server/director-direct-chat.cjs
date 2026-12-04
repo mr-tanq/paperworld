@@ -23,7 +23,7 @@ const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
-const {lunaMode,diagnosticKind,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
@@ -155,8 +155,10 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
    const isLuna=agentId==='listening-director';
    const readOnly=isLuna&&lunaMode(data.message)==='read_only';
-   const research=readOnly&&(wantsInvestigation(data.message)||diagnosticKind(data.message))?
-    await investigate(intake,{ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token}):null;
+   const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token};
+   const research=readOnly?(await readyInvestigation(intake,investigationInput)||
+    (wantsInvestigation(data.message)||diagnosticKinds(data.message).length?await investigate(intake,investigationInput):null)):null;
+   const review=isReview(research);
    if(readOnly||wantsInvestigation(data.message))canDelegate=false;
    const crow=agentId==='studio-director'?crowContext('chat'):null;
    // Crow resolves references to the owner's own catalogue against curated
@@ -167,13 +169,13 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // L12: the prompt is composed from its logical layers (same bytes as before; see
    // server/director-context/). The composer refuses another Director's context.
    // Luna Skills (OFF by default): direct chat has no explicit task context today, so nothing is selected (fail safe).
-   const luna=agentId==='listening-director'?lunaSkills('chat'):null;
+   const luna=isLuna?lunaSkills(review?'investigation-review':'chat'):null;
    const {text:basePrompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
    const prompt=basePrompt+investigationPrompt(research);
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    // L15: Luna's own reply turn (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
-   if(luna)lunaRun=outcomes.begin({ownerId,surface:'chat',requestKey:data.requestId,model:priced[0].id,prompt,brief:data.message,luna});
+   if(luna)lunaRun=outcomes.begin({ownerId,surface:review?'investigation-review':'chat',requestKey:review?research.missionId:data.requestId,model:priced[0].id,prompt,brief:research?.goal||data.message,luna});
    stage='session_create';
    session=await client.createSession(createSafeSessionConfig({
     model:priced[0].id,gitHubToken:githubToken,probeMinimal:true
@@ -238,7 +240,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    else if(readOnly&&markerPresent)content=missionAcknowledgement({mode:'read_only',state:'unconfirmed'});
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
-   lunaRun?.check({text:lunaText,facts:lunaFacts.reply({executed:['queued','planned'].includes(taskMission?.status)?['task_'+taskMission.status]:[]})});
+   lunaRun?.check({text:lunaText,facts:research?lunaFacts.executionReview(research):lunaFacts.reply({executed:['queued','planned'].includes(taskMission?.status)?['task_'+taskMission.status]:[]})});
    // Crow/Dave tools: strict action lines become structured actions that the
    // owner's own app session executes (never run here, never shown as text).
    const tool=directorActions.extract(agentId,content,{today:require('../js/dave-training-log.js').today(new Date(clock()))});
@@ -255,7 +257,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    }catch(_){persisted=false}
    // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
    run?.link({messageId:data.requestId,persisted});
-   lunaRun?.link({messageId:data.requestId,persisted});
+   lunaRun?.link({messageId:data.requestId,persisted,...(review?{reviewThread:'chat'}:{})});
+   if(review&&persisted)investigationReviewed(intake,{ownerId,threadId:data.threadId,task:research});
    // L15 (OFF by default): this owner message may react to Luna's previous reply. Only once this request was
    // accepted, answered and its reply STORED (its id is the request id) can the database prove the link: that reply
    // directly follows this owner message, which directly follows Luna's linked result. Only a TENTATIVE hint; never

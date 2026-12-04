@@ -6,7 +6,7 @@
 'use strict';
 const {createRepoReader}=require('./listening-repo-reader.cjs');
 const {listeningCategory}=require('./v5-source-fact-worker.cjs');
-const {lunaMode,diagnosticKind}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
@@ -39,49 +39,82 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    Array.isArray(rows[0].live_adapters)&&
    rows[0].live_adapters.includes('copilot_agent');
  }
+ const investigationScope=(ownerId,threadId)=>'owner_id=eq.'+ownerId+'&thread_id=eq.'+threadId+
+  '&project_id=eq.listening&policy->>executionMode=eq.read_only';
+ async function readyInvestigation({ownerId,threadId,message}){
+  if(!configured||![ownerId,threadId].every(x=>UUID.test(x||'')))return null;
+  const since=new Date(Date.now()-86400000).toISOString();
+  const expected=diagnosticKinds(message);
+  const scope=expected.length?'&report->kinds=cs.'+encodeURIComponent(JSON.stringify(expected)):'';
+  const [row]=await query('paperworld_autonomous_missions_v5?'+investigationScope(ownerId,threadId)+scope+
+   '&status=eq.completed&report->>kind=eq.diagnostics&report->>reviewedAt=is.null&updated_at=gte.'+since+
+   '&select=id,goal,status,report&order=updated_at.desc&limit=1');
+  const reports=Object.values(row?.report?.evidence||{});
+  if(row?.report?.verified!==true||!reports.length||reports.some(report=>
+   !(Date.parse(report.generatedAt)>Date.now()-48*3600000)))return null;
+  return {missionId:row.id,goal:row.goal,mode:'read_only',
+   state:row.status,title:'Listening Mirror investigation',report:row.report};
+ }
+ async function investigationReviewed({ownerId,threadId,task}){
+  if(!task||task.report?.kind!=='diagnostics'||task.report.verified!==true||
+   ![ownerId,threadId,task.missionId].every(x=>UUID.test(x||'')))return;
+  await query('paperworld_autonomous_missions_v5?'+investigationScope(ownerId,threadId)+
+   '&id=eq.'+task.missionId+'&status=eq.completed&report->>reviewedAt=is.null','PATCH',
+   {report:{...task.report,reviewedAt:new Date().toISOString()}});
+ }
  // This execution path has no checkout, shell, mutation adapter or GitHub token.
  // A durable claim precedes network reads/diagnostics and prevents request replays.
  async function investigate({ownerId,threadId,requestId,message,token}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
    typeof message!=='string'||!message.trim()||message.length>1200)throw Error('task_identity_invalid');
-  const scope='id=eq.'+requestId+'&owner_id=eq.'+ownerId+'&thread_id=eq.'+threadId+
-   '&project_id=eq.listening&policy->>executionMode=eq.read_only';
-  const base={missionId:requestId,projectId:'listening',mode:'read_only',title:'Listening Mirror investigation'};
+  const scope=investigationScope(ownerId,threadId)+'&id=eq.'+requestId;
+  const kinds=diagnosticKinds(message);
+  const base={missionId:requestId,projectId:'listening',mode:'read_only',title:'Listening Mirror investigation',goal:message};
   const mission=missionSpec({id:requestId,ownerId,threadId,projectId:'listening',goal:message});
+  const initial=kinds.length?'verifying':'working';
+  const read=async()=>{const [row]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report');
+   return row?.goal===message?{...base,state:row.status,report:row.report}:null};
   try{
    const [created]=await query('paperworld_autonomous_missions_v5','POST',{
     id:requestId,owner_id:ownerId,thread_id:threadId,project_id:'listening',goal:message,
-    status:'working',policy:{...mission.policy,executionMode:'read_only'}});
-   if(created?.id!==requestId||created.status!=='working')throw Error('investigation_claim_unconfirmed');
+    status:initial,policy:{...mission.policy,executionMode:'read_only'},
+    ...(kinds.length?{report:{kind:'diagnostics',kinds,verified:false,diagnosticState:'pending'}}:{})});
+   if(created?.id!==requestId||created.status!==initial)throw Error('investigation_claim_unconfirmed');
   }catch(error){
-   const [existing]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report');
-   if(existing?.goal!==message)throw error;
-   return {...base,state:existing.status,report:existing.report};
+   const existing=await read();
+   if(!existing)throw error;
+   return existing;
   }
-  let report,state;
-  try{
-   const kind=diagnosticKind(message);
-   if(kind){
-    if(typeof token!=='string'||!token)throw Error('diagnostic_owner_missing');
+  if(kinds.length){
+   // The mission is durable before invoking the owner-authenticated pipeline.
+   // Lost HTTP responses never justify a second dispatch.
+   if(typeof token!=='string'||!token)throw Error('diagnostic_owner_missing');
+   let unavailable=false;
+   try{
     const res=await fetcher(BASE+'/functions/v1/paperworld-luna-health',{
      method:'POST',redirect:'error',signal:AbortSignal.timeout(49000),
      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-     body:JSON.stringify({action:'diagnostic',kind})
+     body:JSON.stringify({action:'diagnostic',kinds})
     });
-    if(!res?.ok)throw Error('diagnostic_unavailable');
-    const result=await res.json();
-    if(!['verified','requested','pending','unavailable'].includes(result?.state))throw Error('diagnostic_unconfirmed');
-    report={kind,verified:result.state==='verified',diagnosticState:result.state,
-     ...(result.state==='verified'?{evidence:result.report}:{})};
-   }else{
+    unavailable=res?.status===401||res?.status===403||(res?.ok&&(await res.json()).state==='unavailable');
+   }catch(_){}
+   if(unavailable){
+    await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.verifying','PATCH',
+     {status:'failed',report:{kind:'diagnostics',kinds,verified:false,diagnosticState:'unavailable'}});
+   }
+   const existing=await read();
+   if(!existing)throw Error('investigation_result_unconfirmed');
+   return existing;
+  }
+  let report,state;
+  try{
     const category=listeningCategory(message);
     const packet=await createRepoReader({fetcher}).read(category);
     if(packet.readOnly!==true||packet.files.some(file=>! /^[a-f0-9]{40}$/.test(file.sha||'')))
      throw Error('source_unverified');
     report={kind:'static_repository',verified:true,repository:packet.repository,ref:packet.ref,
      files:packet.files.map(({path,sha,lines})=>({path,sha,excerpt:lines.slice(0,1000)}))};
-   }
-   state=report.diagnosticState==='unavailable'?'failed':'completed';
+   state='completed';
   }catch(_){state='failed';report={verified:false,error:'investigation_unavailable'}}
   const [stored]=await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.working','PATCH',
    {status:state,report,updated_at:new Date().toISOString()});
@@ -170,6 +203,6 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    requiredTests:spec.requiredTests,repository:spec.repository,
    autoMerge:false,autoDeploy:false});
  }
- return Object.freeze({available,submit,investigate});
+ return Object.freeze({available,submit,investigate,readyInvestigation,investigationReviewed});
 }
 module.exports=Object.freeze({makeMattTaskIntake});

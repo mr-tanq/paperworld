@@ -23,7 +23,7 @@ const directorContext=require('./director-context/recipes.cjs');
 // Luna Intelligence Stage 1: Luna Skills selector (existing Skills Engine; OFF by default).
 const {lunaSkills}=require('./luna/luna-skills.cjs');
 const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
-const {lunaMode,diagnosticKind,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt}=require('./luna/execution.cjs');
+const {lunaMode,diagnosticKinds,wantsInvestigation,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
@@ -277,9 +277,12 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    }
    const memoryPrompt=formatDirectorMemory(memory)+consultPrompt;
    const readOnly=route==='listening-director'&&lunaMode(data.message)==='read_only';
-   const research=readOnly&&(taskRequested||routeAction==='investigate'||wantsInvestigation(data.message)||diagnosticKind(data.message))?
-    await investigate(codingIntake,{ownerId,threadId:data.threadId,requestId:data.requestId,
-     message:data.message.trim(),token:bearer.slice(7)}):null;
+   const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,
+    message:data.message.trim(),token:bearer.slice(7)};
+   const research=readOnly?(await readyInvestigation(codingIntake,investigationInput)||
+    (taskRequested||routeAction==='investigate'||wantsInvestigation(data.message)||diagnosticKinds(data.message).length?
+     await investigate(codingIntake,investigationInput):null)):null;
+   const review=isReview(research);
    if(research)workProposal=null;
    // A real coding request needs both standing owner consent and a live v1
    // controller. Ordinary Matt conversations retain their previous behavior.
@@ -335,7 +338,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // L12: composed from its logical layers (same bytes as before; server/director-context/).
    // Luna Skills (OFF by default): only an explicit investigate/build routing result selects a skill; an owner-
    // selected target or an 'answer' route has no explicit task and loads nothing.
-   const luna=route==='listening-director'?lunaSkills('delegation',{task:routeAction===null?undefined:routeAction}):null;
+   const luna=route==='listening-director'?lunaSkills(review?'investigation-review':'delegation',{task:review?'investigate':routeAction===null?undefined:routeAction}):null;
    const {text:baseDirectorPrompt}=directorContext.delegation({route,director,replyLanguage:data.replyLanguage,crow,luna,
     memoryText:formatDirectorMemory(memory),consultText:consultPrompt,
     dossier:route==='studio-director'?buildReferenceDossier(data.message,{memoryText:memory.text}).text:'',
@@ -344,18 +347,18 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
    // L15: Luna's report turn (the owner will see MATT's summary of it: result_author 'matt').
-   const lunaRun=luna?outcomes.begin({ownerId,surface:'delegation',requestKey:data.requestId,model,prompt:directorPrompt,brief:data.message,luna}):null;
+   const lunaRun=luna?outcomes.begin({ownerId,surface:review?'investigation-review':'delegation',requestKey:review?research.missionId:data.requestId,model,prompt:directorPrompt,brief:research?.goal||data.message,luna}):null;
    lunaRunRef=lunaRun;
    let report;
    try{report=await turn(route,directorPrompt,crowRun||(lunaRun?.enabled?lunaRun:null));crowRun?.finish('succeeded');lunaRun?.done()}
    catch(e){crowRun?.finish('failed',{errorCode:stage});lunaRun?.fail(stage);throw e}
    // L16: Luna's report against the server's facts (a delegation executes nothing; no repository evidence is read here).
-   lunaRun?.check({text:report,facts:lunaFacts.report()});
+   lunaRun?.check({text:report,facts:research?lunaFacts.executionReview(research):lunaFacts.report()});
    if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
    stage='matt_report';
    let snapshotText='Current team information is unavailable. Do not guess progress.';
    try{snapshotText=JSON.stringify(await teamView.load(ownerId))}catch(_){}
-   const summary=await turn('matt',directorContext.mattSummary({route,director,replyLanguage:data.replyLanguage,
+   const summary=review?report:await turn('matt',directorContext.mattSummary({route,director,replyLanguage:data.replyLanguage,
     dialogue,snapshotText,message:data.message,report}).text+investigationPrompt(research));
    // For Crow, its own response is the source of truth. A second Matt
    // paraphrase can misstate whether Crow worked, confuse Director names or
@@ -369,7 +372,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // Crow's own report saved in Matt's thread under the request id).
    crowRun?.link({messageId:data.requestId,persisted:persisted===true});
    // L15: for Luna the stored message is Matt's summary (Luna is never credited with Matt's words: result_author 'matt').
-   lunaRun?.link({messageId:data.requestId,persisted:persisted===true});
+   lunaRun?.link({messageId:data.requestId,persisted:persisted===true,...(review?{reviewThread:'delegation'}:{})});
+   if(review&&persisted)investigationReviewed(codingIntake,{ownerId,threadId:data.threadId,task:research});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
    let handoffStored=false;

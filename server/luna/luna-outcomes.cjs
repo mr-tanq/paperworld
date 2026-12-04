@@ -135,5 +135,15 @@ const facts=Object.freeze({
  report:()=>({executed:[],repositories:REPOSITORIES,evidence:null}),
  idea:()=>({executed:[],repositories:REPOSITORIES,evidence:null}),
  taskSpec:raw=>({repositories:REPOSITORIES,taskSpec:{raw:typeof raw==='string'?raw:undefined}}),
+ executionReview(task){
+  const report=task?.report;
+  const files=report?.kind==='static_repository'&&report.verified===true?report.files.map(file=>file.path):[];
+  const diagnosticRuns=report?.kind==='diagnostics'?Object.values(report.evidence||{})
+   .map(item=>item.runId).filter(id=>Number.isSafeInteger(id)&&id>0):[];
+  // A verified artifact supports a dated observation only. It never proves
+  // a fix, a current deployment, or the correctness of Luna's interpretation.
+  return {executed:files.length?['read_only_read']:[],repositories:REPOSITORIES,
+   evidence:files.length||diagnosticRuns.length?{files,diagnosticRuns,production:false}:null};
+ },
  review:files=>({executed:['read_only_read'],repositories:REPOSITORIES,evidence:{files:[...files],production:false}})});
 module.exports=Object.freeze({lunaOutcomes,createLunaOutcomes,skillContext,hintKey,ideaBrief,facts,SURFACE,TURN,REPOSITORIES,NOOP_RUN});
