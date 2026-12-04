@@ -8,7 +8,10 @@
 //     registry: 1,                 the Capability Registry version it was checked against
 //     director, project, repository   project scope, taken from the registry (never from input)
 //     mode, writes                 execution mode and write authority (the A0 decision, unchanged)
-//     capabilities: [...]          the granted capabilities: COMPUTED from the registry, the mode and the decision
+//     capabilities: [...]          the granted capabilities: COMPUTED from the registry, the decision and the
+//                                  deterministic intent (A1.2), never requested
+//     subject: {owner, mission}    the authenticated owner and the ROOT mission it belongs to (A1.2); retries and
+//                                  redo keep the root, so a contract can never be moved to another owner or mission
 //     provenance: {basis, ref}     who granted it, with a structured reference (ids only, never free text)
 //     protectedPaths: [...]        owner restrictions (unchanged from A0)
 //     boundaries: {maxFiles, merge, deploy, additionalSpendUsd}   the limits that always apply
@@ -24,12 +27,19 @@
 //     execute capability; a read-only mission carries read capabilities only.
 //  4. Provenance is structured. Each basis has one reference shape. A Luna finding task and an owner draft can never
 //     carry writes.
-//  5. A0 is preserved. The v1 decision is still the enforced field: toV1() of a contract built from an A0 decision is
+//  5. Shapes are not trust. validateContract() checks shapes only. verifyBinding() checks the contract against records
+//     the SERVER fetched (the owner, the mission and the provenance record: request, routine, CI run, finding, draft);
+//     no contract may be activated by a reader that skipped it (A1.2 requirement for A1.4+).
+//  6. Retrieving existing evidence (effect read) and triggering a new workflow run (effect trigger) are separate
+//     capabilities. A trigger is held only by a read-only mission whose basis is the owner's own message.
+//  7. A0 is preserved. The v1 decision is still the enforced field: toV1() of a contract built from an A0 decision is
 //     that decision, byte for byte (dual-write consistency). taskWritesAllowed() is unchanged and refuses a v2 object
 //     placed in policy.authority (fail closed) until the SQL guard for v2 exists (A1.3).
 //
-// A1.1 adds this module with NO callers in production paths. Nothing is stored, deployed or activated.
+// A1.1 added this module and A1.2 extended it, with NO callers in production paths. Nothing is stored, deployed or
+// activated until the SQL guard (A1.3), the binding check in the writers (A1.4) and the execution boundaries exist.
 import {AUTHORITY_VERSION as V1,protectablePath} from './luna-mode.mjs';
+import {isIssued,validateIntent,decisionMismatch} from './intent.mjs';
 import {REGISTRY_VERSION,director as registryDirector,capability as registryCapability,check} from './capability-registry.mjs';
 
 export const CONTRACT_VERSION=2;
@@ -40,13 +50,16 @@ export const BASES=Object.freeze(['owner_message','director_route','routine','ci
 const READ_BASES=Object.freeze(['luna_finding','owner_draft']);
 // The engine capabilities a write mission holds, in a fixed order (a subset when the registry has fewer).
 const WRITE_SET=Object.freeze(['plan','read_repo','write_branch','run_tests','draft_pr']);
-const KEYS=Object.freeze(['v','registry','director','project','repository','mode','writes','capabilities','provenance',
- 'protectedPaths','boundaries','finding']);
+const KEYS=Object.freeze(['v','registry','director','project','repository','mode','writes','capabilities','subject',
+ 'provenance','protectedPaths','boundaries','finding']);
+// Bases that may hold a trigger capability: only the owner's own message starts a new workflow run.
+const TRIGGER_BASES=Object.freeze(['owner_message']);
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ISO=/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 function fail(code){const e=new Error(code);e.code=code;throw e}
 const isObject=o=>!!o&&typeof o==='object'&&!Array.isArray(o);
 const sameKeys=(o,keys)=>isObject(o)&&Object.keys(o).length===keys.length&&keys.every(k=>Object.hasOwn(o,k));
+const validSubject=s=>sameKeys(s,['owner','mission'])&&UUID.test(s.owner)&&UUID.test(s.mission);
 
 // ---------------------------------------------------------------------------------------------------
 // Provenance: one reference shape per basis. Ids only; never free text, never a URL outside the project repository.
@@ -93,12 +106,18 @@ export function validateContract(c){
   if(!r.allowed)return no(r.reason);
  }
  const effects=c.capabilities.map(id=>registryCapability(id).effect);
- if(c.mode==='read_only'&&effects.some(e=>e!=='read'))return no('read_only_with_non_read_capability');
+ if(c.mode==='read_only'&&effects.some(e=>e!=='read'&&e!=='trigger'))return no('read_only_with_non_read_capability');
  if(c.writes&&!effects.includes('write'))return no('writes_without_write_capability');
  if(!c.writes&&effects.some(e=>e==='write'||e==='execute'))return no('write_capability_without_writes');
+ if(effects.includes('trigger')&&c.mode!=='read_only')return no('trigger_outside_read_only');
+ if(effects.includes('trigger')&&!TRIGGER_BASES.includes(c.provenance.basis))return no('trigger_without_owner_basis');
+ // A trigger never comes alone: the pipeline reads the existing report first and runs only when it is missing.
+ for(const id of c.capabilities)if(registryCapability(id).effect==='trigger'&&id.endsWith('.run')&&
+  !c.capabilities.includes(id.slice(0,-4)+'.read_report'))return no('trigger_without_retrieval');
  if(!Array.isArray(c.protectedPaths)||c.protectedPaths.length>16||
   new Set(c.protectedPaths).size!==c.protectedPaths.length||!c.protectedPaths.every(protectablePath))
   return no('protected_paths_invalid');
+ if(!validSubject(c.subject))return no('subject_invalid');
  const b=c.boundaries;
  if(!sameKeys(b,['maxFiles','merge','deploy','additionalSpendUsd'])||!Number.isSafeInteger(b.maxFiles)||b.maxFiles<1||
   b.maxFiles>d.project.maxFiles||!['owner_switch','never'].includes(b.merge)||b.deploy!=='never'||
@@ -116,27 +135,37 @@ function validV1(a){
   MODES.includes(a.mode)&&typeof a.writes==='boolean'&&['owner_message','director_route'].includes(a.basis)&&
   Array.isArray(a.protectedPaths)&&(a.noMerge===undefined||a.noMerge===true);
 }
-// The granted capabilities: computed, never requested. A read-only investigation holds only the read capabilities it
-// needs (the repository, and the diagnostics the owner asked for); a write mission holds the engine set.
-function grantFor(d,{mode,writes},diagnostics){
+// The granted capabilities: computed, never requested. A write mission holds the engine set. A read-only investigation
+// holds read_repo and the evidence capabilities of the DETERMINISTIC intent that the registry implements for the
+// Director: retrieval and, only when the owner's message asked for a new run, the trigger. Evidence that is planned or
+// unavailable is a gap in the intent, never a grant. Other modes hold nothing.
+function grantFor(d,{mode,writes},intent){
  if(writes)return WRITE_SET.filter(id=>d.capabilities.includes(id)&&check(d.id,id).allowed);
  if(mode!=='read_only')return [];
- const wanted=['read_repo',...diagnostics.map(kind=>'diagnostics.'+kind)];
- for(const id of wanted)if(!check(d.id,id).allowed)fail('capability_denied:'+id);
- return wanted;
+ return ['read_repo',...intent.evidence.filter(id=>check(d.id,id).allowed)];
 }
 // Lift an A0 decision into a v2 contract. `decision` is ownerAuthority()'s result (or a stored v1 authority);
-// `directorId` and `provenance` come from the server's authenticated context; `diagnostics` are the kinds the
-// deterministic diagnosticKinds() found in the owner's message. Throws a coded Error on anything unexpected.
-export function buildContract(decision,{directorId,provenance,diagnostics=[],maxFiles}={}){
+// `directorId`, `subject` and `provenance` come from the server's authenticated context; `intent` is the deterministic
+// intent readIntent() issued for the same request, message and Director (A1.2). `decision` may be narrowDecision()'s
+// narrower form of the A0 decision. A copied, reconciled or hand-made intent is
+// refused, so model output can never reach the grant. Throws a coded Error on anything unexpected.
+export function buildContract(decision,{directorId,provenance,subject,intent,maxFiles}={}){
  if(!validV1(decision))fail('decision_invalid');
  const d=registryDirector(directorId);
  if(!d)fail('director_unknown');
  if(!d.project)fail('director_without_project');
- if(!Array.isArray(diagnostics)||diagnostics.some(k=>typeof k!=='string'))fail('diagnostics_invalid');
+ if(!isIssued(intent))fail('intent_not_issued');
+ const iv=validateIntent(intent);
+ if(!iv.valid)fail(iv.reason);
+ if(intent.director!==d.id)fail('intent_director_mismatch');
+ // Same action is not enough: the restrictions (protected paths, noMerge, repository) must be the decision's own,
+ // and a discovery intent never goes with writes. The request identity is checked below, once provenance is valid.
+ const why=decisionMismatch(intent,decision);
+ if(why)fail(why);
  const contract={v:CONTRACT_VERSION,registry:REGISTRY_VERSION,director:d.id,project:d.project.id,
   repository:d.project.repository,mode:decision.mode,writes:decision.writes,
-  capabilities:grantFor(d,decision,[...new Set(diagnostics)]),
+  capabilities:grantFor(d,decision,intent),
+  subject:isObject(subject)?{owner:subject.owner,mission:subject.mission}:subject,
   provenance:isObject(provenance)?{basis:provenance.basis,ref:isObject(provenance.ref)?{...provenance.ref}:provenance.ref}:provenance,
   protectedPaths:[...decision.protectedPaths],
   boundaries:{maxFiles:maxFiles===undefined?d.project.maxFiles:maxFiles,merge:decision.noMerge===true?'never':'owner_switch',
@@ -147,6 +176,9 @@ export function buildContract(decision,{directorId,provenance,diagnostics=[],max
  if(!isObject(contract.provenance)||contract.provenance.basis!==decision.basis)fail('provenance_basis_mismatch');
  const verdict=validateContract(contract);
  if(!verdict.valid)fail(verdict.reason);
+ // The intent must have been read from THIS owner request: an intent of another request (even with the same action
+ // and restrictions) is refused.
+ if(decisionMismatch(intent,decision,{requestId:contract.provenance.ref.requestId}))fail('intent_request_mismatch');
  return deepFreeze(contract);
 }
 // The v1 view of a v2 contract, for the A0 field that stays enforced. Defined only for the bases v1 knows.
@@ -172,6 +204,49 @@ export function inheritContract(parent){
  return deepFreeze(structuredClone(parent));
 }
 export function sameContract(a,b){return canonical(a)===canonical(b)}
+
+// ---------------------------------------------------------------------------------------------------
+// Binding: a valid SHAPE is not trust. Before a stored contract may authorize anything (A1.4+), the reader checks it
+// against records it fetched itself with server credentials, never against the request body, the spec or model output:
+//   trusted.mission  {id, owner, root, director, project}       the stored mission row (root = its own id, or the
+//                                                                original mission of a retry/redo chain)
+//   trusted.source   one record per provenance basis:
+//     owner_message / director_route  {kind:'owner_request', requestId, owner, director, authenticated:true}
+//     routine                         {kind:'routine', routineId, owner, scheduledAt, enabled:true}
+//     ci_initiative                   {kind:'ci_run', initiativeKey, run, repository, owner}
+//     luna_finding                    {kind:'finding', findingId, owner}
+//     owner_draft                     {kind:'draft', missionId, owner}
+// Every id must be EQUAL, and every record must belong to the contract's owner. Never throws.
+const SOURCE={
+ owner_message:{kind:'owner_request',keys:['kind','requestId','owner','director','authenticated'],
+  ok:(s,c)=>s.requestId===c.provenance.ref.requestId&&s.authenticated===true&&s.director===c.director},
+ director_route:{kind:'owner_request',keys:['kind','requestId','owner','director','authenticated'],
+  ok:(s,c)=>s.requestId===c.provenance.ref.requestId&&s.authenticated===true&&s.director===c.director},
+ routine:{kind:'routine',keys:['kind','routineId','owner','scheduledAt','enabled'],
+  ok:(s,c)=>s.routineId===c.provenance.ref.routineId&&s.scheduledAt===c.provenance.ref.scheduledAt&&s.enabled===true},
+ ci_initiative:{kind:'ci_run',keys:['kind','initiativeKey','run','repository','owner'],
+  ok:(s,c)=>s.initiativeKey===c.provenance.ref.initiativeKey&&s.run===c.provenance.ref.run&&s.repository===c.repository},
+ luna_finding:{kind:'finding',keys:['kind','findingId','owner'],ok:(s,c)=>s.findingId===c.provenance.ref.findingId},
+ owner_draft:{kind:'draft',keys:['kind','missionId','owner'],ok:(s,c)=>s.missionId===c.provenance.ref.missionId}
+};
+export function verifyBinding(c,trusted){
+ const no=reason=>Object.freeze({bound:false,reason});
+ const verdict=validateContract(c);
+ if(!verdict.valid)return no(verdict.reason);
+ if(!isObject(trusted)||!sameKeys(trusted,['mission','source']))return no('binding_record_missing');
+ const m=trusted.mission;
+ if(!sameKeys(m,['id','owner','root','director','project'])||![m.id,m.owner,m.root].every(x=>typeof x==='string'&&UUID.test(x)))
+  return no('binding_mission_invalid');
+ if(m.owner!==c.subject.owner)return no('binding_owner_mismatch');
+ if(m.root!==c.subject.mission)return no('binding_mission_mismatch');
+ if(m.director!==c.director||m.project!==c.project)return no('binding_scope_mismatch');
+ const rule=SOURCE[c.provenance.basis];
+ const s=trusted.source;
+ if(!sameKeys(s,rule.keys)||s.kind!==rule.kind)return no('binding_source_kind');
+ if(s.owner!==c.subject.owner)return no('binding_source_owner_mismatch');
+ if(!rule.ok(s,c))return no('binding_provenance_mismatch');
+ return Object.freeze({bound:true,reason:'bound'});
+}
 // The deterministic authorization check for ONE capability under a stored contract. Unknown capabilities, invalid
 // contracts and capabilities the contract does not carry are refused.
 export function authorize(c,capabilityId){

@@ -17,15 +17,19 @@
 //  - implemented  an existing, tested code path performs it under the existing safeguards. Only these are executable.
 //  - planned      the interface is defined (READ_ONLY_INTERFACES below) but nothing executes it. Never executable.
 //  - unavailable  declared by a legacy policy, but no autonomous executor exists. Never executable.
-// Effects: read (no change anywhere), execute (runs the trusted verification workflow, no repository change),
-// write (creates a branch or a draft pull request) and restricted (merge, deploy, spend, …): restricted actions are
-// NEVER part of an authority contract; they stay under their own owner switches.
+// Effects:
+//  - read        retrieves EXISTING evidence or files; changes nothing and starts nothing;
+//  - trigger     starts a NEW run of a trusted, reviewed workflow (A1.2: kept apart from read, so retrieving a report
+//                and starting a workflow are never the same grant); changes no repository and no application data;
+//  - execute     runs the trusted verification workflow on a Developer head, no repository change;
+//  - write       creates a branch or a draft pull request;
+//  - restricted  merge, deploy, spend, …: NEVER part of an authority contract; governed by their own owner switches.
 // Unknown capabilities, Directors and projects fail closed: every lookup returns a refusal, never a default.
 import {REGISTRY as ENGINE_PROJECTS} from './projects.mjs';
 
-export const REGISTRY_VERSION=1;
+export const REGISTRY_VERSION=2;
 export const STATUSES=Object.freeze(['implemented','planned','unavailable']);
-export const EFFECTS=Object.freeze(['read','execute','write','restricted']);
+export const EFFECTS=Object.freeze(['read','trigger','execute','write','restricted']);
 const ID=/^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*$/;
 const DIRECTOR_ID=/^[a-z][a-z0-9-]{1,40}$/;
 function fail(code){const e=new Error(code);e.code=code;throw e}
@@ -46,11 +50,18 @@ const CATALOGUE=[
   enforcedBy:'paperworld-task-dispatch (verify), github.mjs dispatchVerify/readTrustedAttestation'},
  {id:'draft_pr',requiresProject:true,status:'implemented',effect:'write',summary:'Open a draft pull request for review.',
   enforcedBy:'paperworld-task-dispatch (await_agent/verify/report)'},
- // Luna's read-only diagnostics (L18): reuse fresh, digest-verified reports or dispatch the trusted workflows.
- {id:'diagnostics.data_health',requiresProject:true,status:'implemented',effect:'read',summary:'Data Health report (verified, read-only).',
-  enforcedBy:'supabase/functions/paperworld-luna-health (diagnostic), sql paperworld_luna_diagnostic_report_v1'},
- {id:'diagnostics.app_inspection',requiresProject:true,status:'implemented',effect:'read',summary:'App Inspector report (verified, read-only).',
-  enforcedBy:'supabase/functions/paperworld-luna-health (diagnostic), sql paperworld_luna_diagnostic_report_v1'},
+ // Luna's read-only diagnostics (L18). A1.2 splits each into two capabilities: retrieving an EXISTING fresh,
+ // digest-verified report, and TRIGGERING a new run of the trusted diagnostic workflow when none is fresh.
+ ...['data_health','app_inspection'].flatMap(kind=>{
+  const name=kind==='data_health'?'Data Health':'App Inspector';
+  return [
+   {id:'diagnostics.'+kind+'.read_report',requiresProject:true,status:'implemented',effect:'read',
+    summary:'Retrieve the latest fresh, digest-verified '+name+' report (no new run).',
+    enforcedBy:'sql paperworld_luna_diagnostic_report_v1; server/v5-matt-task-intake.cjs readyInvestigation'},
+   {id:'diagnostics.'+kind+'.run',requiresProject:true,status:'implemented',effect:'trigger',
+    summary:'Start a new run of the trusted '+name+' workflow (one claimed dispatch, rate-limited).',
+    enforcedBy:'supabase/functions/paperworld-luna-health requestDiagnostic; sql paperworld_luna_diagnostic_claim_v1'}];
+ }),
  // Bounded read-only GitHub Actions evidence (A2). Interface only: NOT executable until implemented and tested.
  {id:'github.actions.list_runs',requiresProject:true,status:'planned',effect:'read',phase:'A2',
   summary:'List recent workflow runs of the project repository (metadata only).'},
@@ -58,6 +69,17 @@ const CATALOGUE=[
   summary:'Read the jobs and step conclusions of one workflow run.'},
  {id:'github.actions.read_logs',requiresProject:true,status:'planned',effect:'read',phase:'A2',
   summary:'Read a bounded, redacted excerpt of one job log.'},
+ // Project discovery (Reflections benchmark). Bounded exploration of the WHOLE allowed repository tree replaces the
+ // fixed per-category sample (README.md, package.json and one model file) that discovery requests get today (A2).
+ {id:'repository.explore',requiresProject:true,status:'planned',effect:'read',phase:'A2',
+  summary:'Explore the allowed repository tree: list, search and read selected files within fixed caps.'},
+ // Durable multi-stage project coordination: one owner-approved project, several stages and missions over time (A3).
+ {id:'project.coordinate',requiresProject:true,status:'planned',effect:'trigger',phase:'A3',
+  summary:'Coordinate a multi-stage project: durable stages, owner checkpoints, follow-up missions.'},
+ // Starting or re-running a GitHub workflow is a TRIGGER, never part of retrieving evidence. No executor and no
+ // roadmap phase: it needs its own owner decision (credentials with actions:write, rate limits) before it is planned.
+ {id:'github.actions.rerun',requiresProject:true,status:'unavailable',effect:'trigger',phase:'owner_decision',
+  summary:'Re-run or dispatch a workflow of the project repository.'},
  // Non-coding Directors: declared by the legacy policy, no autonomous executor yet (F, formerly A4).
  {id:'draft_lyrics',status:'unavailable',effect:'read',phase:'F',summary:'Draft lyrics (today only in owner chat).'},
  {id:'draft_brief',status:'unavailable',effect:'read',phase:'F',summary:'Draft a song brief (today only in owner chat).'},
@@ -70,6 +92,9 @@ const CATALOGUE=[
 ];
 const CODING=['plan','read_repo','write_branch','run_tests','draft_pr'];
 const ACTIONS_READ=['github.actions.list_runs','github.actions.read_jobs','github.actions.read_logs'];
+const PROJECT=['repository.explore','project.coordinate'];
+const DIAGNOSTICS=['diagnostics.data_health.read_report','diagnostics.data_health.run',
+ 'diagnostics.app_inspection.read_report','diagnostics.app_inspection.run'];
 
 // ---------------------------------------------------------------------------------------------------
 // The Directors. `project` is the engine project (null when the Director has no Task Engine project); `uiProject`
@@ -78,9 +103,9 @@ const DIRECTORS=[
  // routeGrantsWrites mirrors ownerAuthority() (A0): a Director or Matt route keeps Joey's standing pre-L18 hand-off
  // authorisation; Luna's conversation never codes. Changing it is an authority change and needs owner review.
  {id:'listening-director',role:'Luna',uiProject:'workshop',project:'listening',private:false,routeGrantsWrites:false,
-  capabilities:[...CODING,'diagnostics.data_health','diagnostics.app_inspection',...ACTIONS_READ]},
+  capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,routeGrantsWrites:true,
-  capabilities:[...CODING,...ACTIONS_READ]},
+  capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
@@ -121,7 +146,7 @@ function build(){
    projects[d.project]=d.id;
   }
   // A Director that can write must have an engine project to bound the write.
-  if(!engine&&d.capabilities.some(c=>caps[c].effect==='write'||caps[c].effect==='execute'))
+  if(!engine&&d.capabilities.some(c=>['write','execute','trigger'].includes(caps[c].effect)))
    fail('registry_unbounded_write:'+d.id);
   if(d.routeGrantsWrites===true&&!engine)fail('registry_route_without_project:'+d.id);
   directors[d.id]=freeze({id:d.id,role:d.role,uiProject:d.uiProject,private:d.private,project:engine,
@@ -194,7 +219,38 @@ function only(request,keys){
  if(!request||typeof request!=='object'||Array.isArray(request))fail('capability_request_invalid');
  for(const k of Object.keys(request))if(!keys.includes(k))fail('capability_request_field:'+k);
 }
+// Bounded repository exploration (A2, Reflections benchmark). Paths are relative and must lie inside the project's
+// allowed paths or READ_ALSO; the reader returns at most maxFiles files and maxBytes in total.
+const EXPLORE=freeze({maxFiles:40,maxBytesPerFile:20000,maxBytes:200000,maxEntries:2000,maxQueryLength:80});
+const REL_PATH=/^(?!.*\.\.)(?!\/)[A-Za-z0-9_.\-/]{1,160}$/;
+// Reading is wider than writing, but still fixed: the write-allowed paths plus the project's top-level documents.
+const READ_ALSO=freeze(['README.md','package.json','index.html','docs/']);
+const inside=(path,allowed)=>allowed.some(a=>{const p=a.replace(/\/+$/,'');return path===p||path.startsWith(p+'/')});
 export const READ_ONLY_INTERFACES=freeze({
+ 'repository.explore':freeze({
+  method:'GET',host:'api.github.com',resource:'/repos/{repository}/git/trees/{ref} and /repos/{repository}/contents/{path}',
+  executor:null,
+  // mode 'tree': list the allowed tree (entries capped); 'read': read up to maxFiles named files inside allowed paths;
+  // 'search': a plain-text query over the listed tree's paths and the files already read (no code-search API).
+  normalize(request={},project){
+   only(request,['mode','paths','query']);
+   if(!project||!Array.isArray(project.allowedPaths))fail('capability_request_project');
+   if(!['tree','read','search'].includes(request.mode))fail('capability_request_mode');
+   if(request.mode==='tree'){if(request.paths!==undefined||request.query!==undefined)fail('capability_request_shape');return freeze({mode:'tree'})}
+   if(request.mode==='search'){
+    if(request.paths!==undefined||typeof request.query!=='string'||!request.query.trim()||request.query.length>EXPLORE.maxQueryLength||
+     /[\u0000-\u001f]/.test(request.query))fail('capability_request_query');
+    return freeze({mode:'search',query:request.query.trim()});
+   }
+   if(request.query!==undefined||!Array.isArray(request.paths)||!request.paths.length||request.paths.length>EXPLORE.maxFiles||
+    new Set(request.paths).size!==request.paths.length)fail('capability_request_paths');
+   for(const path of request.paths)if(typeof path!=='string'||!REL_PATH.test(path)||!inside(path,[...project.allowedPaths,...READ_ALSO]))
+    fail('capability_request_path');
+   return freeze({mode:'read',paths:freeze([...request.paths].sort())});
+  },
+  result:freeze({fields:freeze(['path','sha','excerpt','truncated']),maxItems:EXPLORE.maxFiles,maxBytes:EXPLORE.maxBytes,
+   maxBytesPerFile:EXPLORE.maxBytesPerFile,maxEntries:EXPLORE.maxEntries,trust:'untrusted_evidence'})
+ }),
  'github.actions.list_runs':freeze({
   method:'GET',host:'api.github.com',resource:'/repos/{repository}/actions/runs',executor:null,
   normalize(request={}){
@@ -236,6 +292,7 @@ export const READ_ONLY_INTERFACES=freeze({
  })
 });
 export const READ_ONLY_LIMITS=LIMITS;
+export const EXPLORE_LIMITS=EXPLORE;
 // Shape a future read-only call for a Director, without performing it. Fails closed for an unknown capability, a
 // Director that does not hold it, a Director without an engine project, or a malformed request. A capability that
 // is only planned is described ({executable:false}); it is never performed here or anywhere else.
@@ -249,5 +306,5 @@ export function describeReadOnlyCall(directorId,capabilityId,request){
  if(!d.project)fail('director_without_project');
  const i=READ_ONLY_INTERFACES[capabilityId];
  return freeze({capability:capabilityId,director:d.id,repository:d.project.repository,method:i.method,host:i.host,
-  request:i.normalize(request),executable:isExecutable(capabilityId)&&typeof i.executor==='function'});
+  request:i.normalize(request,d.project),executable:isExecutable(capabilityId)&&typeof i.executor==='function'});
 }
