@@ -1,9 +1,11 @@
 # Paperworld Shared Autonomy V1
 
 Status: roadmap approved and extended (owner decision, December 2026).
-- **A0** is implemented and merged (PR #384). Its controlled production rollout is owner-run and must be verified
-  before A1 starts.
-- **A1** has a detailed plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). The plan awaits approval.
+- **A0** is implemented and merged (PR #384, hotfix PR #385). Its production rollout is **verified** (2026-12-04): see
+  "A0 production acceptance" below.
+- **A1** is approved, with a PR-by-PR plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). **A1.1**
+  (Capability Registry and Authority Contract v2) is implemented with no production callers: nothing is applied,
+  deployed or activated.
 - Every later stage is design only.
 
 **Goal.** Shared autonomy across every Director, Worker, project and feature. The owner talks to Matt, describes
@@ -30,8 +32,8 @@ and kernel rules as any other work.
 
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
-| 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout owner-run |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | planned, awaiting approval |
+| 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1 implemented (inert); A1.2+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -211,6 +213,35 @@ read-only diagnostic. The exact production request is pinned in `tests/luna-diag
 also runs it end to end through the real intake and the real Luna Health service. Neither the tests nor the change
 make an AI call or a network call.
 
+### A0 production acceptance (2026-12-04, verified)
+
+After the owner deployed `paperworld-task-dispatch` v14 and Render from `main` 0efc4bd, the original request was sent
+again.
+- **Passed.** Investigation mission `0b109f10-…` completed. Both diagnostics (Data Health and App Inspector) were
+  verified and reviewed. No Developer spec was created.
+- **Gap: Luna still asked the owner to inspect GitHub logs.** No capability lets a Director read GitHub Actions runs,
+  jobs or logs, so the only truthful answer was to ask. A1.1 makes the gap explicit: `github.actions.list_runs`,
+  `read_jobs` and `read_logs` are registered as **planned** read-only capabilities with bounded interfaces, and are
+  refused (`capability_planned`). A1.2 maps such requests to these ids, and A2 implements them.
+- **Not a defect: the Outcome Ledger surface.** The ledger recorded `surface = 'investigation'` where the acceptance
+  check expected `'investigation-review'`. This is by design:
+  - `investigation-review` is the *composer* surface (context composer, Luna Skills and the eval harness);
+  - `server/luna/luna-outcomes.cjs` stores it as ledger surface `investigation` with
+    `turn_kind = 'investigation_review'` (`investigation-scope` uses `turn_kind = 'investigation_scope'`);
+  - the SQL v9 constraint on `paperworld_skill_runs_v1.surface` only allows `investigation`.
+
+  The production run matches the design: `surface = 'investigation'`, `turn_kind = 'investigation_review'`,
+  `technical_status = 'succeeded'`, linked to the stored Director reply, one Luna skill. The acceptance query in the
+  PR #385 description was wrong: it named the composer surface. The targeted fix is a separate, test-only PR:
+  - correct the documented acceptance check to `surface = 'investigation' and turn_kind = 'investigation_review'`;
+  - pin the composer-to-ledger mapping (`SURFACE` and `TURN` in `luna-outcomes.cjs`) with a test that names both
+    columns, so the two vocabularies cannot be confused again.
+
+  No ledger data or schema change is needed.
+- **Separate work, not in A1:** Messenger shows the source paragraph twice, although the database stores it once
+  (client-side rendering). Mike's notification can be routed to Luna's thread (`mike-watch` and `paperworld-watch`
+  thread selection). Both stay separate fixes.
+
 ### Request modes
 
 `lunaMode()` is shared by Luna and Joey. It is deterministic and makes no AI call.
@@ -271,6 +302,79 @@ The detailed, PR-by-PR plan is in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY
 and rollout below where they differ. In particular, legacy rows are **drained, not backfilled**, because the A0
 trigger forbids adding a decision to an existing row.
 
+### A1.1 — Capability Registry and Authority Contract v2 (implemented; no production callers)
+
+**Capability Registry** (`supabase/functions/paperworld-task-dispatch/capability-registry.mjs`, version 1). One
+reviewed source of truth for which Director may hold which capability on which project.
+- **Derived, not invented.**
+  - Engine projects are read from `projects.mjs`.
+  - Directors mirror `js/agents.js`, and privacy mirrors the skill registry.
+  - Legacy capabilities and restricted actions mirror `v5-autonomous-policy.cjs`.
+  - Parity tests also cover `v5-task-spec.cjs`, `github.mjs` and the `paperworld_v5_plan_task` literals.
+- **Status and effect per capability.**
+
+| Capability | Status | Effect | Directors |
+|---|---|---|---|
+| `plan`, `read_repo` | implemented | read | Luna, Joey |
+| `run_tests` | implemented | execute (trusted workflow, no repository change) | Luna, Joey |
+| `write_branch`, `draft_pr` | implemented | write | Luna, Joey |
+| `diagnostics.data_health`, `diagnostics.app_inspection` | implemented | read | Luna |
+| `github.actions.list_runs`, `read_jobs`, `read_logs` | **planned** (A2) | read | Luna, Joey |
+| `draft_lyrics`, `draft_brief`, `draft_plan`, `research_public` | unavailable (no autonomous executor; F) | read | Crow, Dave |
+| `merge`, `deploy`, `publish`, `purchase`, `paid_suno`, … | never in a contract | restricted | — |
+
+  - James and Mike are listed with no capabilities.
+  - Engine capabilities need a Task Engine project, so Crow's legacy `plan` is refused
+    (`capability_unavailable_for_director`).
+- **Fail closed.** `check(director, capability)` refuses every unknown Director or capability, prototype keys
+  included, and every capability that is planned, unavailable, restricted or registered to another Director.
+
+**Authority Contract v2** (`authority-contract.mjs`). It carries explicit:
+- project scope (Director, project, repository);
+- capabilities;
+- provenance (`basis` plus an id-only `ref` per basis);
+- execution mode and `writes`;
+- protected paths;
+- boundaries: max files, merge `owner_switch` or `never`, deploy `never`, additional spend 0.
+
+The full shape and rules are in the A1 plan.
+- **The model never grants itself permissions.**
+  - Capabilities are computed from the registry and the A0 decision. No caller can pass a capability list.
+  - Decisions with any extra field are refused.
+  - Owner text that asks for more power changes nothing.
+- **Narrowing only.** Only capabilities that are registered and implemented are accepted. `writes` needs a write
+  capability and a write mode. A read-only contract holds read capabilities only. Luna findings and owner drafts
+  never write.
+- **A0 preserved.** `toV1(contract)` equals the A0 decision for every case. `taskWritesAllowed` is unchanged and
+  refuses a v2 object in `policy.authority` until A1.3 adds the SQL guard and A1.8 switches the readers.
+- **Dual-write rollout.**
+  1. `dualWrite()` returns the unchanged v1 decision plus the contract.
+  2. A1.4 stores the contract as `policy.contract`, beside `policy.authority`, only after A1.3's SQL guard makes it
+     validated and immutable.
+  3. A1.8 switches readers. A1.9 removes the fallback.
+
+  Storing an unguarded field earlier would leave it mutable, so dual-write persistence does not start in A1.1.
+
+**Integration path.**
+- **A1.2 — structured intent.** The A0 readers (`lunaMode`, `requestRestrictions`, `diagnosticKinds`) produce one typed
+  intent. Its `evidence` list names registry capability ids, for example `github.actions.read_logs` for "check the
+  Actions logs". While such a capability is `planned`, the reply states the gap instead of delegating the task to
+  the owner. A model may later *propose* an intent, but it is intersected with the deterministic reading and the
+  registry. It can only narrow, and never sets `writes`.
+- **A2 — evidence discovery.** The registry's read-only interfaces fix the shape and bounds of the three GitHub
+  Actions reads:
+  - GET on `api.github.com` only;
+  - the repository comes from the registry, never from input;
+  - positive integer ids only, with caps on runs, jobs, bytes and lines;
+  - redaction required for logs;
+  - results are untrusted evidence.
+
+  A2 adds the executors and their tests. Only then does a reviewed PR change the status to `implemented`, and
+  `buildContract` grants them to read-only investigations that ask for them.
+  - `list_runs` and `read_jobs` work without a token on the public repositories.
+  - Job logs require an authenticated request. Reusing an existing server-side token read-only, or leaving logs out,
+    is an explicit owner decision in A2. No new key or subscription is added.
+
 
 **Purpose.** Lift the A0 decision into one versioned contract that every Director and Worker uses. Today the
 intake decides for Luna and Joey only.
@@ -313,7 +417,9 @@ search within allowed paths, and the history of the cited file. Every packet rec
 files, bytes and calls. Discovery reuses the L18 investigation missions and the L4/L6.1 verified ingestion. There is
 no shell, checkout or write.
 
-**Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery.
+**Depends on.** A0 for the decisions; A1 for a capability that marks a mission as read-only discovery. A1.1 already
+registers `github.actions.list_runs`, `read_jobs` and `read_logs` as planned, with bounded request interfaces (see
+A1.1 above); A2 implements their executors.
 
 **Acceptance criteria.**
 - Faults outside the old three-file samples are found in synthetic repositories.

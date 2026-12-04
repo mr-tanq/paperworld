@@ -1,8 +1,12 @@
 # A1 — Shared Authority Contract and incremental Director Registry: implementation plan
 
-Status: **plan awaiting owner approval. Nothing here is implemented.** Implementation starts only when:
-1. the A0 production rollout is verified;
-2. this plan is approved.
+Status:
+- **The A0 production rollout is verified** (2026-12-04). Investigation mission `0b109f10-…` completed with both
+  diagnostics verified and reviewed, and no Developer spec was created.
+- **The owner approved A1 and revised its first step**: A1.1 is the shared Capability Registry *and* the versioned
+  Authority Contract, together, as one foundational PR. It is **implemented, with no production callers** (see
+  "A1.1 — implemented" below). Nothing is applied, deployed or activated.
+- The owner also named the next step: **A1.2 — structured intent**. The sequence below is renumbered for it.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -45,35 +49,47 @@ About 70 further files hold hard-coded Director lists.
 - **The kernel is reviewed.** A1 changes authority code, which will become kernel (step 3). Each A1 PR therefore
   gets an independent review before the owner merges it. None is auto-merged.
 
-## Target contract: `policy.authority` v2
+## The contract: `policy.contract` v2 (implemented in A1.1, stored from A1.4)
+
+The shape is implemented and tested in `authority-contract.mjs`. It is stored **beside** A0's `policy.authority`
+(dual-write), never in its place, until readers switch (A1.8).
 
 ```text
 {
   v: 2,
-  director:  registry director id ('listening-director', 'pokemon-director', …)
-  project:   registry project id ('listening', 'pokemon')
+  registry:  Capability Registry version it was checked against (1)
+  director:  registry Director id ('listening-director', 'pokemon-director', …)
+  project, repository:  the Director's engine project, from the registry (never from input)
   mode:      'code_change' | 'maintenance' | 'read_only' | 'conversation'    (unchanged from v1)
-  writes:    boolean
-  basis:     'owner_message' | 'director_route' | 'routine' | 'ci_initiative'
-             | 'luna_finding' | 'owner_draft'
-  grantRef:  provenance of the grant: request id, routine id + slot, initiative key + run,
-             finding id + digest (never free text)
-  capabilities: subset of the registry capabilities of `director` (e.g. ['read_repo','write_branch','run_tests','draft_pr'])
+  writes:    boolean                                                         (unchanged from v1)
+  capabilities: computed: registered AND implemented for the Director, e.g.
+             write mission: ['plan','read_repo','write_branch','run_tests','draft_pr']
+             read-only investigation: ['read_repo','diagnostics.data_health','diagnostics.app_inspection']
+  provenance: {basis, ref}, one reference shape per basis (ids only, never free text):
+             owner_message / director_route {requestId}; routine {routineId, scheduledAt};
+             ci_initiative {initiativeKey, run (a run URL of the project's own repository)};
+             luna_finding {findingId}; owner_draft {missionId}
   protectedPaths: [...]              (unchanged from A0)
-  noMerge?: true                     (unchanged from A0)
-  finding?: {...}                    (unchanged from A0)
+  boundaries: {maxFiles (≤ project max), merge: 'owner_switch' | 'never' (A0 noMerge),
+               deploy: 'never', additionalSpendUsd: 0}
+  finding?: {...}                    (unchanged from A0; maintenance only)
 }
 ```
 
 Rules:
-- **Narrowing only.** `capabilities` ⊆ the registry capabilities of the Director. `writes:true` requires a write
-  capability. Restricted actions (merge, deploy, purchase, …) never appear: they stay outside the contract, under
-  their existing switches.
+- **Narrowing only.** `capabilities` ⊆ the Director's registry capabilities that are `implemented`. Planned,
+  unavailable, unknown and restricted capabilities are refused. `writes:true` requires a write capability, and a
+  read-only contract carries read capabilities only. Restricted actions (merge, deploy, purchase, …) never appear:
+  they stay outside the contract, under their existing switches.
+- **Computed, never requested.** No caller passes a capability list. The model never grants itself anything.
+- **Non-writing bases.** `luna_finding` and `owner_draft` can never carry `writes:true`; a `director_route` writes only
+  for a Director whose registry entry says `routeGrantsWrites` (Joey, as in A0).
 - **Immutable.** The A0 rule is unchanged: the contract is written with the row's INSERT and never added, changed or
   removed.
 - **Inherited, not re-derived.** A retry or redo row carries its parent's authority verbatim. The database checks
   that it is equal to the parent's.
-- **v1 stays valid.** v1 rows (A0) stay readable and enforceable. v2 is a superset written by new rows only.
+- **v1 stays valid and enforced.** v1 rows (A0) stay readable and enforceable. During dual-write the v1 field is still
+  what the dispatcher enforces, and `toV1(contract)` must equal it exactly.
 - **Legacy rows drain; they are not backfilled.** The A0 trigger forbids adding a decision to an existing row, and a
   backfill would be inference after the fact. Rows without authority keep today's provenance fallback until none
   is still open. Then the fallback is removed (PR A1.9).
@@ -86,77 +102,102 @@ version, with its own review.
 Dependencies: A1.1 → A1.2 → A1.3 → (A1.4, A1.5, A1.6, A1.7 in any order) → A1.8 → A1.9. The registry-consumer PRs
 (A1.R*) depend only on A1.1 and can run alongside the others.
 
-### A1.1 — Director Registry v1: data and drift ratchet (no consumers)
+### A1.1 — Capability Registry and Authority Contract v2 (implemented; no production callers)
 
+Owner revision: the registry and the contract module are one PR, because each is only meaningful with the other.
 - **Adds:**
-  - `supabase/functions/_shared/director-registry.mjs`: frozen data for each Director: id, role name, kind
-    (`coding` or `private`), project, repository, allowed paths, test ids, test paths and capabilities. The
-    values are taken from the four current sources, with no changes.
-  - `server/directors/registry.cjs`: a re-export for Node.
-  - `sql/paperworld_director_registry_v1.sql`:
-    - tables `paperworld_directors_v1` and `paperworld_director_capabilities_v1`, seeded with the same data;
-    - RLS: authenticated users can read, nobody can write except migrations.
-- **Tests:**
-  - `tests/director-registry.test.cjs`: the JS registry equals each of the four existing sources (parity);
-  - `tests/sql/paperworld-director-registry.sql`: the SQL seed equals the JS data (generated fixture);
-  - a **ratchet test** that scans `server/`, `js/`, `supabase/`, `scripts/` and `sql/` for Director-id literals
-    outside the registry, and fails if the count grows above today's baseline. The count can only go down.
-- **Behaviour change:** none, because nothing reads the registry yet.
-- **Rollout:** apply the SQL (inert). **Rollback:** drop the two tables.
+  - `supabase/functions/paperworld-task-dispatch/capability-registry.mjs`, the shared, versioned Capability
+    Registry (`REGISTRY_VERSION = 1`):
+    - every Director of `js/agents.js`, with role, village project, privacy and its engine project;
+    - engine projects (repository, allowed paths, test ids, max files) are **read from `projects.mjs`**, the
+      dispatcher's trusted registry, so the registry cannot drift from what the Task Engine enforces;
+    - a capability catalogue in which each capability has a **status** (`implemented`, `planned`, `unavailable`)
+      and an **effect** (`read`, `execute`, `write`, `restricted`). Implemented capabilities name the code that
+      enforces them; planned ones name their phase;
+    - the deterministic check `check(director, capability)`. Unknown Directors and capabilities, and prototype keys,
+      fail closed;
+    - interfaces for the future bounded read-only capabilities `github.actions.list_runs`, `read_jobs` and
+      `read_logs`: request normalisation and caps only, `executor: null`, never executable.
+  - `supabase/functions/paperworld-task-dispatch/authority-contract.mjs`, the versioned Authority Contract v2:
+    - `buildContract(decision, {directorId, provenance, diagnostics})` lifts an A0 decision. Capabilities are
+      **computed** from the registry and the decision; no caller can pass a capability list;
+    - `validateContract`, `authorize`, `inheritContract`, `sameContract`;
+    - `toV1` and `dualWrite`: the v1 decision stays the enforced field and the contract must map back to it exactly.
+- **Not in A1.1 (moved):** the SQL registry tables move to A1.3, where the SQL guard first needs them. The Director
+  literal ratchet moves to the first consumer PR (R1).
+- **Tests:** `tests/a1-capability-registry.test.cjs` and `tests/a1-authority-contract.test.cjs`:
+  - parity with every source the registry mirrors: `projects.mjs`, `v5-task-spec.cjs`, `github.mjs`,
+    `v5-autonomous-policy.cjs` (capabilities and restricted actions), `js/agents.js`, `skill-registry.cjs`, the
+    `paperworld_v5_plan_task` literals and A0's routed decision;
+  - status and fail-closed behaviour; immutability; read-only interface bounds;
+  - dual-write consistency for every A0 decision in English, Greek and Greeklish, including the exact production
+    request;
+  - more than 50 tampering and widening cases;
+  - a v2 object placed in `policy.authority` is refused by the unchanged `taskWritesAllowed` (fail closed);
+  - no production file imports either module, and neither does IO.
+- **Behaviour change:** none. **Rollout:** none (nothing to apply or deploy). **Rollback:** revert the PR.
 
-### A1.2 — Authority contract module (pure, no callers)
+### A1.2 — Structured intent (owner-named next step)
 
-- **Adds** `supabase/functions/paperworld-task-dispatch/authority-contract.mjs`:
-  - `buildAuthority(decision, {director, basis, grantRef})`, which turns an A0 decision into v2;
-  - `validAuthority(a, registry)`, which checks v1 and v2;
-  - `inheritAuthority(parent)`;
-  - `narrows(a, registry)`.
+A1.1 gives every decision a typed home. A1.2 makes the *reading* of the owner's message produce a typed intent
+instead of loose regex flags, without letting the model grant anything.
+- **Adds** `intent.mjs` (pure): `readIntent(message, {directorId})` returns
+  `{v:1, action: 'change'|'check'|'investigate'|'converse', targets: [...], restrictions: {repository, paths,
+  noMerge, unresolved}, evidence: [capability ids requested, e.g. 'diagnostics.data_health']}`.
+  - It is built from the existing A0 readers (`lunaMode`, `requestRestrictions`, `diagnosticKinds`). The first
+    version changes no decision: `ownerAuthority()` keeps its result, byte for byte, for the whole A0 corpus.
+  - `evidence` names registry capabilities, so a request such as "check the GitHub Actions logs" maps to
+    `github.actions.read_logs`. While that capability is `planned`, the intent is recorded and the reply says
+    plainly that Luna cannot read logs yet. This replaces asking the owner to fetch logs by hand with an explicit,
+    typed gap.
+  - An optional model classification may later *propose* an intent, but it is only ever intersected with the
+    deterministic reading and the registry. It can narrow, never widen, and it never sets `writes`.
+- **Then** `buildContract` takes the intent's `evidence` instead of the separate `diagnostics` list.
+- **Tests:** the A0 corpus and the production fixture give identical decisions; every evidence id is a registry id;
+  unknown evidence fails closed.
 
-  It reuses `ownerAuthority`, `protectablePath` and `pathCovers` from A0. No logic is copied.
-- **Tests:**
-  - property-style tests: inheritance is exact; capabilities can never exceed the registry; an unknown Director or
-    capability is invalid; `writes` without a write capability is invalid; v1 objects remain valid;
-  - owner-message cases in English, Greek and Greeklish give the same v2 decision as A0's v1.
-- **Behaviour change:** none.
+### A1.3 — SQL guard v2 and the registry in SQL
 
-### A1.3 — SQL trigger v2 (accepts v1 and v2)
-
-- **Changes** `sql/paperworld_execution_authority_v2.sql`, a new file. It replaces the function of
-  `paperworld_execution_authority_v1` while keeping the trigger name. It keeps every v1 check, plus:
-  - for v2:
-    - `director` and `project` exist in the registry and match the row's `project_id`;
-    - `basis` is in the enum, and `grantRef` matches the shape required for that basis;
-    - `capabilities` ⊆ the Director's registry capabilities;
-  - for a row with `policy.retryOf` or `policy.redoOf`: its authority must **equal** the parent's. The rule is
-    enforced for v1 and v2 rows alike, from now on.
-- **Tests:** extend `tests/sql/paperworld-phase5-routines-integration.sql` (or a new `tests/sql` file listed in CI)
-  with:
-  - valid and invalid v2 rows;
-  - inheritance equal, changed, dropped or added;
-  - unknown Director, capability or basis;
-  - all existing A0 assertions unchanged.
-- **Rollout:** apply after A1.1. Backward compatible, because no writer emits v2 yet. **Rollback:** re-apply the v1
+- **Adds** `sql/paperworld_capability_registry_v1.sql`:
+  - tables `paperworld_directors_v1` and `paperworld_capabilities_v1`, seeded from the JS registry (generated
+    fixture, parity-tested);
+  - RLS: authenticated users can read, nobody can write except migrations.
+- **Adds** `sql/paperworld_execution_authority_v2.sql`, which replaces the trigger function and keeps the trigger name.
+  It keeps every v1 check, and validates `policy.contract` (v2) when present:
+  - it is immutable, like `policy.authority`;
+  - Director, project, repository, capabilities (registered and implemented), provenance shape and boundaries are
+    checked as in `validateContract`;
+  - when both fields are present, `policy.authority` must equal the contract's v1 view (dual-write consistency);
+  - a retry or redo row's contract must equal its parent's.
+- **Rollout:** apply after A1.1. It is inert until a writer emits `policy.contract`. **Rollback:** re-apply the v1
   SQL file.
+
+- **Tests:** a new `tests/sql/` file listed in CI:
+  - valid and invalid contracts; the registry seed equals the JS registry;
+  - dual-write mismatch, tampering, removal and late addition are refused;
+  - inheritance equal, changed, dropped or added;
+  - all existing A0 assertions unchanged.
 
 ### A1.4 — Owner-message writers emit v2 (Luna and Joey via chat and Matt)
 
 - **Changes:**
-  - `v5-matt-task-intake.cjs`: build v2 with `buildAuthority`, using `basis: owner_message` or `director_route` and
-    `grantRef: requestId`;
-  - `taskWritesAllowed` reads v1 and v2 through `validAuthority`.
+  - `v5-matt-task-intake.cjs` writes `policy.contract` with `dualWrite(authority, {directorId, provenance:
+    {basis, ref:{requestId}}, diagnostics})` next to the unchanged `policy.authority`;
+  - read-only investigations (`investigate()`) write their read-only contract too;
+  - `taskWritesAllowed` is unchanged: it still enforces `policy.authority` (readers switch in A1.8).
 - **Tests:**
   - every existing A0 test passes unchanged;
   - new assertions for the v2 fields;
   - Joey through Matt and Luna maintenance (finding plus regression criterion) still plan and queue;
   - goldens byte-identical.
-- **Behaviour change:** none visible. Stored rows gain the v2 fields.
+- **Behaviour change:** none visible. Stored rows gain `policy.contract`.
 - **Rollout:** deploy Render/Messenger after A1.3 is applied.
 
 ### A1.5 — Retry and redo inherit the contract
 
 - **Changes:**
   - `queueRetry` in `paperworld-task-dispatch/index.mjs` and `redo` in `v5-autonomous-mission-api.cjs` copy
-    `policy.authority` verbatim with `inheritAuthority`. They never rebuild it.
+    `policy.authority` and `policy.contract` verbatim (`inheritContract`). They never rebuild them.
   - The Luna-finding refusal and the `ci_repair` mapping stay as they are.
 - **Tests:**
   - a retry chain;
@@ -170,7 +211,7 @@ Dependencies: A1.1 → A1.2 → A1.3 → (A1.4, A1.5, A1.6, A1.7 in any order) �
 
 - **Changes:** `paperworld_v1_stage_routine_draft`, in a new SQL file that replaces the function. It writes v2 with:
   - `basis: routine`;
-  - `grantRef: {routine, slot}`;
+  - `provenance: {basis: routine, ref: {routineId, scheduledAt}}`;
   - capabilities from the registry;
   - `writes` per the existing `routines_start_work` switch, so an existing standing decision is not asked again.
 
@@ -181,7 +222,7 @@ Dependencies: A1.1 → A1.2 → A1.3 → (A1.4, A1.5, A1.6, A1.7 in any order) �
 ### A1.7 — CI initiatives, Luna finding tasks and owner drafts write v2
 
 - **Changes:**
-  - `paperworld-watch` writes `basis: ci_initiative`, with `grantRef: {initiativeKey, workflow, run}`;
+  - `paperworld-watch` writes `basis: ci_initiative`, with `ref: {initiativeKey, run}`;
   - `paperworld_luna_create_finding_task_v1` writes `basis: luna_finding` with `writes:false`, so these tasks stay
     non-executable as today;
   - the mission API create path writes `basis: owner_draft` with `writes:false`. A draft gains writes only through
@@ -192,9 +233,10 @@ Dependencies: A1.1 → A1.2 → A1.3 → (A1.4, A1.5, A1.6, A1.7 in any order) �
 ### A1.8 — Cut-over: every new row must carry a contract
 
 - **Changes:**
-  - the SQL trigger refuses an `INSERT` without authority **when `created_at` is after the cut-over timestamp**
+  - the SQL trigger refuses an `INSERT` without a contract **when `created_at` is after the cut-over timestamp**
     stored in a settings row;
-  - `taskWritesAllowed` applies its fallbacks only to rows created before the cut-over;
+  - readers switch: `taskWritesAllowed` enforces `policy.contract` through `authorize()` (and its v1 view for older
+    rows); its fallbacks apply only to rows created before the cut-over;
   - a read-only SQL view `paperworld_authority_legacy_open_v1` counts legacy rows that are still open.
 - **Tests:**
   - a row without authority after cut-over is refused;
@@ -213,13 +255,15 @@ Dependencies: A1.1 → A1.2 → A1.3 → (A1.4, A1.5, A1.6, A1.7 in any order) �
 
 ### A1.R* — Registry consumers (incremental, in parallel, a few consumers per PR)
 
-Each PR moves one group to the registry. It keeps behaviour with parity tests and lowers the ratchet baseline. Order:
+Each PR moves one group to the registry. It keeps behaviour with parity tests and lowers the ratchet baseline. R1 adds
+the ratchet: a test that counts Director-id literals outside the registry in `server/`, `js/`, `supabase/`, `scripts/`
+and `sql/`, and fails if the count grows. Order:
 
 1. **R1 — Engine project lists** (a prerequisite for Alex-lite):
    - `v5-autonomous-policy.cjs` `PROJECTS`, `v5-task-spec.cjs` `REGISTRY` and `github.mjs` `PROJECTS`;
    - the mission API redo allowlist `['listening','pokemon']`.
 2. **R2 — SQL plan check:** `paperworld_v5_plan_task` reads paths, tests and repository from
-   `paperworld_directors_v1` instead of literals. This touches a critical function, so it is a separate PR with its
+   `paperworld_directors_v1` (A1.3) instead of literals. This touches a critical function, so it is a separate PR with its
    own SQL tests.
 3. **R3 — Server chat and delegation lists:** `director-direct-chat`, `matt-semantic-router`, `matt-delegation` and
    `matt-team-snapshot`.
@@ -253,8 +297,9 @@ capability integration is step 7 work and is not part of A1.
 
 | When | Action |
 |---|---|
-| Before A1.1 | Confirm the A0 rollout is verified. Approve this plan |
-| A1.1, A1.3, A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
+| Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
+| A1.1 | Review and merge only. Nothing to apply or deploy |
+| A1.3, A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4, A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
@@ -264,8 +309,9 @@ capability integration is step 7 work and is not part of A1.
 
 | Risk | Mitigation |
 |---|---|
-| The registry diverges from the four existing sources during migration | Parity tests in A1.1, and each R-PR removes one source |
+| The registry diverges from the existing sources during migration | Parity tests in A1.1 against every source (engine projects are read from `projects.mjs`, not copied), and each R-PR removes one source |
+| A planned capability is treated as available | Status is part of the registry; `check()` and `validateContract()` refuse anything not `implemented`; the read-only interfaces have no executor. Making one executable needs its implementation, tests and a reviewed status change |
 | The cut-over trigger blocks an unexpected writer | A1.7 covers every known writer. A1.8 rolls back by clearing the timestamp. A grep-based test lists every `INSERT` path |
 | Changes to the SQL plan check (R2) break Joey or Luna planning | Separate PR, full SQL integrations, rollback to the literal version |
-| Contract fields leak private data into the public repo | Contracts live only in Supabase. Tests use synthetic ids. `grantRef` never contains free text |
+| Contract fields leak private data into the public repo | Contracts live only in Supabase. Tests use synthetic ids. provenance references are ids only, never free text |
 | Scope creep into kernel or Alex work | Out of scope for A1. Steps 3 and 4 have their own plans |

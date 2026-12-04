@@ -1,0 +1,203 @@
+'use strict';
+// Shared Autonomy A1.1 — Capability Registry. Offline and deterministic: no AI, no network, no production state.
+// 1. Parity: the registry equals every existing source it is derived from, so it cannot drift silently.
+// 2. Status: implemented vs planned vs unavailable vs restricted; unknown ids fail closed.
+// 3. Interfaces for future bounded read-only capabilities (github.actions.*): shaped and bounded, never executable.
+// 4. Inert: nothing in production imports the registry yet.
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const {REGISTRY:ENGINE}=require('../supabase/functions/paperworld-task-dispatch/projects.mjs');
+const {PROJECTS:GITHUB}=require('../supabase/functions/paperworld-task-dispatch/github.mjs');
+const {ownerAuthority}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const POLICY=require('../server/v5-autonomous-policy.cjs');
+const {REGISTRY:SPEC}=require('../server/v5-task-spec.cjs');
+const {AGENTS}=require('../js/agents.js');
+const SKILLS=require('../server/skills/skill-registry.cjs');
+const ROOT=path.join(__dirname,'..');
+const ACTIONS=['github.actions.list_runs','github.actions.read_jobs','github.actions.read_logs'];
+
+test('parity: coding projects equal the dispatcher registry, the task spec registry, github.mjs and plan_task SQL',()=>{
+ const sql=fs.readFileSync(path.join(ROOT,'sql/paperworld_v5_task_engine_v1.sql'),'utf8');
+ assert.deepEqual(Object.keys(ENGINE).sort(),['listening','pokemon']);
+ for(const [id,p] of Object.entries(ENGINE)){
+  const d=R.directorForProject(id);
+  assert.ok(d,id);
+  assert.equal(d.id,p.director);
+  assert.deepEqual({...d.project,allowedPaths:[...d.project.allowedPaths],testIds:[...d.project.testIds]},
+   {id,repository:p.repository,allowedPaths:[...p.allowedPaths],testIds:[...p.testIds],maxFiles:p.maxFiles});
+  // server/v5-task-spec.cjs: same Director, repository, paths and test ids; its test paths lie inside the scope
+  assert.equal(SPEC[id].director,d.id);assert.equal(SPEC[id].repo,d.project.repository);
+  assert.deepEqual([...SPEC[id].paths],[...d.project.allowedPaths]);
+  assert.deepEqual([...SPEC[id].testIds],[...d.project.testIds]);
+  assert.ok(SPEC[id].testPaths.every(t=>d.project.allowedPaths.includes(t)));
+  // github.mjs: the same repository
+  assert.equal(GITHUB[id].repo,d.project.repository);
+  // sql paperworld_v5_plan_task: the same repository, director, path roots and test ids are literals there
+  assert.ok(sql.includes("'"+d.project.repository+"'"),id+' repository in plan_task');
+  assert.ok(sql.includes("'"+d.id+"'"),id+' director in plan_task');
+  for(const root of d.project.allowedPaths)assert.ok(sql.includes("p like '"+root+"%'"),id+' path '+root+' in plan_task');
+  for(const t of d.project.testIds)assert.ok(sql.includes("'"+t+"'"),id+' test '+t+' in plan_task');
+ }
+ assert.deepEqual(Object.keys(SPEC).sort(),Object.keys(ENGINE).sort());
+ assert.deepEqual(Object.keys(GITHUB).sort(),Object.keys(ENGINE).sort());
+});
+
+test('parity: Directors equal js/agents.js, private projects equal the skill registry',()=>{
+ const agents=Object.entries(AGENTS).filter(([,a])=>a.role==='director');
+ assert.deepEqual(R.directors().sort(),agents.map(([id])=>id).sort());
+ for(const [id,a] of agents){
+  const d=R.director(id);
+  assert.equal(d.uiProject,a.project,id);
+  assert.equal(d.private,SKILLS.PRIVATE_PROJECTS.includes(a.project),id);
+  assert.equal(SKILLS.DIRECTORS[id],a.project,id);
+ }
+ // Matt and the Developer workers are not Directors and get no capabilities here
+ for(const id of ['matt','listening-developer','pokemon-developer'])assert.equal(R.director(id),null);
+});
+
+test('parity: legacy per-project capabilities and restricted actions equal server/v5-autonomous-policy.cjs',()=>{
+ for(const [project,p] of Object.entries(POLICY.PROJECTS)){
+  const d=R.director(p.director);
+  assert.ok(d,project);
+  assert.equal(d.role,p.role);
+  assert.equal(R.legacyProject(d.id),project);
+  // the legacy (un-namespaced) capabilities are exactly the policy's allowed list; new ones are namespaced
+  assert.deepEqual(d.capabilities.filter(c=>!c.includes('.')),[...p.allowed],project);
+  if(p.repository)assert.equal(d.project.repository,p.repository);else assert.equal(d.project,null);
+ }
+ const restricted=R.capabilities().filter(id=>R.capability(id).effect==='restricted');
+ assert.deepEqual(restricted.sort(),[...POLICY.RESTRICTED].sort());
+ // the legacy capability() and the registry agree: restricted is never allowed, unknown actions are refused
+ for(const id of POLICY.RESTRICTED)assert.equal(R.check('listening-director',id).reason,'capability_restricted');
+});
+
+test('parity: routeGrantsWrites equals the A0 decision for a routed conversation',()=>{
+ for(const id of R.directors()){
+  const d=R.director(id);
+  if(!d.project){assert.equal(d.routeGrantsWrites,false);continue}
+  const a=ownerAuthority('Make the boss fight a little harder',{directorId:id,routed:true});
+  assert.equal(a.writes,d.routeGrantsWrites,id);
+ }
+});
+
+test('status: implemented engine and diagnostic capabilities; planned GitHub Actions reads are never executable',()=>{
+ assert.deepEqual([...R.executableFor('listening-director')],
+  ['plan','read_repo','write_branch','run_tests','draft_pr','diagnostics.data_health','diagnostics.app_inspection']);
+ assert.deepEqual([...R.executableFor('pokemon-director')],['plan','read_repo','write_branch','run_tests','draft_pr']);
+ assert.deepEqual([...R.executableFor('listening-director',['read'])],
+  ['plan','read_repo','diagnostics.data_health','diagnostics.app_inspection']);
+ for(const id of ACTIONS){
+  assert.equal(R.capability(id).status,'planned');
+  assert.equal(R.capability(id).effect,'read');
+  assert.equal(R.isExecutable(id),false);
+  for(const d of ['listening-director','pokemon-director'])
+   assert.deepEqual({...R.check(d,id)},{allowed:false,reason:'capability_planned'});
+ }
+ // Joey has no Luna diagnostics; a registered capability of another Director is refused
+ assert.equal(R.check('pokemon-director','diagnostics.data_health').reason,'capability_not_registered_for_director');
+ // implemented capabilities name the code that enforces them; planned ones name their roadmap phase
+ for(const id of R.capabilities()){
+  const c=R.capability(id);
+  if(c.status==='implemented')assert.ok(c.enforcedBy.length>10,id);
+  if(c.status==='planned')assert.equal(c.phase,'A2',id);
+  if(c.effect==='restricted')assert.notEqual(c.status,'implemented',id);
+ }
+});
+
+test('status: non-coding Directors hold nothing executable (no autonomous executor yet)',()=>{
+ for(const id of ['studio-director','wellbeing-director','shop-director','markets-director']){
+  assert.deepEqual([...R.executableFor(id)],[],id);
+  assert.equal(R.director(id).project,null);
+ }
+ // Crow's legacy 'plan' is the coding planner, which needs a Task Engine project
+ assert.equal(R.check('studio-director','plan').reason,'capability_unavailable_for_director');
+ assert.equal(R.check('studio-director','draft_lyrics').reason,'capability_unavailable');
+ assert.equal(R.check('wellbeing-director','draft_plan').reason,'capability_unavailable');
+ assert.equal(R.check('shop-director','plan').reason,'capability_not_registered_for_director');
+ assert.equal(R.director('wellbeing-director').private,true);
+ assert.equal(R.director('markets-director').private,true);
+});
+
+test('unknown capabilities, Directors and projects fail closed (including prototype keys)',()=>{
+ for(const id of ['nope','github.actions.write_logs','github','',null,undefined,42,'__proto__','constructor','toString',
+  'hasOwnProperty','PLAN','plan ','read-repo'])
+  assert.deepEqual({...R.check('listening-director',id)},{allowed:false,reason:'capability_unknown'},String(id));
+ for(const id of ['nope','matt','__proto__','constructor','',null,'LISTENING-DIRECTOR'])
+  assert.equal(R.check(id,'plan').reason,'director_unknown',String(id));
+ for(const id of ['studio','workshop','__proto__','constructor','',null])assert.equal(R.directorForProject(id),null);
+ assert.equal(R.capability('__proto__'),null);assert.equal(R.director('constructor'),null);
+ assert.deepEqual([...R.executableFor('nope')],[]);
+});
+
+test('the registry is immutable at runtime',()=>{
+ 'use strict';
+ const d=R.director('listening-director');
+ assert.throws(()=>{d.capabilities.push('merge')});
+ assert.throws(()=>{d.project.allowedPaths.push('.github/')});
+ assert.throws(()=>{R.capability('github.actions.read_logs').status='implemented'});
+ assert.throws(()=>{R.READ_ONLY_INTERFACES['github.actions.read_logs'].executor=()=>1});
+ assert.equal(R.isExecutable('github.actions.read_logs'),false);
+ assert.equal(R.check('listening-director','merge').allowed,false);
+});
+
+test('read-only interfaces: requests are normalised and bounded, the repository is never an input',()=>{
+ const L='listening-director',J='pokemon-director';
+ const runs=R.describeReadOnlyCall(L,'github.actions.list_runs',{});
+ assert.deepEqual({...runs,request:{...runs.request}},{capability:'github.actions.list_runs',director:L,
+  repository:'mr-tanq/concerts',method:'GET',host:'api.github.com',request:{limit:10},executable:false});
+ assert.deepEqual({...R.describeReadOnlyCall(J,'github.actions.list_runs',{limit:20,status:'failure',workflowId:7}).request},
+  {limit:20,status:'failure',workflowId:7});
+ assert.equal(R.describeReadOnlyCall(J,'github.actions.read_jobs',{runId:12345}).repository,'mr-tanq/pokemon-echoes');
+ assert.deepEqual({...R.describeReadOnlyCall(L,'github.actions.read_logs',{jobId:9}).request},{jobId:9,maxBytes:16384,tailLines:200});
+ for(const [cap,request,code] of [
+  ['github.actions.list_runs',{limit:21},'capability_request_limit'],
+  ['github.actions.list_runs',{limit:0},'capability_request_limit'],
+  ['github.actions.list_runs',{status:'deleted'},'capability_request_status'],
+  ['github.actions.list_runs',{repository:'mr-tanq/paperworld'},'capability_request_field:repository'],
+  ['github.actions.list_runs',{branch:'main'},'capability_request_field:branch'],
+  ['github.actions.read_jobs',{runId:'123'},'capability_request_run'],
+  ['github.actions.read_jobs',{runId:-1},'capability_request_run'],
+  ['github.actions.read_jobs',{runId:1,url:'https://evil.example/'},'capability_request_field:url'],
+  ['github.actions.read_logs',{jobId:1,maxBytes:65537},'capability_request_bytes'],
+  ['github.actions.read_logs',{jobId:1,tailLines:401},'capability_request_lines'],
+  ['github.actions.read_logs',{jobId:1.5},'capability_request_job'],
+  ['github.actions.read_logs',[],'capability_request_invalid'],
+  ['github.actions.read_logs',null,'capability_request_invalid']
+ ])assert.throws(()=>R.describeReadOnlyCall(L,cap,request),{message:code},cap+' '+JSON.stringify(request));
+ for(const [director,cap,code] of [
+  [L,'github.actions.delete_logs','capability_unknown'],
+  [L,'write_branch','capability_not_read_only_interface'],
+  [L,'diagnostics.data_health','capability_not_read_only_interface'],
+  ['studio-director','github.actions.list_runs','capability_not_registered_for_director'],
+  ['nope','github.actions.list_runs','director_unknown']
+ ])assert.throws(()=>R.describeReadOnlyCall(director,cap,{}),{message:code});
+ // every interface is GET on api.github.com, capped, untrusted, and has no executor
+ for(const id of ACTIONS){
+  const i=R.READ_ONLY_INTERFACES[id];
+  assert.equal(i.method,'GET');assert.equal(i.host,'api.github.com');assert.equal(i.executor,null);
+  assert.equal(i.result.trust,'untrusted_evidence');
+  assert.ok(i.resource.startsWith('/repos/{repository}/actions/'));
+ }
+ assert.equal(R.READ_ONLY_INTERFACES['github.actions.read_logs'].result.redaction,'required');
+ assert.deepEqual(Object.keys(R.READ_ONLY_INTERFACES).sort(),[...ACTIONS].sort());
+});
+
+test('inert in A1.1: no production code imports the registry or the contract, and neither module does IO',()=>{
+ const sources=['supabase/functions/paperworld-task-dispatch/capability-registry.mjs',
+  'supabase/functions/paperworld-task-dispatch/authority-contract.mjs'];
+ for(const file of sources){
+  const s=fs.readFileSync(path.join(ROOT,file),'utf8').replace(/\/\/.*$/gm,'');
+  for(const banned of ['fetch(','Deno.','process.env','Date.now','new Date(','Math.random','require(','XMLHttpRequest'])
+   assert.ok(!s.includes(banned),file+' uses '+banned);
+ }
+ const callers=[];
+ const walk=dir=>{for(const e of fs.readdirSync(path.join(ROOT,dir),{withFileTypes:true})){
+  const rel=path.join(dir,e.name);
+  if(e.isDirectory()){if(!['node_modules','.git'].includes(e.name))walk(rel)}
+  else if(/\.(c?js|mjs|ts)$/.test(e.name)&&!sources.includes(rel)&&
+   /capability-registry\.mjs|authority-contract\.mjs/.test(fs.readFileSync(path.join(ROOT,rel),'utf8')))callers.push(rel);
+ }};
+ for(const dir of ['server','supabase','js','scripts'])walk(dir);
+ assert.deepEqual(callers,[]);
+});
