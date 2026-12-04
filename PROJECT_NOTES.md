@@ -2040,3 +2040,23 @@ Exact protected files are enforced on the PR's changed files, and "do not merge"
 **Final targeted A0 review.**
 - Protected paths now cover their descendants with or without a trailing slash. `js/vendor` covers `js/vendor/…`, while `js/vendor.js` stays writable. One shared rule, `pathCovers`, is used at intake, in `taskWritesAllowed`, in the SQL trigger and in the PR file check.
 - Maintenance fixes always keep the regression-test criterion. Its slot is reserved, and owner criteria are folded rather than dropped. The plan is refused if they do not fit, and SQL refuses a finding without the criterion.
+
+**Shared Autonomy roadmap extended (owner decision, after the A0 merge).**
+
+New sequence:
+1. A0 rollout
+2. A1: Shared Authority Contract and incremental Director Registry
+3. K: Protected Kernel and independent verification
+4. AL: Alex-lite, Paperworld as the third V5 project, PR-only at first
+5. A2 and A3: discovery and the execution loop
+6. D: trusted deployment and rollback
+7. F: Director Factory and village-wide capability integration
+
+Continuous improvement is a property, not a stage.
+
+Platform facts verified read-only:
+- the repo is public;
+- `main` has no protection, rulesets or CODEOWNERS;
+- one user token both assigns Copilot and merges, which K must resolve before relying on GitHub enforcement.
+
+The A1 PR-by-PR plan is in `docs/SHARED_AUTONOMY_A1_PLAN.md` and awaits approval. Nothing is implemented.
