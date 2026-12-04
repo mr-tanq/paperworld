@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3 implemented (inert; A1.3 SQL not applied); A1.4+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 implemented behind flags (off); A1.5+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -645,6 +645,26 @@ byte-identical, rows without a contract unchanged.
   replaced after planning; retries with another goal or thread; contractless retries and redos under the guard and
   the freeze; non-v4 retry ids), the real retry and redo writer shapes against PostgreSQL, and 45 guard mutations, all
   caught.
+
+### A1.4 — Director integration (implemented behind flags; proposals SQL not applied)
+
+- **Writers.** Luna and Joey owner messages through direct chat and Matt delegation, and Luna's read-only
+  investigations, dual-write `policy.authority` (v1, still the enforced field) and `policy.contract` (v2). Flow: draft
+  insert, `verifyBinding` against the row the server read back and the authenticated owner request, the database
+  attestation, then `plan_task` / `queue_task`. Any refusal leaves an inert draft.
+- **Narrowing, never widening.** The A0 decision is narrowed by the deterministic intent: project discovery
+  (Reflections) never writes; a maintenance check whose planner names no fault is a read-only investigation. Model
+  output (specs, replies, offers) never changes the decision.
+- **Contextual confirmation (Self benchmark).** A proposal is issued by the server only when a Director's reply offers
+  a code change and no work started; its decision is computed from the source request (code change on the Director's
+  project, exactly the request's protected paths and no-merge). No proposal for repository-wide or unresolved
+  restrictions or discovery. It is bound to owner, thread, Director and source request, expires after 30 minutes, is
+  superseded by a newer one, and is consumed once by a pure confirmation as the very next message. The confirming
+  request is the new provenance; `policy.confirmation` records the proposal. Through Matt, a confirmation goes to the
+  proposing Director with no routing turn.
+- **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
+  `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
+- **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

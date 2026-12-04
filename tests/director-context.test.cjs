@@ -303,5 +303,7 @@ test('L12: the composer touches no L8 / L9.1 / Friends / pipeline / dry-run code
  assert.ok(!/luna-finding|finding-task|task-engine|task-dispatch|friends-|dry.?run|supabase|cron|schedule/i.test(code));
  // the Developer task prompt still gets the plain approved memory (unchanged); Luna Skills only for Luna
  assert.match(read('server/director-direct-chat.cjs'),/buildTaskPrompt\(\{message:goal,directorId:agentId,memory:context,/);
- assert.match(read('server/matt-delegation.cjs'),/buildTaskPrompt\(\{\s*message:data\.message,directorId:route,memory:memoryPrompt,/);
+ assert.match(read('server/matt-delegation.cjs'),/buildTaskPrompt\(\{\s*message:brief,directorId:route,memory:memoryPrompt,/);
+ // A1.4: the brief is the owner's message, or the server-issued proposal the owner confirmed (never "yes" alone).
+ assert.match(read('server/matt-delegation.cjs'),/const brief=confirmation\?confirmation\.goal:data\.message;/);
 });

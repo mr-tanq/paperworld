@@ -25,6 +25,9 @@ const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
+// Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
+const A1=require('./authority/a1-contracts.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,proposalNotice}=require('./authority/owner-proposals.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
 const CODING=new Set(['listening-director','pokemon-director']);
@@ -54,7 +57,8 @@ const DIRECTORS=Object.freeze({
  'markets-director':{name:'Mike',project:'Markets'}
 });
 function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,replyPersistence,fetcher=globalThis.fetch,
- taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,lunaOutcomes=null,
+ taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,lunaOutcomes=null,ownerProposals=null,
+ contracts=()=>A1.contractsEnabled(),
  clock=Date.now,budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostic=()=>{}}={}){
  if(typeof oauth?.getLinkedToken!=='function'||typeof clientFactory!=='function')
@@ -70,6 +74,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
  const intake=taskIntake||makeMattTaskIntake({fetcher});
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
  const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
+ const proposals=ownerProposals||makeOwnerProposals({clock,enabled:()=>A1.confirmationsEnabled(),
+  store:makeProposalStore({query:serviceQuery({fetcher}),clock})});
  // Completion news is delivered by Matt, so the mission lives in the owner's Matt thread.
  const findMattThread=mattThreadLookup||(async ownerId=>{
   const secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY||'';
@@ -151,16 +157,29 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    preferSmart(priced);
    const previous=storedHistory.text;
    const profile=DIRECTORS[agentId];
+   // A1.4: a short confirmation of the proposal this Director just made (server-issued, single use) carries that
+   // proposal's stored decision. Any other message closes open proposals and is read as before.
+   let confirmation=null;
+   if(CODING.has(agentId)){
+    try{const r=await proposals.resolve({ownerId,threadId:data.threadId,directorId:agentId,requestId:data.requestId,text:data.message});
+     if(r.state==='confirmed')confirmation=r.proposal}catch(_){confirmation=null}
+   }
    let canDelegate=false;
    if(CODING.has(agentId)){try{canDelegate=await intake.available()===true}catch(_){canDelegate=false}}
    const isLuna=agentId==='listening-director';
-   const mode=isLuna?lunaMode(data.message):null;
+   // A1.4 (contracts on): the deterministic intent narrows the A0 mode before any model turn (discovery never
+   // writes, so a discovery request never gets a planning turn). Off: unchanged.
+   const readMode=message=>{
+    if(contracts()!==true)return lunaMode(message);
+    try{return A1.effectiveMode(message,{directorId:agentId,requestId:data.requestId,routed:!isLuna})}catch(_){return lunaMode(message)}
+   };
+   const mode=isLuna?(confirmation?'code_change':readMode(data.message)):null;
    const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,message:data.message.trim(),token};
    const mayReuseReport=mode==='conversation'||diagnosticKinds(data.message).length>0;
    const source=mode==='maintenance'?await loadMaintenanceEvidence(intake,data.message):undefined;
    if(isLuna)canDelegate=canDelegate&&(mode==='code_change'||mode==='maintenance');
    // A0: only a repository-wide restriction or a diagnostic request removes Joey's standing hand-off.
-   else if(lunaMode(data.message)==='read_only')canDelegate=false;
+   else if(!confirmation&&readMode(data.message)==='read_only')canDelegate=false;
    let research=isLuna&&mode!=='code_change'?
     (mode==='maintenance'&&canDelegate?null:(mayReuseReport?await readyInvestigation(intake,investigationInput):null)||
      (mode==='read_only'||mode==='maintenance'?
@@ -200,7 +219,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    let taskMission=research?.missionId?{id:research.missionId,title:research.title,
     status:research.state,mode:research.mode}:null,aiTurns=1;
    const markerPresent=content.includes(TASK_MARKER);
-   const handoff=canDelegate&&(markerPresent||mode==='code_change');
+   const handoff=canDelegate&&(markerPresent||mode==='code_change'||!!confirmation);
    if(markerPresent)content=content.split(TASK_MARKER).join('').trim();
    // L16: what Luna's model actually wrote (before any server-authored sentence is appended); validated in memory only.
    const lunaText=content;
@@ -210,7 +229,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      const mattThread=await findMattThread(ownerId);
      if(!mattThread)throw Error('matt_thread_missing');
      const ask=data.message.trim();
-     const goal=isLuna?ask:ownerGoal(previous,ask);
+     // A confirmed proposal: the brief is the proposal the owner confirmed (never "yes" alone, never a repeat request).
+     const goal=confirmation?confirmation.goal:isLuna?ask:ownerGoal(previous,ask);
      const specLuna=agentId==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
      const specPrompt=buildTaskPrompt({message:goal,directorId:agentId,memory:context,luna:specLuna})+
       (mode==='maintenance'?maintenancePlanPrompt(source):'');
@@ -231,7 +251,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
       if(parsed||mode!=='maintenance')planRun.check({facts:lunaFacts.taskSpec(parsed)});
      }
      const task=await intake.submit({ownerId,threadId:mattThread,requestId:data.requestId,token,source,
-      directorId:agentId,message:goal,request:ask,modelOutput:spec?.data?.content});
+      directorId:agentId,message:goal,request:ask,modelOutput:spec?.data?.content,
+      ...(confirmation?{confirmation}:{})});
      if(!task.missionId||task.state==='disabled')throw Error('task_not_queued');
      taskMission={id:task.missionId,title:task.title,status:task.state,mode:task.mode};
      planRun?.linkRef({id:task.missionId,created:task.mode!=='read_only'});
@@ -252,7 +273,15 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
     if(research.missionId)taskMission={id:research.missionId,title:research.title,status:research.state,mode:'read_only'};
    }
    if(research)content+='\n\n'+missionAcknowledgement(research);
-   else if(isLuna&&!canDelegate&&markerPresent)content='Δεν ξεκίνησε εργασία κώδικα.';
+   else if((isLuna&&!canDelegate&&markerPresent)||(confirmation&&!handoff))content='Δεν ξεκίνησε εργασία κώδικα.';
+   // A1.4: the Director offered a code change and no code work started in this turn: the server issues a proposal
+   // with the exact decision it would create, and says so. Model text never sets that decision.
+   let proposal=null;
+   if(CODING.has(agentId)&&!confirmation&&!(taskMission&&taskMission.mode!=='read_only')){
+    try{proposal=await proposals.offer({ownerId,threadId:data.threadId,directorId:agentId,sourceRequestId:data.requestId,
+     source:data.message,reply:content,available:()=>intake.available()})}catch(_){proposal=null}
+    if(proposal)content+='\n\n'+proposalNotice(proposal);
+   }
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
    lunaRun?.check({text:lunaText,facts:research?lunaFacts.executionReview(research):lunaFacts.reply({executed:['queued','planned'].includes(taskMission?.status)?['task_'+taskMission.status]:[]})});
@@ -286,6 +315,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      (agentId==='studio-director'?6000:2000),
     execution:research||taskMission?.mode==='read_only'?'read_only':taskMission?'task_'+taskMission.status:actions.length?'owner_actions':'chat_only',aiTurns,
     ...(taskMission?{taskMission}:{}),...(actions.length?{actions}:{}),
+    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId,expiresAt:proposal.expiresAt}}:{}),
+    ...(confirmation?{confirmedProposal:confirmation.id}:{}),
     ...(tool.actionError?{actionError:tool.actionError}:{})}};
   }catch(error){
    // Only the fixed stage name is reported (never prompts, tokens or provider text),

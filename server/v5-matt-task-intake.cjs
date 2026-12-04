@@ -10,12 +10,15 @@ const {taskWritesAllowed,ownerAuthority}=require('../supabase/functions/paperwor
 const {diagnosticKinds,maintenancePlan,protectSpec}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
+// Shared Autonomy A1.4: dual-write v1+v2, draft -> binding -> attestation -> plan (off unless PAPERWORLD_A1_CONTRACTS=on).
+const A1=require('./authority/a1-contracts.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const CODING=new Set(['listening-director','pokemon-director']);
 function makeMattTaskIntake({fetcher=globalThis.fetch,
  secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY,
- enabled=()=>process.env.PAPERWORLD_V1_INTAKE_ENABLED==='yes'}={}){
+ enabled=()=>process.env.PAPERWORLD_V1_INTAKE_ENABLED==='yes',
+ contracts=()=>A1.contractsEnabled()}={}){
  const configured=typeof secret==='string'&&
   (secret.startsWith('sb_secret_')||secret.startsWith('eyJ'));
  async function query(resource,method='GET',body){
@@ -75,9 +78,10 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
  }
  // This execution path has no checkout, shell, mutation adapter or GitHub token.
  // A durable claim precedes network reads/diagnostics and prevents request replays.
- async function investigate({ownerId,threadId,requestId,message,token,source}){
+ async function investigate({ownerId,threadId,requestId,message,request=message,token,source}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
-   typeof message!=='string'||!message.trim()||message.length>1200)throw Error('task_identity_invalid');
+   typeof message!=='string'||!message.trim()||message.length>1200||
+   typeof request!=='string'||!request.trim()||request.length>1200)throw Error('task_identity_invalid');
   const scope=investigationScope(ownerId,threadId)+'&id=eq.'+requestId;
   const kinds=diagnosticKinds(message);
   const base={missionId:requestId,projectId:'listening',mode:'read_only',title:'Listening Mirror investigation',goal:message};
@@ -85,16 +89,34 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   const initial=kinds.length?'verifying':'working';
   const read=async()=>{const [row]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report');
    return row?.goal===message?{...base,state:row.status,report:row.report}:null};
+  // A1.4: a read-only contract (narrowed from a maintenance check when no fault was named) is claimed as a draft,
+  // bound and attested, and only then started. The draft insert is the durable claim, as the started row was before.
+  let contract=null,policy={...mission.policy,executionMode:'read_only'};
+  if(contracts()===true){
+   let pair;
+   try{
+    const {decision,intent}=A1.investigationDecision({request,directorId:'listening-director',requestId});
+    pair=A1.ownerContract({decision,intent,directorId:'listening-director',ownerId,requestId});
+   }catch(_){throw Error('contract_decision_refused')}
+   contract=pair.contract;policy={...policy,authority:pair.authority,contract:pair.contract};
+  }
+  const claimed=contract?'draft':initial;
+  let created;
   try{
-   const [created]=await query('paperworld_autonomous_missions_v5','POST',{
+   [created]=await query('paperworld_autonomous_missions_v5','POST',{
     id:requestId,owner_id:ownerId,thread_id:threadId,project_id:'listening',goal:message,
-    status:initial,policy:{...mission.policy,executionMode:'read_only'},
+    status:claimed,policy,
     ...(kinds.length?{report:{kind:'diagnostics',kinds,verified:false,diagnosticState:'pending'}}:{})});
-   if(created?.id!==requestId||created.status!==initial)throw Error('investigation_claim_unconfirmed');
+   if(created?.id!==requestId||created.status!==claimed)throw Error('investigation_claim_unconfirmed');
   }catch(error){
    const existing=await read();
    if(!existing)throw error;
    return existing;
+  }
+  if(contract){
+   await A1.authorize({query,row:created,contract,ownerId,directorId:'listening-director',requestId,projectId:'listening'});
+   const [started]=await query('paperworld_autonomous_missions_v5?'+scope+'&status=eq.draft','PATCH',{status:initial});
+   if(started?.id!==requestId||started.status!==initial)throw Error('investigation_claim_unconfirmed');
   }
   if(kinds.length){
    // The mission is durable before invoking the owner-authenticated pipeline.
@@ -128,7 +150,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   if(stored?.status!==state||stored.id!==requestId)throw Error('investigation_result_unconfirmed');
   return {...base,state,report:stored.report};
  }
- async function submit({ownerId,threadId,requestId,directorId,message,request=message,modelOutput,token,source}={}){
+ async function submit({ownerId,threadId,requestId,directorId,message,request=message,modelOutput,token,source,confirmation=null}={}){
   if(![ownerId,threadId,requestId].every(x=>UUID.test(x||''))||
     !CODING.has(directorId)||typeof message!=='string'||
     !message.trim()||message.length>1200||typeof request!=='string'||!request.trim()||request.length>1200)throw Error('task_identity_invalid');
@@ -136,10 +158,18 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   // A0: the owner's current message is interpreted once, here. Every later stage enforces this stored decision.
   // Joey keeps his standing hand-off (this call means his Director or Matt's router chose the Developer).
   // `request` is the owner's CURRENT message; `message` may add earlier owner context for the Developer's brief.
-  const authority=ownerAuthority(request,{directorId,routed:!luna});
+  // A1.4 (contracts on): the same A0 decision, narrowed only by the deterministic intent (discovery never writes), or
+  // the stored decision of a server-issued proposal the owner just confirmed. Model output never reaches it.
+  const useContracts=contracts()===true;
+  if(confirmation&&!useContracts)throw Error('confirmation_requires_contracts');
+  let authority,intent=null;
+  if(useContracts){
+   try{({decision:authority,intent}=A1.ownerDecision({request,directorId,requestId,routed:!luna,confirmation}))}
+   catch(_){throw Error('contract_decision_refused')}
+  }else authority=ownerAuthority(request,{directorId,routed:!luna});
   const mode=authority.mode;
   if(!luna&&!authority.writes)return {state:'analysis_only'};
-  if(mode==='read_only')return investigate({ownerId,threadId,requestId,message,token});
+  if(mode==='read_only')return investigate({ownerId,threadId,requestId,message,request,token});
   if(!authority.writes)return {state:'analysis_only'};
   if(!await available())return Object.freeze({state:'disabled'});
   const projectId=luna?'listening':'pokemon';
@@ -147,16 +177,26 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   // matches the fetched file is provenance for that claim, never proof that the diagnosis is right: the
   // Developer's regression test and trusted verification decide that.
   const finding=luna&&mode==='maintenance'?maintenancePlan(modelOutput,source):null;
-  if(luna&&mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,token,source});
+  if(luna&&mode==='maintenance'&&!finding)return investigate({ownerId,threadId,requestId,message,request,token,source});
   let spec;
   try{spec=protectSpec(parseModelSpec(finding?.spec||modelOutput,{projectId,directorId}),authority,finding)}
   catch(error){
-   if(luna&&mode==='maintenance')return investigate({ownerId,threadId,requestId,message,token,source});
+   if(luna&&mode==='maintenance')return investigate({ownerId,threadId,requestId,message,request,token,source});
    throw error;
   }
   const execution={...(luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
    {lunaExecution:'code_change'}):{}),
-   authority:{...authority,...(finding?{finding:{problem:finding.problem,provenance:finding.reference,diagnosis:'unverified'}}:{})}};
+   authority:{...authority,...(finding?{finding:{problem:finding.problem,provenance:finding.reference,diagnosis:'unverified'}}:{})},
+   ...(confirmation?{confirmation:{proposalId:confirmation.id,sourceRequestId:confirmation.sourceRequestId}}:{})};
+  // Dual-write: the v1 decision stays the enforced field; the contract beside it must map back to it exactly.
+  if(useContracts){
+   try{execution.contract=A1.ownerContract({decision:execution.authority,intent,directorId,ownerId,requestId}).contract}
+   catch(_){throw Error('contract_decision_refused')}
+  }
+  // Steps 2 and 3 of the A1.3 flow, before any plan: the stored row is bound and attested, or nothing executes.
+  const attest=row=>useContracts&&row?.policy?.contract&&row.status==='draft'?
+   A1.authorize({query,row,contract:row===created?.[0]?execution.contract:null,ownerId,directorId,requestId,projectId}):null;
+  let created=null;
   const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
   const lookup=async()=>{
    const rows=await query('paperworld_autonomous_missions_v5?'+
@@ -182,7 +222,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   // requestId becomes a durable unique mission ID; a replay cannot spend twice.
   if(!prior){
    try{
-    const created=await query('paperworld_autonomous_missions_v5','POST',{
+    created=await query('paperworld_autonomous_missions_v5','POST',{
      id:mission.id,owner_id:ownerId,thread_id:threadId,
      project_id:mission.projectId,goal:mission.goal,status:'draft',
      policy:{...mission.policy,...execution}});
@@ -191,6 +231,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
       created[0].thread_id!==threadId||created[0].status!=='draft')
      throw Error('task_draft_not_confirmed');
    }catch(err){
+    created=null;
     // Only a verified owner/thread-scoped row can resolve a concurrent
     // requestId insert. Never treat an arbitrary database error as success.
     prior=await lookup();
@@ -201,6 +242,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
      return acknowledge(prior);
    }
   }
+  await attest(prior||created?.[0]);
   if(!prior||prior.status==='draft'){
    const plan=await query('rpc/paperworld_v5_plan_task','POST',{
     p_mission:requestId,p_spec:spec});

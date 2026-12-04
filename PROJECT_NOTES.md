@@ -2194,3 +2194,21 @@ Findings:
 - Roadmap: a future Creative Studio inside the Director Factory (shared visual identity, reference assets, autonomous
   asset generation, validation, integration through the Factory PR; no paid API without the owner's budget).
 - Not applied, not deployed; A1.4 not started.
+
+**Shared Autonomy A1.4: Director integration (implemented behind flags; SQL not applied, not deployed).**
+- Luna and Joey owner messages (direct chat, Matt delegation, Luna's read-only investigations) dual-write
+  `policy.authority` (v1, still enforced) and `policy.contract` (v2). A contract mission is inserted as a draft, the
+  server checks the row it read back against the authenticated owner and the exact request id (`verifyBinding`), the
+  database attests it (`paperworld_execution_contract_attest_v2`), and only then it is planned and queued.
+- Discovery requests (Reflections) never write; maintenance checks without a named fault stay read-only investigations.
+- Self benchmark: when a Director offers a code change and no work started, the server issues a proposal (random id,
+  owner, thread, Director, source request, exact decision computed by the server, 30-minute expiry). Only a pure
+  confirmation as the very next message ("ναι", "yes, go ahead", "κάν' το") consumes it once; a decline or any other
+  message closes it. The owner never has to repeat the instruction; owner restrictions (protected paths, no merge) are
+  carried; model output never widens the decision. Replaying the same confirmation request never makes a second task.
+- Flags, all off by default: `PAPERWORLD_A1_CONTRACTS=on`, then `PAPERWORLD_A1_CONFIRMATIONS=on` (needs
+  `sql/paperworld_owner_proposals_v1.sql`). Semantic activation (model intent reader) stays OFF.
+- Routines, retries, redo and legacy execution unchanged (A1.5+). Budgets unchanged; no new model call.
+- Tests: 13 offline unit tests, 12 real-PostgreSQL tests (EN/EL/Greeklish, Matt, Reflections, Self follow-up,
+  ambiguous/late/declined, unauthorized execution, cross-request/thread/Director/owner replay, model widening).
+- Rollout (owner decision): apply the proposals SQL, deploy Render, set the contracts flag, then the confirmations flag.

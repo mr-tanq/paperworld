@@ -148,13 +148,17 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  assert.match(V2_SQL,/errcode='23514'/);
 });
 
-test('inert: nothing writes a contract yet, and the SQL adds no schedule, API write, policy row or permission',()=>{
- const sources=['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-matt-task-intake.cjs',
-  'server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/luna-mode.mjs'];
+test('A1.4 scope: only owner-message writers write a contract (via server/authority/); retries, redo, routines, CI and the SQL stay as they were',()=>{
+ // Retry and redo (A1.5), routines (A1.6), CI initiatives and findings (A1.7) are not migrated yet: they never build a
+ // contract. The intake builds one only through server/authority/a1-contracts.cjs.
+ const sources=['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-autonomous-mission-api.cjs',
+  'supabase/functions/paperworld-task-dispatch/luna-mode.mjs'];
  for(const f of sources){
   const s=read(f);
-  assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\./,f);
+  assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\.|authority\/a1-contracts/,f);
  }
+ assert.doesNotMatch(read('server/v5-matt-task-intake.cjs'),/authority-contract\.mjs|dualWrite|buildContract/,'intake uses the A1.4 module only');
+ assert.match(read('server/v5-matt-task-intake.cjs'),/require\('\.\/authority\/a1-contracts\.cjs'\)/);
  for(const [name,sql] of [['registry',REGISTRY_SQL],['v2',V2_SQL],['rollback',ROLLBACK_SQL]]){
   const s=strip(sql).toLowerCase();
   assert.doesNotMatch(s,/pg_cron|cron\.schedule|net\.http|http_post/,name);

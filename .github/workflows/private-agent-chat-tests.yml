@@ -57,6 +57,15 @@ on:
       - 'tests/a1-capability-registry.test.cjs'
       - 'tests/a1-authority-contract.test.cjs'
       - 'tests/a1-structured-intent.test.cjs'
+      - 'tests/a1-director-integration.test.cjs'
+      - 'server/authority/**'
+      - 'server/director-direct-chat.cjs'
+      - 'server/matt-delegation.cjs'
+      - 'server/v5-matt-task-intake.cjs'
+      - 'sql/paperworld_owner_proposals_v1.sql'
+      - 'tests/sql/paperworld-a1-4-director-integration.sql'
+      - 'tests/integration/postgrest-emulator.cjs'
+      - 'tests/integration/director-integration-postgres.cjs'
       - 'docs/SHARED_AUTONOMY_A1_PLAN.md'
       - 'docs/SHARED_AUTONOMY_V1.md'
       - 'server/routine-owner-api.cjs'
@@ -367,6 +376,7 @@ jobs:
             tests/a1-authority-contract.test.cjs \
             tests/a1-structured-intent.test.cjs \
             tests/a1-sql-authority.test.cjs \
+            tests/a1-director-integration.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -606,6 +616,14 @@ jobs:
           psql --no-psqlrc -X -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d authority_v2_synthetic \
             -f tests/sql/paperworld-execution-authority-v2.sql
+      - name: Shared Autonomy A1.4 — Director integration schema and owner proposals (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a14_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a14_synthetic \
+            -f tests/sql/paperworld-a1-4-director-integration.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -714,6 +732,14 @@ jobs:
           PGUSER: postgres
           PGDATABASE: authority_v2_synthetic
         run: node --test tests/integration/authority-contract-postgres.cjs
+      - name: Shared Autonomy A1.4 — Luna, Joey, direct chat and Matt on the contract flow (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: a14_synthetic
+        run: node --test tests/integration/director-integration-postgres.cjs
       - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
         env:
           PGPASSWORD: synthetic-only
