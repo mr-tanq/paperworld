@@ -871,8 +871,10 @@ and `sql/`, and fails if the count grows. Order:
    - **Alex-lite:** a `paperworld` Director and scope row would be accepted by the registry tables, but nothing can run:
      the mission table still allows only the four existing projects (`CHECK (project_id in …)`, R5 work) and Alex is
      not registered. `generateEngine(deriveEngineViews(…))` shows the scope row such a proposal would produce.
-3. **R3 — Server chat and delegation lists:** `director-direct-chat`, `matt-semantic-router`, `matt-delegation` and
-   `matt-team-snapshot`.
+3. **R3 — Server chat and delegation lists:** implemented in this PR (not deployed).
+   - Explicit chat surface declarations in the Capability Registry derive direct profiles, memory project binding, Matt targets, auto/consult membership, Worker mappings and team snapshot scope. Registration alone enables none of these surfaces.
+   - Existing manual wellbeing consent, private redaction, authority, project-specific actions and routing prompt wording are preserved by design. Alex is synthetic only; no new Director is registered.
+   - Parity and fail-closed tests cover existing profiles, router prompt/parser, private data and team snapshots; literal ratchet 814 → 770. CI pending.
 4. **R4 — Browser lists:** `js/cloud.js` and the related UI. Each list keeps its current members. Character and
    workshop data stay separate and optional.
 5. **R5+ — SQL `CHECK (director_id in …)` constraints:** one table per PR, each replaced by a foreign key to
