@@ -942,6 +942,16 @@ and `sql/`, and fails if the count grows. Order:
      triggers, the v9 shape rule and every other constraint of the ledger are unchanged. The migration refuses
      (`a1_r5_unlisted_rows`) and changes nothing if any existing row's Director is not listed. Production today: 41
      runs, 2 distinct Directors, 0 unlisted.
+   - **Preflight (review hardening):** before changing anything, the migration and the rollback verify every existing
+     object they would reuse or remove by its catalog definition, never by name: the two keys (single-column
+     `director_id`, the expected table and column, MATCH SIMPLE, ON UPDATE/DELETE RESTRICT, validated, not deferrable;
+     no other key from the ledger to the registry or the list), the list table (exactly `director_id text`, its primary
+     key and one validated RESTRICT key to the registry), the saved copy (exact columns, one row, digest, name and shape)
+     and any CHECK under the original name (a validated CHECK equal to the saved definition). Anything else is refused
+     with `a1_r5_unexpected_*` / `a1_r5_saved_definition_inconsistent` (rollback: `a1_r5_rollback_*`) and the
+     transaction changes nothing. The migration re-checks the keys by definition before dropping the CHECK
+     (`a1_r5_postcondition_failed`); the rollback re-checks the restored CHECK before dropping the keys
+     (`a1_r5_rollback_check_not_restored`).
    - **Rollback:** `sql/paperworld_skill_runs_director_registry_v1_rollback.sql` restores the saved CHECK (exact
      definition and name, md5-checked, shape-checked; it copies no Director id), then drops the keys, the list and the
      saved table. It refuses if the saved definition is missing or altered, or a row would violate the restored CHECK.

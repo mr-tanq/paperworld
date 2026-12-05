@@ -2492,6 +2492,10 @@ routine acceptance (the next due slot on a coding project) is still pending.
   `paperworld_skill_runs_directors_v1`, generated from an explicit registry opt-in (`tables`); registration alone adds
   no membership. RLS, policies, grants, triggers and other constraints unchanged; the new tables are readable by no
   API role. Migration refuses on unlisted rows; rollback restores the saved CHECK (digest-checked, literal-free).
+- Review hardening: migration and rollback first verify every existing key, list table, saved copy and same-name
+  CHECK by catalog definition (target, column, RESTRICT, validated, not deferrable; no extra keys), refuse anything
+  else with `a1_r5_unexpected_*` / `a1_r5_rollback_*` and change nothing; PostgreSQL regression cases for conflicting
+  same-name constraints and malformed pre-existing state, with exact error codes.
 - Tests: `tests/sql/paperworld-a1-r5-skill-runs-registry.sql`, the real Luna ledger/evolution writers with R5
   installed, `tests/a1-r5-db-registry.test.cjs`. Ratchet stays 703 (generated list counted; historical literals
   remain in `sql/paperworld_skill_ledger_v1.sql`). Install: apply `sql/paperworld_skill_runs_director_registry_v1.sql`.

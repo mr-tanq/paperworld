@@ -83,7 +83,7 @@ test('A1.R5 rollback: restores the saved CHECK, digest-checked, and copies no Di
  assert.match(code,/a1_r5_rollback_definition_missing/);
  assert.match(code,/md5\(d\) is distinct from digest/);
  assert.match(code,/a1_r5_rollback_digest_mismatch/);
- assert.doesNotMatch(code,/\bgrant\b|security definer|paperworld_directors_v1/i);
+ assert.doesNotMatch(code,/\bgrant\b|security definer|create (or replace )?function/i);
  assert.ok(code.indexOf('add constraint')<code.indexOf('drop constraint if exists paperworld_skill_runs_v1_director_member_fk'),
   'the CHECK is restored before the keys are dropped');
 });
@@ -102,4 +102,33 @@ test('A1.R5: CI runs the SQL test and the real ledger writers with A1.R5 install
  assert.ok(wf.includes('-f tests/sql/paperworld-a1-r5-skill-runs-registry.sql'),'SQL test');
  assert.ok(wf.includes('PGDATABASE=skill_ledger_r5_synthetic node --test tests/integration/luna-ledger-postgres.cjs'),'ledger writer');
  assert.ok(wf.includes('PGDATABASE=skill_ledger_r5_synthetic node --test tests/integration/luna-evolution-postgres.cjs'),'evolution writer');
+});
+
+test('A1.R5 hardening: existing objects are verified by definition before anything changes',()=>{
+ for(const [name,sql,prefix] of [['migration',strip(MIGRATION),'a1_r5_'],['rollback',strip(ROLLBACK),'a1_r5_rollback_']]){
+  // the preflight is the first block after begin, and verifies keys by catalog fields, not by name
+  const first=sql.indexOf('do $$'),change=sql.search(/create table|alter table|insert into|execute format/);
+  assert.ok(first>0&&first<change,name+': preflight before the first change');
+  for(const f of ["contype<>'f'","cardinality(k.conkey)<>1","k.col is distinct from 'director_id'","k.confupdtype<>'r'",
+   "k.confdeltype<>'r'","k.confmatchtype<>'s'",'not k.convalidated','k.condeferrable',"k.refcol='id'","k.refcol='director_id'",
+   "c.confrelid=any(array_remove(array[dr,lst],null))","array['director_id:text:true']","array['f','p']",
+   "array['singleton:boolean','conname:text','definition:text','definition_md5:text','saved_at:timestamp with time zone']"])
+   assert.ok(sql.includes(f),name+': '+f);
+  for(const code of ['unexpected_constraint','unexpected_object:list_table','unexpected_object:saved_definition_table','unexpected_check'])
+   assert.ok(sql.includes("'"+prefix+code),name+': '+code);
+ }
+ // the migration re-checks the keys by definition before dropping the CHECK; the rollback re-checks the CHECK before
+ // dropping the keys
+ const m=strip(MIGRATION);
+ assert.ok(m.indexOf('a1_r5_postcondition_failed')<m.indexOf('drop constraint if exists paperworld_skill_runs_v1_director_id_check'));
+ const r=strip(ROLLBACK);
+ assert.match(r,/chk\.def is distinct from d/);
+ assert.ok(r.indexOf('a1_r5_rollback_check_not_restored')<r.indexOf('drop constraint if exists paperworld_skill_runs_v1_director_member_fk'));
+ // the PostgreSQL suite exercises every refusal
+ const t=read('tests/sql/paperworld-a1-r5-skill-runs-registry.sql');
+ for(const code of ['a1_r5_unexpected_check','a1_r5_unexpected_constraint:','a1_r5_unexpected_object:list_table',
+  'a1_r5_unexpected_object:saved_definition_table','a1_r5_saved_definition_inconsistent','a1_r5_unlisted_rows',
+  'a1_r5_rollback_unexpected_check','a1_r5_rollback_unexpected_constraint:','a1_r5_rollback_unexpected_object:list_table',
+  'a1_r5_rollback_unexpected_object:saved_definition_table','a1_r5_rollback_definition_missing','a1_r5_rollback_digest_mismatch'])
+  assert.ok(t.includes("'"+code),'tested: '+code);
 });

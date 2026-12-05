@@ -11,7 +11,10 @@
 --  3. fail closed: removing or renaming a Director with runs, or a registry re-apply that would drop a listed Director,
 --     is refused; a migration over rows outside the list aborts and changes nothing;
 --  4. rollback: restores the saved CHECK exactly; refuses a missing or altered definition and rows the CHECK refuses;
---     re-applying returns to A1.R5.
+--     re-applying returns to A1.R5;
+--  5. hardening: same-name constraints of another kind or definition, NOT VALID or deferrable keys, wrong targets,
+--     columns or actions, extra keys, malformed saved copies and list tables are refused by the migration and the
+--     rollback with exact codes, and a refused run changes nothing. Run from the repository root (psql reads the files).
 -- NEVER run against a real Supabase project. Synthetic ids and text only.
 \ir paperworld-a1-r2-plan-task-registry.sql
 \ir ../../sql/paperworld_skill_ledger_v1.sql
@@ -253,27 +256,91 @@ DO $$ BEGIN
   AND conname='paperworld_skill_runs_v1_director_id_check')=(SELECT check_def FROM a1r5.before),'a second rollback changes nothing';
 END $$;
 
--- a migration over rows outside the list aborts and changes nothing (simulated: a row the CHECK no longer covers)
-INSERT INTO public.paperworld_directors_v1(id,role,project_id,repository,max_files,route_grants_writes,private)
-VALUES ('paperworld-director','Alex',NULL,NULL,NULL,false,false);
+-- 5. Hardening: unexpected existing objects. Every object the migration or rollback would reuse or remove is verified by
+-- its catalog definition, not its name; anything else is refused with an exact code and changes nothing.
+-- a1r5.expect runs a file's body (without its begin/commit) and always undoes it, returning the first error.
+\set r5_up `sed '/^begin;$/d;/^commit;$/d' sql/paperworld_skill_runs_director_registry_v1.sql`
+\set r5_down `sed '/^begin;$/d;/^commit;$/d' sql/paperworld_skill_runs_director_registry_v1_rollback.sql`
+CREATE FUNCTION a1r5.expect(label text,body text,want text) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE got text; BEGIN
+ BEGIN EXECUTE body; got:='would_succeed'; RAISE EXCEPTION 'a1r5_undo';
+ EXCEPTION WHEN OTHERS THEN IF got IS NULL THEN got:=SQLERRM; END IF; END;
+ IF got IS DISTINCT FROM want THEN RAISE EXCEPTION 'a1r5 %: expected %, got %',label,want,got; END IF;
+END $$;
+-- the state that a refused file must leave untouched: ledger constraints (with validity), A1.R5 tables, lists, rows
+CREATE FUNCTION a1r5.state() RETURNS text LANGUAGE sql AS $$
+ SELECT md5(concat_ws('|',
+  (SELECT string_agg(conrelid::regclass::text||'.'||conname||'='||pg_get_constraintdef(oid)||':'||convalidated,',' ORDER BY conrelid::regclass::text,conname)
+    FROM pg_constraint WHERE conrelid IN ('public.paperworld_skill_runs_v1'::regclass)
+     OR conrelid=to_regclass('public.paperworld_skill_runs_directors_v1')
+     OR conrelid=to_regclass('public.paperworld_skill_runs_director_check_previous_v1')),
+  to_regclass('public.paperworld_skill_runs_directors_v1')::text,
+  to_regclass('public.paperworld_skill_runs_director_check_previous_v1')::text,
+  (SELECT md5(string_agg(to_jsonb(r)::text,'' ORDER BY run_id)) FROM public.paperworld_skill_runs_v1 r)))
+$$;
+CREATE TABLE a1r5.snap(label text PRIMARY KEY,state text);
+
+-- 5a. Pre-R5 state (after the rollback above): the CHECK is present, no A1.R5 object exists.
+SELECT a1r5.expect('fresh control',:'r5_up','would_succeed');
+SELECT a1r5.expect('rollback before install',:'r5_down','a1_r5_rollback_definition_missing');
+-- the original CHECK, NOT VALID (real run: refused, changes nothing)
 ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_id_check;
-INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine)
-VALUES ('a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a2','11111111-1111-4111-8111-111111111111','paperworld-director','chat','on');
-ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check
- CHECK (director_id IN ('listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director')) NOT VALID;
+DO $$ BEGIN EXECUTE 'ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check '||(SELECT check_def FROM a1r5.before)||' NOT VALID'; END $$;
+INSERT INTO a1r5.snap SELECT 'not valid',a1r5.state();
 \set ON_ERROR_STOP off
 \ir ../../sql/paperworld_skill_runs_director_registry_v1.sql
 \set ON_ERROR_STOP on
 ROLLBACK;
 DO $$ BEGIN
- ASSERT to_regclass('public.paperworld_skill_runs_directors_v1') IS NULL,'aborted migration created nothing';
- ASSERT NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.paperworld_skill_runs_v1'::regclass AND conname LIKE 'paperworld_skill_runs_v1_director_%_fk');
+ ASSERT a1r5.state()=(SELECT state FROM a1r5.snap WHERE label='not valid'),'refused migration changed nothing';
+ ASSERT to_regclass('public.paperworld_skill_runs_directors_v1') IS NULL AND to_regclass('public.paperworld_skill_runs_director_check_previous_v1') IS NULL;
 END $$;
-DELETE FROM public.paperworld_skill_runs_v1 WHERE run_id='a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a2';
-DELETE FROM public.paperworld_directors_v1 WHERE id='paperworld-director';
+SELECT a1r5.expect('fresh: NOT VALID CHECK',:'r5_up','a1_r5_unexpected_check');
 ALTER TABLE public.paperworld_skill_runs_v1 VALIDATE CONSTRAINT paperworld_skill_runs_v1_director_id_check;
+SELECT a1r5.expect('fresh: validated again',:'r5_up','would_succeed');
+BEGIN; -- a same-name CHECK that is not a plain Director list
 ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_id_check;
-DO $$ BEGIN EXECUTE 'ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check '||(SELECT check_def FROM a1r5.before); END $$;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check CHECK (director_id <> '');
+SELECT a1r5.expect('fresh: widened CHECK',:'r5_up','a1_r5_unexpected_check');
+ROLLBACK;
+BEGIN; -- a same-name constraint of another kind
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_id_check;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check UNIQUE (run_id);
+SELECT a1r5.expect('fresh: same name, not a CHECK',:'r5_up','a1_r5_unexpected_check');
+ROLLBACK;
+BEGIN; -- no CHECK and nothing saved
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_id_check;
+SELECT a1r5.expect('fresh: no CHECK',:'r5_up','a1_r5_previous_check_unknown');
+ROLLBACK;
+BEGIN; -- a pre-existing key under A1.R5's name, pointing elsewhere
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_member_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_directors_v1(id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+SELECT a1r5.expect('fresh: member key to the registry',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_member_fk');
+ROLLBACK;
+BEGIN; -- a pre-existing key to the registry under another name
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT a1r5_extra_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_directors_v1(id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+SELECT a1r5.expect('fresh: extra key',:'r5_up','a1_r5_unexpected_constraint:a1r5_extra_fk');
+ROLLBACK;
+BEGIN; -- a pre-existing list table of another shape
+CREATE TABLE public.paperworld_skill_runs_directors_v1(director_id text primary key,note text);
+SELECT a1r5.expect('fresh: list table extra column',:'r5_up','a1_r5_unexpected_object:list_table');
+ROLLBACK;
+BEGIN; -- a pre-existing list table without the registry key
+CREATE TABLE public.paperworld_skill_runs_directors_v1(director_id text primary key);
+SELECT a1r5.expect('fresh: list table without key',:'r5_up','a1_r5_unexpected_object:list_table');
+ROLLBACK;
+BEGIN; -- a pre-existing saved copy that disagrees with the live CHECK (digest consistent)
+CREATE TABLE public.paperworld_skill_runs_director_check_previous_v1(singleton boolean primary key default true check(singleton),
+ conname text not null,definition text not null,definition_md5 text not null,saved_at timestamptz not null default now());
+INSERT INTO public.paperworld_skill_runs_director_check_previous_v1(conname,definition,definition_md5)
+VALUES ('paperworld_skill_runs_v1_director_id_check','CHECK ((director_id = ANY (ARRAY[''listening-director''::text])))',
+ md5('CHECK ((director_id = ANY (ARRAY[''listening-director''::text])))'));
+SELECT a1r5.expect('fresh: saved copy differs from CHECK',:'r5_up','a1_r5_unexpected_check');
+UPDATE public.paperworld_skill_runs_director_check_previous_v1 SET definition_md5=md5('x');
+SELECT a1r5.expect('fresh: saved copy digest',:'r5_up','a1_r5_saved_definition_inconsistent');
+ROLLBACK;
+DO $$ BEGIN ASSERT a1r5.state()<>(SELECT state FROM a1r5.snap WHERE label='not valid'),'validated now'; END $$;
 
 -- re-apply: back to A1.R5, same answers as before the first install
 \ir ../../sql/paperworld_skill_runs_director_registry_v1.sql
@@ -283,6 +350,157 @@ DO $$ BEGIN
  ASSERT (SELECT count(*) FROM pg_constraint WHERE conrelid='public.paperworld_skill_runs_v1'::regclass AND conname LIKE 'paperworld_skill_runs_v1_director_%_fk')=2;
  ASSERT NOT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='public.paperworld_skill_runs_v1'::regclass AND conname='paperworld_skill_runs_v1_director_id_check');
  ASSERT (SELECT md5(string_agg(to_jsonb(r)::text,'' ORDER BY run_id)) FROM public.paperworld_skill_runs_v1 r)=(SELECT runs FROM a1r5.before),'rows kept throughout';
+END $$;
+
+-- 5b. Installed state.
+SELECT a1r5.expect('installed: re-apply control',:'r5_up','would_succeed');
+SELECT a1r5.expect('installed: rollback control',:'r5_down','would_succeed');
+-- a migration over rows outside the list aborts and changes nothing (simulated: keys removed by hand, then an
+-- unlisted run written; real run)
+INSERT INTO public.paperworld_directors_v1(id,role,project_id,repository,max_files,route_grants_writes,private)
+VALUES ('paperworld-director','Alex',NULL,NULL,NULL,false,false);
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_member_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_registry_fk;
+INSERT INTO public.paperworld_skill_runs_v1(run_id,owner_id,director_id,surface,engine)
+VALUES ('a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a2','11111111-1111-4111-8111-111111111111','paperworld-director','chat','on');
+INSERT INTO a1r5.snap SELECT 'unlisted',a1r5.state();
+SELECT a1r5.expect('installed: unlisted rows',:'r5_up','a1_r5_unlisted_rows');
+\set ON_ERROR_STOP off
+\ir ../../sql/paperworld_skill_runs_director_registry_v1.sql
+\set ON_ERROR_STOP on
+ROLLBACK;
+DO $$ BEGIN ASSERT a1r5.state()=(SELECT state FROM a1r5.snap WHERE label='unlisted'),'aborted migration changed nothing'; END $$;
+DELETE FROM public.paperworld_skill_runs_v1 WHERE run_id='a1a1a1a1-a1a1-4a1a-8a1a-a1a1a1a1a1a2';
+DELETE FROM public.paperworld_directors_v1 WHERE id='paperworld-director';
+\ir ../../sql/paperworld_skill_runs_director_registry_v1.sql
+INSERT INTO a1r5.snap SELECT 'installed',a1r5.state();
+
+-- conflicting same-name keys: wrong target, wrong column, NO ACTION, CASCADE, NOT VALID, DEFERRABLE, not a key
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_registry_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_registry_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_skill_runs_directors_v1(director_id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+SELECT a1r5.expect('registry key to the list',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+SELECT a1r5.expect('rollback: registry key to the list',:'r5_down','a1_r5_rollback_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_member_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_member_fk
+ FOREIGN KEY (surface) REFERENCES public.paperworld_skill_runs_directors_v1(director_id) ON UPDATE RESTRICT ON DELETE RESTRICT NOT VALID;
+SELECT a1r5.expect('member key on another column',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_member_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_registry_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_registry_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_directors_v1(id);
+SELECT a1r5.expect('registry key NO ACTION',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+SELECT a1r5.expect('rollback: registry key NO ACTION',:'r5_down','a1_r5_rollback_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_member_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_member_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_skill_runs_directors_v1(director_id) ON UPDATE CASCADE ON DELETE CASCADE;
+SELECT a1r5.expect('member key CASCADE',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_member_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_member_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_member_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_skill_runs_directors_v1(director_id) ON UPDATE RESTRICT ON DELETE RESTRICT NOT VALID;
+SELECT a1r5.expect('member key NOT VALID',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_member_fk');
+SELECT a1r5.expect('rollback: member key NOT VALID',:'r5_down','a1_r5_rollback_unexpected_constraint:paperworld_skill_runs_v1_director_member_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_registry_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_registry_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_directors_v1(id) ON UPDATE RESTRICT ON DELETE RESTRICT DEFERRABLE INITIALLY DEFERRED;
+SELECT a1r5.expect('registry key DEFERRABLE',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_registry_fk;
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_registry_fk CHECK (true);
+SELECT a1r5.expect('registry key name on a CHECK',:'r5_up','a1_r5_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+SELECT a1r5.expect('rollback: registry key name on a CHECK',:'r5_down','a1_r5_rollback_unexpected_constraint:paperworld_skill_runs_v1_director_registry_fk');
+ROLLBACK;
+BEGIN; -- an extra key to the list under another name
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT a1r5_extra_fk
+ FOREIGN KEY (director_id) REFERENCES public.paperworld_skill_runs_directors_v1(director_id) ON UPDATE RESTRICT ON DELETE RESTRICT;
+SELECT a1r5.expect('extra key to the list',:'r5_up','a1_r5_unexpected_constraint:a1r5_extra_fk');
+SELECT a1r5.expect('rollback: extra key to the list',:'r5_down','a1_r5_rollback_unexpected_constraint:a1r5_extra_fk');
+ROLLBACK;
+
+-- a same-name CHECK reappearing next to the keys
+BEGIN; -- the same Directors in another order: not the saved definition
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check
+ CHECK (director_id IN ('markets-director','shop-director','wellbeing-director','studio-director','pokemon-director','listening-director'));
+SELECT a1r5.expect('re-apply: different CHECK',:'r5_up','a1_r5_unexpected_check');
+SELECT a1r5.expect('rollback: different CHECK',:'r5_down','a1_r5_rollback_unexpected_check');
+ROLLBACK;
+BEGIN; -- the saved definition, NOT VALID
+DO $$ BEGIN EXECUTE 'ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check '||(SELECT check_def FROM a1r5.before)||' NOT VALID'; END $$;
+SELECT a1r5.expect('re-apply: NOT VALID CHECK',:'r5_up','a1_r5_unexpected_check');
+SELECT a1r5.expect('rollback: NOT VALID CHECK',:'r5_down','a1_r5_rollback_unexpected_check');
+ROLLBACK;
+BEGIN; -- the original name on another kind of constraint
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check UNIQUE (run_id);
+SELECT a1r5.expect('rollback: same name, not a CHECK',:'r5_down','a1_r5_rollback_unexpected_check');
+ROLLBACK;
+BEGIN; -- exactly the saved definition, validated (e.g. a half-finished manual rollback): accepted by both
+DO $$ BEGIN EXECUTE 'ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check '||(SELECT check_def FROM a1r5.before); END $$;
+SELECT a1r5.expect('re-apply: exact CHECK',:'r5_up','would_succeed');
+SELECT a1r5.expect('rollback: exact CHECK',:'r5_down','would_succeed');
+ROLLBACK;
+
+-- malformed saved copy and list table
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_director_check_previous_v1 ADD COLUMN note text;
+SELECT a1r5.expect('saved table extra column',:'r5_up','a1_r5_unexpected_object:saved_definition_table');
+SELECT a1r5.expect('rollback: saved table extra column',:'r5_down','a1_r5_rollback_unexpected_object:saved_definition_table');
+ROLLBACK;
+BEGIN;
+DELETE FROM public.paperworld_skill_runs_director_check_previous_v1;
+SELECT a1r5.expect('saved table empty',:'r5_up','a1_r5_saved_definition_inconsistent');
+SELECT a1r5.expect('rollback: saved table empty',:'r5_down','a1_r5_rollback_definition_missing');
+ROLLBACK;
+BEGIN;
+UPDATE public.paperworld_skill_runs_director_check_previous_v1 SET conname='paperworld_skill_runs_v1_other_check';
+SELECT a1r5.expect('saved name altered',:'r5_up','a1_r5_saved_definition_inconsistent');
+SELECT a1r5.expect('rollback: saved name altered',:'r5_down','a1_r5_rollback_digest_mismatch');
+ROLLBACK;
+BEGIN;
+UPDATE public.paperworld_skill_runs_director_check_previous_v1 SET definition='CHECK (true)',definition_md5=md5('CHECK (true)');
+SELECT a1r5.expect('saved definition widened',:'r5_up','a1_r5_saved_definition_inconsistent');
+ROLLBACK;
+BEGIN;
+ALTER TABLE public.paperworld_skill_runs_directors_v1 ADD COLUMN note text;
+SELECT a1r5.expect('list table extra column',:'r5_up','a1_r5_unexpected_object:list_table');
+SELECT a1r5.expect('rollback: list table extra column',:'r5_down','a1_r5_rollback_unexpected_object:list_table');
+ROLLBACK;
+BEGIN;
+DO $$ DECLARE n text; BEGIN
+ SELECT conname INTO n FROM pg_constraint WHERE conrelid='public.paperworld_skill_runs_directors_v1'::regclass AND contype='f';
+ EXECUTE format('ALTER TABLE public.paperworld_skill_runs_directors_v1 DROP CONSTRAINT %I',n);
+ ALTER TABLE public.paperworld_skill_runs_directors_v1 ADD FOREIGN KEY (director_id) REFERENCES public.paperworld_directors_v1(id) ON DELETE CASCADE;
+END $$;
+SELECT a1r5.expect('list key CASCADE',:'r5_up','a1_r5_unexpected_object:list_table');
+SELECT a1r5.expect('rollback: list key CASCADE',:'r5_down','a1_r5_rollback_unexpected_object:list_table');
+ROLLBACK;
+
+-- real runs over a conflicting object: refused, and nothing changes
+ALTER TABLE public.paperworld_skill_runs_v1 ADD CONSTRAINT paperworld_skill_runs_v1_director_id_check
+ CHECK (director_id IN ('markets-director','shop-director','wellbeing-director','studio-director','pokemon-director','listening-director'));
+INSERT INTO a1r5.snap SELECT 'conflict',a1r5.state();
+\set ON_ERROR_STOP off
+\ir ../../sql/paperworld_skill_runs_director_registry_v1_rollback.sql
+\set ON_ERROR_STOP on
+ROLLBACK;
+\set ON_ERROR_STOP off
+\ir ../../sql/paperworld_skill_runs_director_registry_v1.sql
+\set ON_ERROR_STOP on
+ROLLBACK;
+DO $$ BEGIN ASSERT a1r5.state()=(SELECT state FROM a1r5.snap WHERE label='conflict'),'refused rollback and migration changed nothing'; END $$;
+ALTER TABLE public.paperworld_skill_runs_v1 DROP CONSTRAINT paperworld_skill_runs_v1_director_id_check;
+DO $$ BEGIN
+ ASSERT a1r5.state()=(SELECT state FROM a1r5.snap WHERE label='installed'),'back to the installed state';
  ASSERT public.paperworld_authority_guards_intact_v1()='{}';
  ASSERT public.paperworld_authority_cutover_prerequisites_v1()='{}';
  ASSERT (public.paperworld_v5_authority_cutover_state()->>'active')::boolean=false,'cut-over inactive';
