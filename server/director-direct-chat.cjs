@@ -19,7 +19,7 @@ const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 // Luna Intelligence Stage 2 (L15/L16): Luna's own turns in the same ledger, with deterministic validators (OFF by default).
 const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
-const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
+const {createDirectorReplyPersistence,fitsReply}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
@@ -311,7 +311,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // A1.4: the notice is added only once the proposal bound to exactly this stored text is published; the proposal
    // becomes confirmable only after that text is saved. Any failure leaves the owner with a truthful reply.
    const plain=content.trim();
-   const offered=await proposals.offer(proposal,plain,text=>text.trim());
+   const offered=await proposals.offer(proposal,plain,text=>text.trim(),text=>fitsReply(agentId,text));
    proposal=offered.proposal;content=offered.text;
    try{
     persisted=await persistence.save({token,ownerId,agentId,

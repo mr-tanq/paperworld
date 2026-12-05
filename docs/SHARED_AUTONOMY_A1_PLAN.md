@@ -17,12 +17,13 @@ Status:
   A1.2 implements and tests all four. A1.3 and A1.4 must use them.
 - **A1.3 and A1.3.1 are installed in production** (`paperworld_capability_registry_v1.sql`, then
   `paperworld_execution_authority_v2.sql`, applied by the owner). They are inert until a writer emits
-  `policy.contract` (A1.4, flags off). The owner added a benchmark for activation: contextual authorization of a
-  proposal ("Self"), see A1.4.
-- **A1.4 is merged behind flags, all off.** Its SQL is not applied and nothing is deployed. The exact deployment
-  dependencies and activation order are in "A1.4 deployment and activation runbook" below.
-- **A1.5 (retry and redo inheritance) is implemented** (see "A1.5" below). It is the retry/redo gate of the A1.4
-  runbook, met once A1.5 is merged and deployed with the flags off and the post-deploy check passes.
+  `policy.contract` (A1.4). The owner added a benchmark for activation: contextual authorization of a proposal
+  ("Self"), see A1.4.
+- **Production status (owner, 2026-12-05): A1.4 and A1.5 are deployed, and both flags are ON**
+  (`PAPERWORLD_A1_CONTRACTS=on`, `PAPERWORLD_A1_CONFIRMATIONS=on`). The production read-only Authority Contract v2
+  benchmark passed (attestation and diagnostic restrictions). The Self contextual-confirmation benchmark failed; the
+  hotfix (structured proposals, PR #392) is not deployed yet. The runbook below is kept as the record of the order that
+  was followed and as the rollback reference.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -265,9 +266,9 @@ exact-contract replays, diagnostic read versus run at the execution boundary, re
 Final review of #390: the notice "if you answer yes…" is shown only when the proposal is published, its reply is
 saved and the database armed it (publication fails: no notice; save fails: withdrawn, no notice; arming refused:
 withdrawn and a correction is shown and stored); the confirmation trigger and the diagnostic permission fail closed on
-SQL NULL. Rollout: see the runbook below. **All flags stay off until retry/redo compatibility is verified.**
+SQL NULL. Rollout: see the runbook below (done: the retry/redo gate was met with A1.5, and both flags are on).
 
-#### A1.4 deployment and activation runbook (owner only; nothing here is done by the A1.4 or A1.5 PR)
+#### A1.4 deployment and activation runbook (owner only; completed by the owner: A1.4 and A1.5 deployed, both flags on)
 
 **Gate.** Every flag stays off until retry/redo compatibility for contract missions is verified. A1.5 provides it:
 the automatic retry (`paperworld-task-dispatch` `queueRetry`), the owner redo (Render mission API) and the CI
@@ -360,12 +361,17 @@ existing contract missions keep their attested contract (guard v2 still applies 
   description, the server owns the decision and authorization. Regression tests: the exact production request, the
   production-shaped reply (no line: still zero proposals, nothing guessed), the structured reply (proposal → "ναι" →
   exactly that task, once), Matt delegation, and adversarial lines (position, duplicates, extra keys, bounds, markers,
-  bidi, widening text, restricted and discovery requests). Re-run the Self benchmark after activation.
+  bidi, widening text, restricted and discovery requests). Review of #392: the task bound is the installed offer
+  constraint (300 characters), and reply + notice are fitted to the real persistence limit (Director replies 2000
+  characters; Matt's envelope 5500/6000): the notice and proposal are never cut; a longer reply is shortened at a word
+  boundary with a visible marker, and if even that cannot fit no proposal is issued. Both flags are already on, so
+  the hotfix takes effect when Render is deployed (owner); then re-run the Self benchmark.
 
 ### A1.5 — Retry and redo inherit the contract
 
-**Status: implemented (A1.5 PR); no flag, nothing deployed.** With the A1.4 flags off it changes nothing: v1 and
-legacy retries and redos keep their exact previous policy shape.
+**Status: merged (PR #391) and deployed; no flag of its own.** With the A1.4 flags on in production, retries and
+redos of contract missions inherit the parent's contract and attestation; v1 and legacy retries and redos keep their
+exact previous policy shape.
 
 - **Audit (actual paths):**
   - automatic retry: `queueRetry` in `paperworld-task-dispatch/index.mjs`, reached from `fail()`, the trusted
@@ -508,8 +514,8 @@ capability integration is step 7 work and is not part of A1.
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
 | A1.3, A1.3.1 | **Done:** merged, and `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql`, installed in production (inert until A1.4 is activated). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
-| A1.4 | Follow "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
-| A1.5 | Deploy `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
+| A1.4 | **Done (deployed, both flags on).** Followed "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
+| A1.5 | **Done (deployed).** Deployed `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
 | A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |

@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 merged behind flags (off); A1.5 implemented (retry/redo inheritance); A1.6+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) pending; A1.6+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -647,7 +647,7 @@ byte-identical, rows without a contract unchanged.
   the freeze; non-v4 retry ids), the real retry and redo writer shapes against PostgreSQL, and 45 guard mutations, all
   caught.
 
-### A1.4 — Director integration (implemented behind flags, all off; its SQL not applied, nothing deployed)
+### A1.4 — Director integration (deployed; `PAPERWORLD_A1_CONTRACTS` and `PAPERWORLD_A1_CONFIRMATIONS` on)
 
 - **Writers.** Luna and Joey owner messages through direct chat and Matt delegation, and Luna's read-only
   investigations, dual-write `policy.authority` (v1, still the enforced field) and `policy.contract` (v2). Flow: draft
@@ -670,11 +670,13 @@ byte-identical, rows without a contract unchanged.
   request (`mayPropose`: confirmations on, Luna/Joey, a non-null server decision), the SAME turn is told that it cannot
   execute but the server can prepare a pending proposal, and may end with one line
   `PAPERWORLD_OFFER {"task":"…"}`. The server strips every such line, accepts only exactly one final line with exactly
-  one bounded `task` string (12–400 chars, no control or bidi characters, no markers), uses it only as the description
+  one bounded `task` string (12–300 chars: the installed offer constraint; no control or bidi characters, no markers), uses it only as the description
   (quoted in the server's notice and in the goal) and computes the decision, restrictions, binding, persistence,
   expiry, single use and next-message semantics exactly as before. A question-shaped offer still works as before. Not
-  the dormant A1.2 intent line (`PAPERWORLD_INTENT`), which stays unwired. No extra model call; flags off: prompts
-  byte-identical.
+  the dormant A1.2 intent line (`PAPERWORLD_INTENT`), which stays unwired. Reply + notice are fitted to the real
+  persistence limit (Director 2000; Matt envelope 5500/6000): the notice is never cut; a longer reply is shortened at a
+  word boundary with a visible marker, otherwise no proposal. No extra model call; with the flags off the prompts stay
+  byte-identical. Production has both flags on: it takes effect when Render is deployed (owner).
 - **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
   `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
 - **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.
@@ -691,9 +693,10 @@ byte-identical, rows without a contract unchanged.
   next message of the thread (stable id derived from the request id). The confirmation trigger and the diagnostic
   permission fail closed on SQL NULL (empty, null, partial or mistyped records; missing or JSON-null fields).
 - **Deployment and activation.** Exact dependencies and order: "A1.4 deployment and activation runbook" in
-  `SHARED_AUTONOMY_A1_PLAN.md`. All flags stay off until retry/redo compatibility is verified.
+  `SHARED_AUTONOMY_A1_PLAN.md`. Completed by the owner (2026-12-05): A1.4 and A1.5 deployed, both flags on, the
+  production read-only Authority Contract v2 benchmark passed.
 
-### A1.5 — Retry and redo authority inheritance (implemented; nothing deployed)
+### A1.5 — Retry and redo authority inheritance (deployed)
 
 - The automatic retry (`paperworld-task-dispatch` `queueRetry`) and the owner redo (Render mission API) build the
   child's policy with one shared helper, `inheritPolicy` (`authority-contract.mjs`): the parent's `authority`,

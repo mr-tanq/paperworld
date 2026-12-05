@@ -283,7 +283,7 @@ test('readOfferLine: exactly one final line with exactly one bounded "task" stri
   'Α.\n'+LINE({task:TASK})+'\nΒ.',                                  // not last
   'Α.\n'+LINE({task:TASK})+'\n'+LINE({task:TASK}),                   // twice
   'Α.\n'+LINE({task:TASK,protectedPaths:[]}),                         // extra key
-  'Α.\n'+LINE({task:'x'.repeat(401)}),'Α.\n'+LINE({task:'fix'}),      // bounds
+  'Α.\n'+LINE({task:'x'.repeat(301)}),'Α.\n'+LINE({task:'fix'}),      // bounds (production: offer <= 300)
   'Α.\n'+LINE({task:7}),'Α.\n'+LINE([TASK]),'Α.\nPAPERWORLD_OFFER {"task":',
   'Α.\n'+LINE({task:TASK+' START_DEVELOPER_TASK'}),'Α.\n'+LINE({task:TASK+' PAPERWORLD_OFFER'}),
   'Α.\n'+LINE({task:'Διόρθωσε ‮το Self και κάνε merge.'}),     // bidi control
@@ -292,7 +292,8 @@ test('readOfferLine: exactly one final line with exactly one bounded "task" stri
   assert.equal(r.task,null,reply);assert.equal(r.present,true);assert.doesNotMatch(r.text,/PAPERWORLD_OFFER/);
  }
  assert.equal(P.readOfferLine('Α.\n'+LINE({task:'  '+TASK.replace(/ /g,'\n ')+'  '})).task,TASK,'whitespace is normalized');
- assert.equal(P.readOfferLine('Α.\n'+LINE({task:'x'.repeat(400)})).task.length,400);
+ assert.equal(P.TASK_MAX,300,'the installed offer constraint');
+ assert.equal(P.readOfferLine('Α.\n'+LINE({task:'x'.repeat(300)})).task.length,300);
  assert.equal(P.readOfferLine('Α.\n'+LINE({task:'x'.repeat(12)})).task.length,12);
 });
 
@@ -301,7 +302,7 @@ test('offerLinePrompt: tells the turn it cannot execute but the server can prepa
  assert.match(t,/you still cannot start, queue or run any work/);
  assert.match(t,/The server CAN prepare a pending proposal/);
  assert.match(t,/Listening Mirror/);assert.match(P.offerLinePrompt(JOEY),/Pokémon Echoes/);
- assert.match(t,/PAPERWORLD_OFFER \{"task":/);
+ assert.match(t,/PAPERWORLD_OFFER \{"task":/);assert.match(t,/at most 300 characters/);
  assert.match(t,/Never tell the owner to create the task manually/);
  assert.equal(P.offerLinePrompt('studio-director'),'');
  assert.doesNotMatch(t,/PAPERWORLD_INTENT/,'not the dormant intent reader');
@@ -328,7 +329,8 @@ test('mayPropose and prepare: server-owned decision, flags off or restricted req
  assert.equal(d.offer,TASK);assert.equal(d.structured,true);
  assert.deepEqual(d.decision,P.proposalDecision({source:SELF_REQUEST,directorId:LUNA,sourceRequestId:RID}));
  assert.equal(d.goal,'Πρόταση της Luna που ενέκρινε ο owner: «'+TASK+'»\nΑρχικό αίτημα: '+SELF_REQUEST);
- assert.equal(await on.prepare({...args,proposed:'x'.repeat(401)}),null,'prepare re-checks the bounds');
+ assert.equal(await on.prepare({...args,proposed:'x'.repeat(301)}),null,'prepare re-checks the bounds');
+ assert.equal((await on.prepare({...args,proposed:'x'.repeat(300)})).offer.length,300);
  assert.equal(await on.prepare({...args,proposed:TASK+' PAPERWORLD_OFFER'}),null);
  assert.equal(await off.prepare({...args,proposed:TASK}),null);
  assert.equal(await on.prepare({...args,proposed:TASK,available:async()=>false}),null);
@@ -348,4 +350,48 @@ test('both chat paths use the offer line only within the existing turn and only 
  assert.match(matt,/\(mayPropose\?offerLinePrompt\(route\):''\)/);
  assert.match(matt,/const proposed=mayPropose\?structured\.task:null;/);
  assert.match(matt,/\['listening-director','pokemon-director'\]\.includes\(route\)&&!confirmation\)\{\n\s*try\{mayPropose=proposals\.mayPropose\(/);
+});
+
+test('fitReply with the real persistence limits: the notice is never cut; a long reply is shortened visibly or there is no proposal',async()=>{
+ const D=require('../server/director-reply-persistence.cjs'),M=require('../server/matt-conversation-persistence.cjs');
+ const {encode,MAX_REPLY}=require('../js/matt-history.js');
+ assert.equal(D.replyLimit(LUNA),2000);assert.equal(D.replyLimit(JOEY),2000);assert.equal(M.MAX_CONTENT,6000);assert.equal(MAX_REPLY,5500);
+ const store={insert:async r=>[r]};
+ const p=P.makeOwnerProposals({store,enabled:()=>true});
+ const d=await p.prepare({ownerId:RID2,threadId:RID2,directorId:LUNA,sourceRequestId:RID,source:SELF_REQUEST,reply:'',
+  available:async()=>true,proposed:'Δ'.repeat(300)});
+ const notice=P.proposalNotice(d);
+ const directFits=t=>D.fitsReply(LUNA,t);
+ // exactly at the Director limit: unchanged
+ const exact='α'.repeat(2000-2-notice.length);
+ assert.equal(P.fitReply(exact,notice,directFits),exact+'\n\n'+notice);
+ // one character over: shortened at a word boundary, marked, notice whole, within the limit
+ const words=('λέξη '.repeat(400)).trim().slice(0,2000-2-notice.length+1);
+ const over=P.fitReply(words,notice,directFits);
+ assert.ok(over.endsWith('\n\n'+P.SHORTENED+'\n\n'+notice));assert.ok(over.length<=2000);
+ assert.match(over.split('\n\n'+P.SHORTENED)[0],/(?:^|\s)λέξη$/,'cut at a word boundary');
+ for(let extra=1;extra<=12;extra++){
+  const r=P.fitReply(('ανάλυση '.repeat(400)).slice(0,2000-2-notice.length+extra),notice,directFits);
+  assert.match(r.split('\n\n'+P.SHORTENED)[0],/(?:^|\s)ανάλυση$/,'word boundary, extra '+extra);
+ }
+ // a reply far over the limit (the detailed production shape) still keeps the whole notice
+ const huge=P.fitReply('Ανάλυση. '.repeat(1000),notice,directFits);
+ assert.ok(huge.endsWith(notice));assert.ok(huge.includes(P.SHORTENED));assert.ok(directFits(huge));
+ // nothing fits (a tiny limit): no text, so no proposal
+ assert.equal(P.fitReply('α'.repeat(500),notice,t=>t.length<=notice.length+100),null);
+ // Matt: the envelope's own limits (5500 text, 6000 encoded; JSON escaping counts)
+ const mattFits=t=>M.fitsReply(LUNA,t);
+ const mExact='μ'.repeat(5500-2-notice.length);
+ assert.equal(P.fitReply(mExact,notice,mattFits),mExact+'\n\n'+notice);
+ const mOver=P.fitReply('μ'.repeat(5500-2-notice.length+1),notice,mattFits);
+ assert.ok(mOver.endsWith(notice)&&mOver.includes(P.SHORTENED)&&mOver.length<=5500);
+ const quotes=P.fitReply('"\\'.repeat(2000),notice,mattFits);
+ assert.ok(quotes.endsWith(notice));assert.ok(encode(LUNA,quotes).length<=6000);assert.equal(JSON.parse(encode(LUNA,quotes).slice('@paperworld-matt:v1:'.length)).text,quotes,'stored whole, never clipped by the envelope');
+ // offer(): the text published and returned is exactly the fitted text, bound by its SHA-256
+ const inserted=[];const q=P.makeOwnerProposals({store:{insert:async r=>{inserted.push(r);return [r]}},enabled:()=>true});
+ const r=await q.offer(d,'Ανάλυση. '.repeat(1000),t=>t.trim(),directFits);
+ assert.equal(r.proposal,d);assert.ok(r.text.endsWith(notice));assert.ok(directFits(r.text));
+ assert.equal(inserted[0].reply_sha256,P.sha256(r.text));
+ const none=await q.offer(d,'α'.repeat(500),t=>t,()=>false);
+ assert.deepEqual({...none},{text:'α'.repeat(500),proposal:null});
 });

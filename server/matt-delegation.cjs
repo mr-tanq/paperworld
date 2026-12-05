@@ -30,7 +30,7 @@ const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 const A1=require('./authority/a1-contracts.cjs');
 const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId,readOfferLine,offerLinePrompt}=require('./authority/owner-proposals.cjs');
 const {encode:encodeMattMessage}=require('../js/matt-history.js');
-const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
+const {createMattPersistence,fitsReply:fitsMattReply}=require('./matt-conversation-persistence.cjs');
 const {makeTeamHandoffLedger}=require('./team-handoff-ledger-v5.cjs');
 const {makeMattTeamSnapshot,teamSummary,asksAboutVillage}=require('./matt-team-snapshot.cjs');
 const ORIGIN='https://mr-tanq.github.io';
@@ -432,7 +432,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
      source:data.message,reply:final,available:()=>codingIntake.available(),proposed})}catch(_){proposal=null}
     // A1.4: the notice is added only once the proposal bound to exactly the stored message is published; the
     // proposal becomes confirmable only after that message is saved. Any failure leaves a truthful reply.
-    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text));
+    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text),text=>fitsMattReply(route,text));
     proposal=offered.proposal;final=offered.text;
    }
    const userFacing=route==='studio-director'?report:final;

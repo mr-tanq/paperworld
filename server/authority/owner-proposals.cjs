@@ -95,7 +95,8 @@ function detectOffer(reply){
 // server-computed from the owner's request (proposalDecision), and the store keeps persistence, single use and
 // next-message semantics unchanged. No extra model call.
 const OFFER_LINE='PAPERWORLD_OFFER';
-const TASK_MAX=400,TASK_MIN=12;
+// TASK_MAX: the installed production constraint on paperworld_owner_proposals_v1.offer (length(btrim(offer)) <= 300).
+const TASK_MAX=300,TASK_MIN=12;
 const FENCE=/^\s*```[a-z]*\s*$/i;
 function readOfferLine(reply){
  if(typeof reply!=='string'||!reply.includes(OFFER_LINE))return Object.freeze({text:reply,task:null,present:false});
@@ -258,10 +259,14 @@ function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUI
  }
  // 6. The notice the owner reads is never ahead of the database. offer(): the reply carries the notice only when the
  // proposal bound to exactly that text (stored(text): the stored form) is published; otherwise the plain reply.
- async function offer(draft,reply,stored=text=>text){
+ // fits(text): the persistence layer's own check that this exact text is stored whole (Director replies: 2000
+ // characters; Matt: the envelope's 5500/6000). The notice is never cut: when reply + notice do not fit, the Director's
+ // reply is shortened at a word boundary with a visible marker (fitReply); if even that cannot fit, no proposal.
+ async function offer(draft,reply,stored=text=>text,fits=()=>true){
   const base=String(reply);
   if(!draft)return Object.freeze({text:base,proposal:null});
-  const text=base+'\n\n'+proposalNotice(draft);
+  const text=fitReply(base,proposalNotice(draft),fits);
+  if(text===null)return Object.freeze({text:base,proposal:null});
   let bound=null;try{bound=stored(text)}catch(_){bound=null}
   return typeof bound==='string'&&bound&&await publish(draft,bound)?Object.freeze({text,proposal:draft}):
    Object.freeze({text:base,proposal:null});
@@ -278,6 +283,26 @@ function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUI
   return Object.freeze({text:String(reply)+'\n\n'+PROPOSAL_INACTIVE,proposal:null,corrected});
  }
  return Object.freeze({turn,resolve,mayPropose,prepare,publish,settle,offer,conclude});
+}
+// Reply + notice within the persistence limit, without ever cutting the notice. A reply that does not fit is
+// shortened (never silently: SHORTENED says so, the owner sees the same text that is stored) to the longest prefix
+// that fits, ending at a word boundary; below MIN_KEPT characters of analysis there is no proposal at all.
+const SHORTENED='[…] Η ανάλυση συντομεύτηκε εδώ, ώστε να χωρέσει ολόκληρη η πρόταση.';
+const MIN_KEPT=200;
+function fitReply(reply,notice,fits){
+ const ok=t=>{try{return fits(t)===true}catch(_){return false}};
+ const whole=reply+'\n\n'+notice;
+ if(ok(whole))return whole;
+ const shortened=keep=>{
+  let cut=reply.slice(0,keep);
+  if(/[\uD800-\uDBFF]$/u.test(cut))cut=cut.slice(0,-1);
+  const space=cut.search(/\s\S*$/u);
+  if(space>=keep*0.8)cut=cut.slice(0,space);
+  return cut.trimEnd()+'\n\n'+SHORTENED+'\n\n'+notice;
+ };
+ let lo=MIN_KEPT,hi=reply.length-1,best=null;
+ while(lo<=hi){const mid=(lo+hi)>>1;const t=shortened(mid);if(ok(t)){best=t;lo=mid+1}else hi=mid-1}
+ return best;
 }
 // The correction that follows a saved reply whose proposal could not be armed, and its stable message id (derived
 // from the request id, so a retried save of the same correction is idempotent and never a second message).
@@ -318,5 +343,5 @@ function proposalNotice(proposal){
 // The record a confirmed mission carries (policy.confirmation); the database checks it against the consumed proposal.
 const confirmationRecord=proposal=>Object.freeze({proposalId:proposal.id,sourceRequestId:proposal.sourceRequestId,
  goalSha256:sha256(proposal.goal)});
-module.exports=Object.freeze({serviceQuery,proposalNotice,readOfferLine,offerLinePrompt,OFFER_LINE,PROPOSAL_INACTIVE,correctionId,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
+module.exports=Object.freeze({serviceQuery,proposalNotice,fitReply,SHORTENED,TASK_MAX,readOfferLine,offerLinePrompt,OFFER_LINE,PROPOSAL_INACTIVE,correctionId,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
  confirmationRecord,sha256,TTL_MS});

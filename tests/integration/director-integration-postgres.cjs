@@ -366,7 +366,7 @@ test('structured proposals are validated by the server: malformed, misplaced or 
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK})+'\nΤέλος.',                         // not the last line
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK})+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK}), // twice
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK,allowedPaths:['.github/'],noMerge:false}), // extra keys
-  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'x'.repeat(401)}),                              // too long
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'x'.repeat(301)}),                              // too long (offer <= 300)
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'fix'}),                                         // too short
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify([SELF_TASK]),                                          // not an object
   SELF_ANALYSIS+'\nPAPERWORLD_OFFER {"task":'+JSON.stringify(SELF_TASK),                                    // invalid JSON
@@ -408,6 +408,66 @@ test('structured proposals are validated by the server: malformed, misplaced or 
   assert.doesNotMatch(v.seen.prompts[0],/PENDING PROPOSALS/);
   assert.equal(x.body.proposal,undefined);assert.equal(proposalsOf(x.requestId),0);
   if(x.status===200)assert.doesNotMatch(x.body.content,/PAPERWORLD_OFFER/);
+ }
+});
+
+test('production limits with the real persistence: a 300-character task and a detailed reply keep the exact proposal and notice',async()=>{
+ reset();
+ // the installed offer constraint: 300 characters are stored, 301 are never proposed
+ const t300=('Διόρθωσε την καθημερινή ενημέρωση της Self. '.repeat(10)).slice(0,300).trim();
+ assert.equal(t300.length,300);
+ {
+  const w=world();
+  w.seen.replies.push(SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:t300}));
+  const r=await w.say(LUNA,SELF_REQUEST);
+  assert.ok(r.body.proposal,'300 characters: stored');
+  assert.equal(psql("select length(offer) from public.paperworld_owner_proposals_v1 where id='"+r.body.proposal.id+"'"),'300');
+  assert.equal(proposalStatus(r.body.proposal.id),'open');
+ }
+ // a detailed reply: exactly at the 2000-character Director limit with the notice, and one character over
+ const notice=(task)=>'Προτεινόμενη εργασία για τον Developer: «'+task+'»\nΑν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο Listening Mirror. '+
+  'Η πρόταση ισχύει 30 λεπτά και μόνο για την επόμενη απάντησή σου.';
+ const n=notice(t300);
+ for(const extra of [0,1,1500]){
+  const analysis=('Η καθημερινή ενημέρωση της Self δεν τρέχει. '.repeat(80)).slice(0,2000-2-n.length+extra).trim()+'.';
+  const body=analysis.slice(0,Math.max(0,2000-2-n.length+extra));
+  reset();
+  const w=world();
+  w.seen.replies.push(body+'\nPAPERWORLD_OFFER '+JSON.stringify({task:t300}));
+  const r=await w.say(LUNA,SELF_REQUEST);
+  assert.equal(r.status,200);
+  assert.ok(r.body.proposal,'issued (extra '+extra+')');
+  assert.equal(r.body.persisted,true,'stored by the real persistence');
+  const stored=psql("select content from public.paperworld_agent_messages where id='"+r.requestId+"'");
+  assert.equal(stored,r.body.content,'the owner sees exactly what is stored');
+  assert.ok(stored.length<=2000);
+  assert.ok(stored.endsWith('\n\n'+n),'the exact notice, whole');
+  if(extra===0)assert.equal(stored,body.trim()+'\n\n'+n,'at the limit: nothing shortened');
+  else assert.ok(stored.includes('[…] Η ανάλυση συντομεύτηκε εδώ, ώστε να χωρέσει ολόκληρη η πρόταση.'),'over the limit: shortened visibly');
+  assert.equal(psql("select reply_sha256 from public.paperworld_owner_proposals_v1 where id='"+r.body.proposal.id+"'"),sha(stored));
+  assert.equal(proposalStatus(r.body.proposal.id),'open');
+  if(extra===1500){
+   w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+   const yes=await w.say(LUNA,'ναι');
+   assert.equal(yes.body.confirmedProposal,r.body.proposal.id);
+   assert.equal(mission(yes.requestId).status,'queued');
+   assert.ok(mission(yes.requestId).goal.includes('«'+t300+'»'),'the exact proposal runs');
+  }
+ }
+ // Matt's thread: a long summary at and over the envelope limits keeps the notice whole
+ for(const extra of [0,1,3000]){
+  reset();
+  const w=world();
+  const summary=('Η Luna εξήγησε την αιτία. '.repeat(400)).slice(0,5500-2-n.length+extra);
+  w.seen.replies.push(SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:t300}),summary);
+  const r=await w.ask(SELF_REQUEST,{targetDirector:LUNA});
+  assert.equal(r.status,200);assert.ok(r.body.proposal,'Matt (extra '+extra+')');assert.equal(r.body.persisted,true);
+  const raw=psql("select content from public.paperworld_agent_messages where id='"+r.requestId+"'");
+  assert.ok(raw.length<=6000);
+  const text=JSON.parse(raw.slice('@paperworld-matt:v1:'.length)).text;
+  assert.equal(text,r.body.content);assert.ok(text.endsWith('\n\n'+n));
+  assert.equal(psql("select reply_sha256 from public.paperworld_owner_proposals_v1 where id='"+r.body.proposal.id+"'"),sha(raw));
+  if(extra)assert.ok(text.includes('[…] Η ανάλυση συντομεύτηκε εδώ'));else assert.ok(!text.includes('συντομεύτηκε'));
  }
 });
 
