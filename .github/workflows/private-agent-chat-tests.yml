@@ -102,6 +102,12 @@ on:
       - 'tests/a1-r2-plan-task-registry.test.cjs'
       - 'tests/a1-r3-chat-registry.test.cjs'
       - 'tests/fixtures/a1-r3-legacy/**'
+      - 'js/director-registry.js'
+      - 'scripts/browser-director-registry.cjs'
+      - 'tests/a1-r4-browser-registry.test.cjs'
+      - 'tests/fixtures/a1-r4-browser-lists.json'
+      - 'tests/fixtures/a1-r4-legacy/**'
+      - 'js/skill-week.js'
       - 'server/matt-team-snapshot.cjs'
       - 'server/v5-autonomous-policy.cjs'
       - 'server/v5-task-spec.cjs'
@@ -429,6 +435,7 @@ jobs:
             tests/a1-r1-registry-consumers.test.cjs \
             tests/a1-r2-plan-task-registry.test.cjs \
             tests/a1-r3-chat-registry.test.cjs \
+            tests/a1-r4-browser-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \

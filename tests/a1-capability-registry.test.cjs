@@ -264,7 +264,8 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // A1.8: the one execution-authority reader (execution-authority.mjs) reads stored contracts (validate, authorize, the v1
  // view) and never builds one; the mission API also builds the non-executable PRIVATE draft contract (Studio, Wellbeing).
  // A1.R1: the Director-id literal ratchet (an offline test tool) reads only directors(), the registered ids it counts.
- assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','scripts/director-literal-ratchet.cjs','server/authority/a1-contracts.cjs',
+ // A1.R4: the offline generator of js/director-registry.js reads only BROWSER_VIEWS (membership, no authority).
+ assert.deepEqual(callers.sort(),['scripts/browser-director-registry.cjs','scripts/capability-registry-sql.cjs','scripts/director-literal-ratchet.cjs','server/authority/a1-contracts.cjs',
   'server/authority/owner-proposals.cjs','server/director-direct-chat.cjs','server/matt-delegation.cjs',
   'server/matt-semantic-router.cjs','server/matt-team-snapshot.cjs','server/v5-autonomous-mission-api.cjs',
   'server/v5-autonomous-policy.cjs','server/v5-task-spec.cjs','supabase/functions/paperworld-task-dispatch/execution-authority.mjs',
@@ -274,7 +275,7 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
   /return require\('\.\.\/supabase\/functions\/paperworld-task-dispatch\/capability-registry\.mjs'\)\.directors\(\);/);
  // A1.R1: the engine-list consumers read ONLY the derived views (ENGINE_VIEWS, isEngineProject) from the registry: never
  // check(), executableFor() or a capability, so the migration cannot grant or widen any authority.
- for(const [f,names] of [['server/director-direct-chat.cjs','CHAT_VIEWS'],['server/matt-delegation.cjs','CHAT_VIEWS'],
+ for(const [f,names] of [['scripts/browser-director-registry.cjs','BROWSER_VIEWS'],['server/director-direct-chat.cjs','CHAT_VIEWS'],['server/matt-delegation.cjs','CHAT_VIEWS'],
   ['server/matt-semantic-router.cjs','CHAT_VIEWS'],['server/matt-team-snapshot.cjs','CHAT_VIEWS'],
   ['server/v5-autonomous-policy.cjs','ENGINE_VIEWS'],['server/v5-task-spec.cjs','ENGINE_VIEWS'],
   ['server/v5-autonomous-mission-api.cjs','ENGINE_VIEWS,isEngineProject'],

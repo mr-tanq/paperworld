@@ -1,0 +1,53 @@
+{
+ "source": "main 8654843 (before A1.R4): the hard-coded browser lists, copied verbatim",
+ "cloud.listProposals": [
+  "listening-director",
+  "pokemon-director",
+  "studio-director",
+  "wellbeing-director",
+  "shop-director"
+ ],
+ "cloud.DIRECTOR_CHATS": [
+  "listening-director",
+  "pokemon-director",
+  "studio-director",
+  "wellbeing-director",
+  "shop-director",
+  "markets-director"
+ ],
+ "cloud.delegateMatt.choices": [
+  "auto",
+  "listening-director",
+  "studio-director",
+  "pokemon-director",
+  "wellbeing-director"
+ ],
+ "cloud.delegateMatt.consent": [
+  "wellbeing-director"
+ ],
+ "world-dialogue.mattDelegated": [
+  "listening-director",
+  "studio-director",
+  "pokemon-director"
+ ],
+ "matt-history.NOTIFY_ONLY": [
+  "wellbeing-director",
+  "shop-director",
+  "markets-director"
+ ],
+ "skill-week.CANDIDATES": [
+  "listening-director",
+  "pokemon-director",
+  "studio-director",
+  "shop-director"
+ ],
+ "app.CHAT_PEERS": [
+  "matt",
+  "listening-director",
+  "pokemon-director",
+  "studio-director",
+  "wellbeing-director",
+  "shop-director",
+  "markets-director"
+ ]
+}

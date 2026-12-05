@@ -2,8 +2,8 @@
 /* Shared Autonomy A1.R1 — Director-ID literal ratchet (offline, read-only; no network, no AI).
  *
  * Counts quoted Director-id literals ('…-director', "…-director", `…-director`) for every Director in the Capability
- * Registry, per production file, outside the registry's own sources (capability-registry.mjs and the two projects.mjs
- * copies). tests/a1-r1-registry-consumers.test.cjs compares the counts with tests/fixtures/a1-r1-director-literals.json:
+ * Registry, per production file, outside the registry's own sources (capability-registry.mjs, the two projects.mjs
+ * copies and the generated browser view js/director-registry.js). tests/a1-r1-registry-consumers.test.cjs compares the counts with tests/fixtures/a1-r1-director-literals.json:
  *  - a file whose count RISES, or a new file with any literal, fails: read the id from the registry instead;
  *  - a file whose count FALLS also fails, until the baseline is lowered, so a removed copy can never come back silently.
  * Lowering the baseline after a migration: `node scripts/director-literal-ratchet.cjs --write` (reviewed in the PR).
@@ -14,7 +14,9 @@ const ROOT=path.join(__dirname,'..');
 const DIRS=Object.freeze(['server','js','supabase','scripts','sql']);
 const EXT=/\.(?:c?js|mjs|ts|sql)$/;
 const SOURCES=Object.freeze(['supabase/functions/paperworld-task-dispatch/capability-registry.mjs',
- 'supabase/functions/paperworld-task-dispatch/projects.mjs','supabase/functions/paperworld-watch/projects.mjs']);
+ 'supabase/functions/paperworld-task-dispatch/projects.mjs','supabase/functions/paperworld-watch/projects.mjs',
+ // A1.R4: generated from the registry (scripts/browser-director-registry.cjs --check keeps it identical)
+ 'js/director-registry.js']);
 const BASELINE=path.join(ROOT,'tests/fixtures/a1-r1-director-literals.json');
 
 function directorIds(){

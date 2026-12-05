@@ -1,10 +1,35 @@
 /* PAPERWORLD dedicated cloud project. Browser-only Supabase Auth + PostgREST.
    Publishable API key is intentionally public; RLS authorizes every row. */
 (function(root,factory){
- 'use strict';const api=factory();
- if(typeof module==='object'&&module.exports)module.exports=api;else root.PaperworldCloud=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(){
+ 'use strict';const node=typeof module==='object'&&module.exports;
+ // A1.R4: Director membership comes from the generated registry view (js/director-registry.js), never a copy here.
+ const api=factory(node?require('./director-registry.js'):root.PaperworldDirectorRegistry);
+ if(node)module.exports=api;else root.PaperworldCloud=api;
+})(typeof globalThis!=='undefined'?globalThis:this,function(registry){
  'use strict';
+ // A missing or malformed registry fails closed: every Director list is empty, so every Director call is refused.
+ // A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+ // is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+ const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
+ const PROPOSAL_DIRECTORS=new Set(directorMembers(registry,'proposalDirectorIds'));
+ const DIRECTOR_CHATS=new Set(directorMembers(registry,'directChatIds'));
+ // Matt's targets and the consent rule are ONE surface, validated together: every private target must require consent,
+ // every consent entry must be a private target, and the consent list must be present and well formed (an empty list
+ // is valid only when no target is private). When consent requirements cannot be established, Matt delegates to nobody.
+ const MATT=(()=>{const none=Object.freeze({targets:Object.freeze([]),consent:new Set()});try{
+  const targets=directorMembers(registry,'mattTargets',['auto']),consent=directorMembers(registry,'mattConsentIds');
+  const raw=registry.mattConsentIds;
+  if(!targets.length||!Array.isArray(raw)||raw.length!==consent.length)return none;
+  const roster=new Map(registry.directors.map(d=>[d.id,d]));
+  for(const id of targets){
+   if(id==='auto')continue;
+   const isPrivate=roster.get(id)?.private;
+   if(typeof isPrivate!=='boolean'||isPrivate!==consent.includes(id))return none;
+  }
+  if(!consent.every(id=>targets.includes(id)))return none;
+  return Object.freeze({targets,consent:new Set(consent)});
+ }catch(_){return none}})();
+ const MATT_TARGETS=MATT.targets,MATT_CONSENT=MATT.consent;
  const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
  const KEY='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
  const TOKEN_STORAGE='paperworld-cloud-session-v1';
@@ -182,7 +207,7 @@
   async function listProposals(){
    const rows=await withAuth('/rest/v1/paperworld_proposals_v1?select=id,director_id,title,why,task,created_at&status=eq.proposed&order=created_at.desc&limit=10');
    return (Array.isArray(rows)?rows:[]).filter(r=>/^[0-9a-f-]{36}$/i.test(r.id)&&
-    ['listening-director','pokemon-director','studio-director','wellbeing-director','shop-director'].includes(r.director_id))
+    PROPOSAL_DIRECTORS.has(r.director_id))
     .map(r=>({id:r.id,directorId:r.director_id,title:String(r.title).slice(0,80),why:String(r.why).slice(0,200),task:String(r.task).slice(0,400)}));
   }
   // James's shop: his research journal and products (owner's own rows, read-only).
@@ -622,8 +647,6 @@
    const thread=await getAgentThread(agentId,true);
    return agentStore().say(thread.id,text);
   }
-  const DIRECTOR_CHATS=new Set(['listening-director','pokemon-director',
-   'studio-director','wellbeing-director','shop-director','markets-director']);
   async function askDirector(agentId,message,{saveNote=true}={}){
    if(!DIRECTOR_CHATS.has(agentId))throw Error('Unsupported Director');
    const text=String(message||'').trim();
@@ -1377,11 +1400,11 @@
    }catch(error){error.noteSaved=true;throw error}
   }
   async function delegateMatt(message,{targetDirector='auto',wellbeingConsent=false,conversation=null,onStart=null,onProgress=null}={}){
-   const choices=['auto','listening-director','studio-director',
-    'pokemon-director','wellbeing-director'];
-   if(!choices.includes(targetDirector)||
-    (targetDirector==='wellbeing-director'&&wellbeingConsent!==true)||
-    (targetDirector!=='wellbeing-director'&&wellbeingConsent===true))
+   // a private target (Dave) needs the owner's explicit consent, and consent is refused for any other target
+   const consentTarget=MATT_CONSENT.has(targetDirector);
+   if(!MATT_TARGETS.includes(targetDirector)||
+    (consentTarget&&wellbeingConsent!==true)||
+    (!consentTarget&&wellbeingConsent===true))
     throw Error('Explicit project selection and wellbeing consent required');
    const text=String(message||'').trim();
    if(!text||text.length>1200)throw Error('Message must be 1–1200 characters');
@@ -1392,7 +1415,7 @@
     replyLanguage:window.PaperworldI18n?.chat?.()||'auto',
     consent:'MATT_DIRECTOR_UP_TO_THREE_AI_TURNS',targetDirector,
      ...(conversation?{conversation}:{}),
-    ...(targetDirector==='wellbeing-director'&&wellbeingConsent===true?{
+    ...(consentTarget&&wellbeingConsent===true?{
      wellbeingConsent:'SHARE_APPROVED_WELLBEING_MEMORY_FOR_THIS_TURN'
     }:{})};
    if(typeof onStart==='function')onStart(payload.requestId);

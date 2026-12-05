@@ -2458,6 +2458,26 @@ routine acceptance (the next due slot on a coding project) is still pending.
   open legacy missions; no drain needed); A1.6 and A1.7 live acceptance pending; A1.9 planned (requires the legacy
   drain or explicit cancellation).
 
-**Shared Autonomy A1.R3: server chat and delegation registry views (implemented in PR; not deployed).**
+**Shared Autonomy A1.R3: server chat and delegation registry views (merged #399; deployed, Render on 8654843).**
 - Central registry declares explicit direct chat, Matt auto/manual routing, consultation, Worker and team status surfaces; registration alone does not enable a surface. All four server consumers use read-only CHAT_VIEWS. Existing prompts, privacy and authorization are preserved by design; synthetic Alex only.
 - R3 parity and adversarial tests added; Director literal ratchet 814 → 770. No SQL, authority, Skills/Evolution, budget, permission, cut-over or production changes. CI pending.
+
+**Shared Autonomy A1.R4: browser Director lists read the registry (implemented in PR; not deployed).**
+- Context: R1, R2 and R3 deployed (#399 merged, Render live on 8654843). Cut-over inactive; legacy missions untouched.
+- Registry: `BROWSER_VIEWS` (display roster: id, name, UI project, private flag; surfaces: direct chat, Matt targets,
+  consent, replies, notifications, weekly ideas, skills week). Every surface is an explicit opt-in: the A1.R3 chat
+  surfaces or `browser:{proposals,mattNotifications,skillsWeek}`; registration alone joins none (review fix).
+  `deriveBrowserViews()` checks a proposed Director without registering it.
+- `scripts/browser-director-registry.cjs` generates `js/director-registry.js` (`window.PaperworldDirectorRegistry`),
+  loaded in `index.html` before every consumer. Membership only: no capability, project scope, repository, contract,
+  profile, route line, alias, Worker or consent wording.
+- Migrated: `js/cloud.js`, `js/agents.js` (Matt's delegation list), `js/agent-conversation-store.js`,
+  `js/matt-history.js`, `js/skill-week.js`, `js/app.js`, `js/world-dialogue.js`. Character, artwork and workshop
+  configuration and single-Director features stay in their own files (separate and optional).
+- Behaviour unchanged (same members; Matt's delegation list is in registry order, used only with includes()). One
+  shared membership check in all seven consumers: missing, malformed, unknown, duplicate or throwing entries empty the
+  list (review fix). New `?v=` for all seven scripts in `index.html` (review fix). Matt's targets and consent rule
+  are validated together in `js/cloud.js`; if consent requirements cannot be established, Matt delegates to nobody.
+- Tests: `tests/a1-r4-browser-registry.test.cjs` (parity with the main 8654843 code, Node and browser paths; privacy;
+  fail closed; Alex-lite synthetic). Ratchet 770 → 703. No SQL, authority, budget, permission, cut-over or production
+  changes. Deploy: page with the merged `index.html`; Render on its next normal deploy.

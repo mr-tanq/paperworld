@@ -50,7 +50,9 @@ test('renderer wires talking poses, speech, consult letters and ambience',()=>{
  assert.match(app,/agentJourney\.mode='approach-chat'/);assert.match(app,/agentJourney\.mode='chatting'/);
  assert.match(app,/villageLife\.hold\?\.\(id,\(\)=>state\.walker\)/);
  assert.match(app,/ambience\?\.draw\(ctx,now,previewLight\)/);
- assert.match(app,/'wellbeing-director','shop-director','markets-director'\]\.includes\(a\.id\)\);\n \/\/ A chat pose gives way to a real handoff/);
+ // A1.R4: every direct-chat Director (James and Mike included) is read from the registry's browser view
+ assert.match(app,/  CHAT_DIRECTORS\.includes\(a\.id\)\);\n \/\/ A chat pose gives way to a real handoff/);
+ assert.ok(['shop-director','markets-director'].every(id=>require('../js/director-registry.js').directChatIds.includes(id)));
  const ui=fs.readFileSync('js/world-dialogue.js','utf8');
  assert.match(ui,/world\(\)\?\.setConversation\?\.\(\{with:id,speaking:null\}\)/);
  assert.match(ui,/world\(\)\?\.setConversation\?\.\(null\)/);

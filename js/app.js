@@ -514,7 +514,13 @@ function followCamera(dt,now){
 const ambience=window.PaperworldVillageAmbience?.create({defs,W,H,
  reducedMotion:window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true})||null;
 const consultFx=[];
-const CHAT_PEERS=['matt','listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'];
+// A1.R4: the Directors with a direct chat, from the registry's browser view (js/director-registry.js); none without a
+// valid one. Registration alone adds no chat peer.
+// A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+// is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
+const CHAT_DIRECTORS=directorMembers(window.PaperworldDirectorRegistry,'directChatIds');
+const CHAT_PEERS=['matt',...CHAT_DIRECTORS];
 function drawSpeech(a,{dots=true}={},now){
  if(!a)return;
  const x=a.x,y=a.y-104,w=40,h=24;
@@ -710,7 +716,7 @@ function endFaceToFace(){
  // claim that a model is physically walking between agents.
 function startMattDirectorJourney(directorId){
  const target=actors.find(a=>a.id===directorId&&
-  ['listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'].includes(a.id));
+  CHAT_DIRECTORS.includes(a.id));
  // A chat pose gives way to a real handoff: Matt leaves the owner to go there.
  if(target&&(agentJourney.mode==='chatting'||agentJourney.mode==='approach-chat')){
   agentJourney.mode='following';agentJourney.route=[];villageLife.resume();

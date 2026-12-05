@@ -4,6 +4,14 @@
  */
 (()=>{'use strict';
  const view=document.querySelector('#view'),world=()=>window.PaperworldWorld,cloud=()=>window.PaperworldCloudUI;
+ // A1.R4: direct-chat Directors and the Directors whose replies Matt relays, from the registry's browser view
+ // (js/director-registry.js); none without a valid one.
+ // A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+ // is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+ const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
+ const DIRECT_CHAT_DIRECTORS=directorMembers(window.PaperworldDirectorRegistry,'directChatIds');
+ const MATT_REPLY_DIRECTORS=directorMembers(window.PaperworldDirectorRegistry,'mattReplyIds');
+ const directChatDirector=id=>DIRECT_CHAT_DIRECTORS.includes(id);
  if(!view)return;
  let openId=null,revision=0,busy=false;
  const mattReplies=[];
@@ -1426,7 +1434,7 @@
        status.textContent='Ο Matt έρχεται με νέα…';
       }
      }});
-   if(result.delegated&&['listening-director','studio-director','pokemon-director'].includes(result.directorId)){
+   if(result.delegated&&MATT_REPLY_DIRECTORS.includes(result.directorId)){
     if(activeMattDirector!==result.directorId)mattConversation.length=0;
     activeMattDirector=result.directorId;
     mattConversation.push({role:'human',text:text.slice(0,600)},
@@ -1553,9 +1561,7 @@
   }
  }
  function rememberAction(item,message){
-  if(openId==='matt'||![
-    'listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'
-   ].includes(openId)||typeof cloud()?.proposeDirectorCorrection!=='function'||
+  if(openId==='matt'||!directChatDirector(openId)||typeof cloud()?.proposeDirectorCorrection!=='function'||
    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message?.id||''))
    return;
   const targetDirector=openId;
@@ -2021,8 +2027,7 @@
    await runMattWorkflow(text);
    return;
   }
-  const isDirector=['listening-director','pokemon-director',
-   'studio-director','wellbeing-director','shop-director','markets-director'].includes(id);
+  const isDirector=directChatDirector(id);
   if(isDirector){await submitDirector(id,text);return}
   busy=true;field.disabled=true;send.disabled=true;
   try{
