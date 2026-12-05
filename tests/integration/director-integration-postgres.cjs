@@ -158,8 +158,13 @@ test('cross-request replay: a request id is one mission; another message or a co
 // store the replies ('agent'), so the database sees the same thread as in production.
 const SECRET='sb_secret_synthetic';
 const identity={authenticate:async()=>({ownerId:OWNER}),ownsThread:async()=>true};
-function world({failSave=false}={}){
- const store=makeProposalStore({query});
+function world({failSave=false,failPublish=false,interveneAfterSave=false}={}){
+ const real=makeProposalStore({query});
+ // failPublish: the proposals table refuses the insert. interveneAfterSave: a concurrent agent message lands right
+ // after the reply is saved, so the database refuses to arm (the reply is no longer the latest).
+ const store={...real,insert:async row=>{if(failPublish)throw Error('insert_refused');return real.insert(row)}};
+ const intervene=async(ok,a)=>{if(ok===true&&interveneAfterSave&&!/^[0-9a-f]{8}-[0-9a-f]{4}-8/.test(a.requestId))
+  agentNote(a.threadId,'Ειδοποίηση: ολοκληρώθηκε έλεγχος.');return ok};
  const proposals=makeOwnerProposals({store,enabled:()=>true});
  const seen={prompts:[],replies:[],hold:null,started:0};
  const clientFactory=async()=>({start:async()=>{},stop:async()=>{},
@@ -174,10 +179,10 @@ function world({failSave=false}={}){
  const chat=makeDirectorChat({...common,
   memoryLoader:{load:async a=>({actor:a.actor,projectId:a.actor===LUNA?'workshop':'pokemon',text:'notes',included:1,capabilitiesGranted:[],untrustedContent:true})},
   threadRecall:{load:async()=>({text:'',messageCount:0})},
-  replyPersistence:{save:async a=>failSave?false:directorSave.save(a)},mattThreadLookup:async()=>MATT});
+  replyPersistence:{save:async a=>failSave?false:intervene(await directorSave.save(a),a)},mattThreadLookup:async()=>MATT});
  const matt=makeDelegation({...common,
   memoryLoader:{load:async a=>({projectId:a.actor===LUNA?'workshop':'pokemon',included:1,text:'notes',untrustedContent:true,actor:a.actor,capabilitiesGranted:[]})},
-  persistence:{save:async a=>failSave?false:mattSave.save(a)},handoffLedger:{record:async()=>true},teamSnapshot:{load:async()=>({})},
+  persistence:{save:async a=>failSave?false:intervene(await mattSave.save(a),a)},handoffLedger:{record:async()=>true},teamSnapshot:{load:async()=>({})},
   diagnostics:()=>{}});
  const headers={origin:'https://mr-tanq.github.io',authorization:'Bearer aaa.bbb.fake12345678'};
  const note=(threadId,message)=>query('paperworld_agent_messages','POST',{id:uuid(),thread_id:threadId,owner_id:OWNER,role:'human',content:message.trim()});
@@ -311,6 +316,50 @@ test('a proposal is confirmable only after its exact reply is stored: a failed s
  const viaMatt=await broken.ask('What do you think about the Archive tab?',{targetDirector:LUNA});
  assert.equal(viaMatt.status,200);assert.equal(viaMatt.body.proposal,undefined);
  assert.equal((await w.ask('yes')).body.confirmedProposal,undefined);assert.equal(missions(),n);
+});
+
+test('the notice is truthful: a failed publication, save or arming never tells the owner that "yes" starts work',async()=>{
+ const {PROPOSAL_INACTIVE,correctionId}=require('../../server/authority/owner-proposals.cjs');
+ const {decode}=require('../../js/matt-history.js');
+ const NOTICE=/Αν απαντήσεις «ναι»/;
+ const stored=id=>psql("select coalesce((select content from public.paperworld_agent_messages where id='"+id+"'),'')");
+ const rows=src=>psql("select coalesce(string_agg(status,','),'') from public.paperworld_owner_proposals_v1 where source_request_id='"+src+"'");
+ const mattText=id=>{const c=stored(id);return c?decode(c).text:''};
+ for(const path of ['direct','matt']){
+  const send=(w,msg)=>path==='direct'?w.say(LUNA,msg):w.ask(msg,{targetDirector:LUNA});
+  const text=id=>path==='direct'?stored(id):mattText(id);
+  const queue=w=>path==='direct'?w.seen.replies.push(OFFER):w.seen.replies.push(OFFER,'Luna found it. Do you want me to fix it?');
+  // 1. publication fails: nothing is stored as a proposal, and neither the live nor the stored reply mentions one
+  reset();
+  let w=world({failPublish:true});queue(w);
+  let r=await send(w,'Τι πιστεύεις για το Archive;');
+  assert.equal(r.status,200,path);assert.equal(r.body.persisted,true);assert.equal(r.body.proposal,undefined);
+  assert.doesNotMatch(r.body.content,NOTICE,path+': no notice without a published proposal');
+  assert.doesNotMatch(text(r.requestId),NOTICE);assert.equal(rows(r.requestId),'');
+  let n=missions();
+  assert.equal((await send(world(),'ναι')).body.confirmedProposal,undefined);assert.equal(missions(),n);
+  // 2. the save fails: the proposal is withdrawn and the reply the owner receives carries no notice
+  reset();
+  w=world({failSave:true});queue(w);
+  r=await send(w,'Τι πιστεύεις για το Archive;');
+  assert.equal(r.status,200,path);assert.equal(r.body.persisted,false);assert.equal(r.body.proposal,undefined);
+  assert.doesNotMatch(r.body.content,NOTICE,path+': no notice on an unsaved reply');
+  assert.equal(stored(r.requestId),'');assert.equal(rows(r.requestId),'withdrawn');
+  assert.equal(stored(correctionId(r.requestId)),'','nothing stored, nothing to correct');
+  // 3. saved, but the database refuses to arm (a message landed after the reply): withdrawn, and the owner is told
+  // so, live and in the stored history, right after the stored reply that carries the (now void) notice
+  reset();
+  w=world({interveneAfterSave:true});queue(w);
+  r=await send(w,'Τι πιστεύεις για το Archive;');
+  assert.equal(r.status,200,path);assert.equal(r.body.persisted,true);assert.equal(r.body.proposal,undefined);
+  assert.doesNotMatch(r.body.content,NOTICE,path+': the live reply never offers an unarmed proposal');
+  assert.ok(r.body.content.endsWith(PROPOSAL_INACTIVE),path+': the live reply carries the correction');
+  assert.match(text(r.requestId),NOTICE,'the stored reply was bound to the proposal');
+  assert.equal(rows(r.requestId),'withdrawn');
+  assert.equal(text(correctionId(r.requestId)),PROPOSAL_INACTIVE,path+': the correction is stored too');
+  n=missions();
+  assert.equal((await send(world(),'ναι')).body.confirmedProposal,undefined);assert.equal(missions(),n);
+ }
 });
 
 test('next-message semantics on every path: an intervening status question, notification or owner message invalidates the proposal',async()=>{
@@ -470,13 +519,13 @@ test('confirmation provenance is the consumed proposal record and its goal; repl
   request:'ναι',modelOutput:JSON.stringify(SPEC),confirmation});
  assert.equal(again.replayed,true);assert.equal(missions(),n);
  // the database binds every confirmed mission to the consumed proposal, independently of the server
- const forge=(id,{goal=proposal.goal,record,decision=proposal.decision}={})=>{
+ const forge=(id,{goal=proposal.goal,record,decision=proposal.decision,raw=false}={})=>{
   const {intent}=A1.ownerDecision({request:'ναι',directorId:LUNA,requestId:id,confirmation:{decision}});
   const {authority,contract}=A1.ownerContract({decision,intent,directorId:LUNA,ownerId:OWNER,requestId:id});
   return query('paperworld_autonomous_missions_v5','POST',{id,owner_id:OWNER,thread_id:MATT,project_id:'listening',goal,status:'draft',
    policy:{maxSteps:5,maxAiCalls:0,maxAttempts:2,permissions:[],additionalSpendUsd:0,noAutoMerge:true,noAutoDeploy:true,authority,contract,
     ...(record===undefined?{confirmation:{proposalId:proposal.id,sourceRequestId:proposal.source_request_id,goalSha256:sha(goal)}}:
-     record===null?{}:{confirmation:record})}});
+     record===null&&!raw?{}:{confirmation:record})}});
  };
  await assert.rejects(forge(uuid()),/owner_confirmation_mismatch/,'a consumed proposal reused by another request');
  // a request that consumed a proposal, but a mission that is not exactly it
@@ -494,6 +543,19 @@ test('confirmation provenance is the consumed proposal record and its goal; repl
  await assert.rejects(forge(r2,{goal:'Something wider',record:rec('Something wider'),decision:p2.decision}),/owner_confirmation_mismatch/,'another goal');
  await assert.rejects(forge(r2,{goal:p2.goal,record:{...rec(p2.goal),goalSha256:sha('x')},decision:p2.decision}),/owner_confirmation_mismatch/,'another goal hash');
  await assert.rejects(forge(r2,{goal:p2.goal,record:rec(p2.goal),decision:{...p2.decision,protectedPaths:[]}}),/owner_confirmation_mismatch/,'a wider decision');
+ // NULL never passes: an empty, null, partial or mistyped confirmation record is a mismatch (fails closed)
+ const good=rec(p2.goal);
+ for(const [label,record] of [['empty object',{}],['JSON null','null'],['an array',[]],['a string','x'],
+  ['null proposal',{...good,proposalId:null}],['null source',{...good,sourceRequestId:null}],['null hash',{...good,goalSha256:null}],
+  ['missing hash',{proposalId:good.proposalId,sourceRequestId:good.sourceRequestId}],['all null',{proposalId:null,sourceRequestId:null,goalSha256:null}],
+  ['a numeric hash',{...good,goalSha256:1}],['an extra key',{...good,extra:null}]])
+  await assert.rejects(forge(r2,{goal:p2.goal,record:record==='null'?null:record,decision:p2.decision,raw:record==='null'}),
+   /owner_confirmation_mismatch|invalid|violates|cannot|scalar|array/,label);
+ // a confirmation on a request that consumed no proposal, or a retry whose parent is unknown: refused
+ await assert.rejects(forge(uuid(),{goal:p2.goal,record:{},decision:p2.decision}),/owner_confirmation_mismatch/,'empty record, no proposal');
+ await assert.rejects(query('paperworld_autonomous_missions_v5','POST',{id:uuid(),owner_id:OWNER,thread_id:MATT,project_id:'listening',
+  goal:p2.goal,status:'draft',policy:{maxSteps:5,maxAiCalls:0,maxAttempts:2,permissions:[],additionalSpendUsd:0,noAutoMerge:true,noAutoDeploy:true,
+   retryOf:uuid(),confirmation:{}}}),/owner_confirmation_inheritance/,'an unknown parent never stands in for the check');
  await forge(r2,{goal:p2.goal,record:rec(p2.goal),decision:p2.decision});
  // and its confirmation and goal never change afterwards
  await assert.rejects(query('paperworld_autonomous_missions_v5?id=eq.'+r2,'PATCH',{policy:{...mission(r2).policy,confirmation:rec('other')}}),
@@ -532,6 +594,30 @@ test('diagnostics: reading an existing report and starting a workflow run are se
   requestId:legacy,directorId:LUNA,message:'Τρέξε το Data Health',token:'aaa.bbb.fake12345678'});
  assert.deepEqual(bodies.pop(),{action:'diagnostic',kinds:['data_health']},'flags off: the request is unchanged');
  assert.equal(permission(legacy,'data_health'),'none');
+ // NULL never passes: a NULL kind, or a contract mission with a field removed or set to JSON null, answers 'none'
+ assert.equal(psql("select public.paperworld_luna_diagnostic_permission_v1('"+OWNER+"','"+runIt+"',null)"),'none','NULL kind');
+ assert.equal(psql("select public.paperworld_luna_diagnostic_claim_v2('"+OWNER+"',null,'"+runIt+"')"),'not_permitted');
+ const strip=(path,label)=>{
+  psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set "+path+" where id='"+runIt+"'");
+  assert.equal(permission(runIt,'data_health'),'none',label);
+  assert.equal(claim(runIt,'data_health'),'not_permitted',label);
+ };
+ const saved=mission(runIt);
+ const restore=()=>psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set policy='"+
+  JSON.stringify(saved.policy).replace(/'/g,"''")+"'::jsonb,report=(select report from public.paperworld_autonomous_missions_v5 where id='"+runIt+"') where id='"+runIt+"'");
+ assert.equal(permission(runIt,'data_health'),'run','the unmodified mission still runs');
+ for(const [path,label] of [["policy=policy-'executionMode'",'executionMode removed'],
+  ["policy=jsonb_set(policy,'{executionMode}','null')",'executionMode JSON null'],
+  ["policy=jsonb_set(policy,'{contract}',(policy->'contract')-'writes')",'writes removed'],
+  ["policy=jsonb_set(policy,'{contract,writes}','null')",'writes JSON null'],
+  ["policy=jsonb_set(policy,'{contract}',(policy->'contract')-'mode')",'contract mode removed'],
+  ["policy=jsonb_set(policy,'{contract}',(policy->'contract')-'capabilities')",'capabilities removed'],
+  ["policy=jsonb_set(policy,'{contract,capabilities}','null')",'capabilities JSON null']]){strip(path,label);restore()}
+ const report=psql("select report::text from public.paperworld_autonomous_missions_v5 where id='"+runIt+"'").replace(/'/g,"''");
+ for(const [path,label] of [["report=report-'kind'",'report kind removed'],["report=report-'kinds'",'report kinds removed'],
+  ["report=null",'report NULL'],["report=jsonb_set(report,'{kinds}','null')",'report kinds JSON null']]){
+  strip(path,label);psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set report='"+report+"'::jsonb where id='"+runIt+"'")}
+ assert.equal(permission(runIt,'data_health'),'run','restored');
 });
 
 test('retries, redo and CI initiatives keep working with contract missions (A1.5 compatibility)',async()=>{

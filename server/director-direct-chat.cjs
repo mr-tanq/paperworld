@@ -27,7 +27,7 @@ const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigation
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
 const A1=require('./authority/a1-contracts.cjs');
-const {makeOwnerProposals,makeProposalStore,serviceQuery,proposalNotice}=require('./authority/owner-proposals.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId}=require('./authority/owner-proposals.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
 const CODING=new Set(['listening-director','pokemon-director']);
@@ -283,7 +283,6 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    if(CODING.has(agentId)&&!confirmation&&!(taskMission&&taskMission.mode!=='read_only')){
     try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:agentId,sourceRequestId:data.requestId,
      source:data.message,reply:content,available:()=>intake.available()})}catch(_){proposal=null}
-    if(proposal)content+='\n\n'+proposalNotice(proposal);
    }
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
@@ -298,13 +297,19 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // technical success (a reply exists). finish() is never awaited here.
    if(run){await run.settle(session);run.finish('succeeded')}
    let persisted=false;
-   // A1.4: the proposal is bound to exactly this stored text and becomes confirmable only after it is saved.
-   if(proposal&&!await proposals.publish(proposal,content.trim()))proposal=null;
+   // A1.4: the notice is added only once the proposal bound to exactly this stored text is published; the proposal
+   // becomes confirmable only after that text is saved. Any failure leaves the owner with a truthful reply.
+   const plain=content.trim();
+   const offered=await proposals.offer(proposal,plain,text=>text.trim());
+   proposal=offered.proposal;content=offered.text;
    try{
     persisted=await persistence.save({token,ownerId,agentId,
      threadId:data.threadId,requestId:data.requestId,content:content.trim()})===true;
    }catch(_){persisted=false}
-   if(proposal&&!await proposals.settle(proposal,persisted))proposal=null;
+   const concluded=await proposals.conclude({proposal,persisted,reply:plain,text:content,
+    saveCorrection:text=>persistence.save({token,ownerId,agentId,threadId:data.threadId,
+     requestId:correctionId(data.requestId),content:text})});
+   proposal=concluded.proposal;content=concluded.text;
    // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
    run?.link({messageId:data.requestId,persisted});
    lunaRun?.link({messageId:data.requestId,persisted,...(review?{reviewThread:'chat'}:{})});

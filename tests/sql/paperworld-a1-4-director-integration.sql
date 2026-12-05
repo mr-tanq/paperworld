@@ -244,6 +244,12 @@ DO $$ BEGIN
  ASSERT NOT has_function_privilege('authenticated','public.paperworld_luna_diagnostic_claim_v2(uuid,text,uuid)','EXECUTE');
  ASSERT public.paperworld_luna_diagnostic_permission_v1('11111111-1111-4111-8111-111111111111',gen_random_uuid(),'data_health')='none';
  ASSERT public.paperworld_luna_diagnostic_claim_v2('11111111-1111-4111-8111-111111111111','data_health',gen_random_uuid())='not_permitted';
+ -- NULL never passes
+ ASSERT public.paperworld_luna_diagnostic_permission_v1('11111111-1111-4111-8111-111111111111',gen_random_uuid(),NULL)='none';
+ ASSERT public.paperworld_luna_diagnostic_permission_v1(NULL,NULL,NULL)='none';
+ ASSERT public.paperworld_luna_diagnostic_claim_v2(NULL,NULL,NULL)='not_permitted';
+ PERFORM pg_temp.expect($q$SELECT public.paperworld_owner_proposal_close_v1('11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',NULL)$q$,
+  'owner_proposal_invalid','close with a NULL status');
 END $$;
 -- clean the tables for the Node integration test
 SET session_replication_role=replica;

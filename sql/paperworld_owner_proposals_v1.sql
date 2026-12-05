@@ -221,7 +221,7 @@ create or replace function public.paperworld_owner_proposal_close_v1(p_owner uui
 returns integer language plpgsql security definer set search_path='' as $$
 declare n int;
 begin
- if p_status not in ('declined','superseded','withdrawn') then raise exception 'owner_proposal_invalid' using errcode='22023'; end if;
+ if p_status is null or p_status not in ('declined','superseded','withdrawn') then raise exception 'owner_proposal_invalid' using errcode='22023'; end if;
  perform public.paperworld_owner_thread_lock_v1(p_owner,p_thread);
  update public.paperworld_owner_proposals_v1 set status=case when clock_timestamp()>=expires_at then 'expired'
    when p_status='declined' and status='pending' then 'withdrawn' when p_status='withdrawn' and status='open' then 'superseded'
@@ -261,25 +261,38 @@ begin
  if tg_op='UPDATE' and (new.policy ? 'confirmation' or old.policy ? 'confirmation') then
   raise exception 'owner_confirmation_immutable' using errcode='23514';
  end if;
+ -- A retry or redo carries exactly its parent's confirmation. A confirmation is accepted on a retry or redo only
+ -- from an existing parent of the same owner that carries the identical record (an unknown parent never stands in for
+ -- the check: NULL never passes). Without a confirmation, the row falls through to the checks below, exactly as a
+ -- row that is not a retry (pre-A1.4 retries and redos are unchanged).
  foreach k in array array['retryOf','redoOf'] loop
   if new.policy ? k then
    select m.policy->'confirmation' into parent from public.paperworld_autonomous_missions_v5 m
     where m.id::text=new.policy->>k and m.owner_id=new.owner_id;
-   if (parent is not distinct from c) then return new; end if;
-   raise exception 'owner_confirmation_inheritance' using errcode='23514';
+   if (found and parent is distinct from c) or (not found and c is not null) then
+    raise exception 'owner_confirmation_inheritance' using errcode='23514';
+   end if;
+   if c is not null then return new; end if;
+   exit;
   end if;
  end loop;
  select * into p from public.paperworld_owner_proposals_v1 where consumed_request_id=new.id;
  if c is null and not found then return new; end if;
  project:=case p.director_id when 'listening-director' then 'listening' when 'pokemon-director' then 'pokemon' end;
- if c is null or p.id is null or jsonb_typeof(c)<>'object'
-  or (select array_agg(x order by x) from jsonb_object_keys(c) x)<>array['goalSha256','proposalId','sourceRequestId']
-  or c->>'proposalId'<>p.id::text or c->>'sourceRequestId'<>p.source_request_id::text
-  or p.status<>'consumed' or p.owner_id<>new.owner_id or new.goal is distinct from p.goal
-  or c->>'goalSha256'<>encode(sha256(convert_to(p.goal,'UTF8')),'hex') or new.project_id is distinct from project
-  or (new.policy->'authority')-'finding' is distinct from p.decision
+ -- Fails closed: every comparison is NULL-safe, and a condition that still evaluates to NULL counts as a mismatch.
+ if coalesce(c is null or p.id is null or jsonb_typeof(c) is distinct from 'object'
+  or (select array_agg(x order by x) from jsonb_object_keys(case when jsonb_typeof(c)='object' then c else '{}'::jsonb end) x)
+   is distinct from array['goalSha256','proposalId','sourceRequestId']
+  or jsonb_typeof(c->'proposalId') is distinct from 'string' or jsonb_typeof(c->'sourceRequestId') is distinct from 'string'
+  or jsonb_typeof(c->'goalSha256') is distinct from 'string'
+  or c->>'proposalId' is distinct from p.id::text or c->>'sourceRequestId' is distinct from p.source_request_id::text
+  or p.status is distinct from 'consumed' or p.owner_id is distinct from new.owner_id
+  or p.goal is null or new.goal is distinct from p.goal
+  or c->>'goalSha256' is distinct from encode(sha256(convert_to(p.goal,'UTF8')),'hex')
+  or project is null or new.project_id is distinct from project
+  or p.decision is null or (new.policy->'authority')-'finding' is distinct from p.decision
   or new.policy->'contract'->>'director' is distinct from p.director_id
-  or new.policy->'contract'->'provenance'->'ref'->>'requestId' is distinct from new.id::text then
+  or new.policy->'contract'->'provenance'->'ref'->>'requestId' is distinct from new.id::text,true) then
   raise exception 'owner_confirmation_mismatch' using errcode='23514';
  end if;
  return new;

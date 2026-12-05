@@ -183,6 +183,28 @@ test('proposal lifecycle: confirm only through the database, bound to the exact 
  assert.equal(await p.settle(draft,false),false);assert.equal(calls.at(-1)[0],'withdraw','a failed save withdraws it');
  assert.equal(await p.settle(draft,true),true);assert.equal(calls.at(-1)[0],'arm');
  armed=false;assert.equal(await p.settle(draft,true),false);assert.equal(calls.at(-1)[0],'withdraw','a refused arm withdraws it');
+ // the notice the owner reads is never ahead of the database
+ armed=true;
+ const plain='Θέλεις να το διορθώσω;';
+ const offered=await p.offer(draft,plain);
+ assert.equal(offered.text,text);assert.equal(offered.proposal,draft);
+ assert.deepEqual({...await p.offer(null,plain)},{text:plain,proposal:null},'no draft: the plain reply');
+ const refusing=P.makeOwnerProposals({store:{...store,insert:async()=>{throw Error('refused')}},enabled:()=>true});
+ assert.deepEqual({...await refusing.offer(draft,plain)},{text:plain,proposal:null},'publication fails: no notice');
+ assert.deepEqual({...await p.offer(draft,plain,()=>{throw Error('too long')})},{text:plain,proposal:null},'unstorable: no notice');
+ assert.equal((await p.conclude({proposal:draft,persisted:true,reply:plain,text})).text,text,'armed: the notice stands');
+ const unsaved=await p.conclude({proposal:draft,persisted:false,reply:plain,text});
+ assert.deepEqual({...unsaved},{text:plain,proposal:null,corrected:false},'unsaved: withdrawn, no notice');
+ armed=false;const corrections=[];
+ const late=await p.conclude({proposal:draft,persisted:true,reply:plain,text,saveCorrection:async t=>{corrections.push(t);return true}});
+ assert.deepEqual({...late},{text:plain+'\n\n'+P.PROPOSAL_INACTIVE,proposal:null,corrected:true},'refused arm: the owner is told');
+ assert.deepEqual(corrections,[P.PROPOSAL_INACTIVE]);assert.equal(calls.at(-1)[0],'withdraw');
+ assert.equal((await p.conclude({proposal:draft,persisted:true,reply:plain,text,saveCorrection:async()=>{throw Error('down')}})).text,
+  plain+'\n\n'+P.PROPOSAL_INACTIVE,'even when the correction cannot be stored, the live reply is truthful');
+ assert.doesNotMatch(P.PROPOSAL_INACTIVE,/Αν απαντήσεις «ναι»/);
+ assert.equal(P.correctionId(RID),P.correctionId(RID.toUpperCase()),'stable');assert.notEqual(P.correctionId(RID),RID);
+ assert.match(P.correctionId(RID),/^[0-9a-f]{8}-[0-9a-f]{4}-8[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+ assert.equal(P.correctionId('x'),null);
  // off: nothing is recorded, resolved or offered
  const off=P.makeOwnerProposals({store,enabled:()=>false});
  const before=calls.length;

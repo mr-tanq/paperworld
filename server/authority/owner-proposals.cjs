@@ -194,7 +194,37 @@ function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUI
   }catch(_){}
   return false;
  }
- return Object.freeze({turn,resolve,prepare,publish,settle});
+ // 6. The notice the owner reads is never ahead of the database. offer(): the reply carries the notice only when the
+ // proposal bound to exactly that text (stored(text): the stored form) is published; otherwise the plain reply.
+ async function offer(draft,reply,stored=text=>text){
+  const base=String(reply);
+  if(!draft)return Object.freeze({text:base,proposal:null});
+  const text=base+'\n\n'+proposalNotice(draft);
+  let bound=null;try{bound=stored(text)}catch(_){bound=null}
+  return typeof bound==='string'&&bound&&await publish(draft,bound)?Object.freeze({text,proposal:draft}):
+   Object.freeze({text:base,proposal:null});
+ }
+ // conclude(): after the save. Armed: the notice stands. Otherwise the proposal is withdrawn and the owner is never
+ // told that "yes" starts anything: an unsaved reply is returned without the notice; a saved reply (whose stored
+ // text already carries the notice) is followed by a stored correction, and the live reply says the same.
+ async function conclude({proposal,persisted,reply,text,saveCorrection}){
+  if(!proposal)return Object.freeze({text,proposal:null,corrected:false});
+  if(await settle(proposal,persisted===true))return Object.freeze({text,proposal,corrected:false});
+  if(persisted!==true)return Object.freeze({text:String(reply),proposal:null,corrected:false});
+  let corrected=false;
+  try{corrected=typeof saveCorrection==='function'&&await saveCorrection(PROPOSAL_INACTIVE)===true}catch(_){corrected=false}
+  return Object.freeze({text:String(reply)+'\n\n'+PROPOSAL_INACTIVE,proposal:null,corrected});
+ }
+ return Object.freeze({turn,resolve,prepare,publish,settle,offer,conclude});
+}
+// The correction that follows a saved reply whose proposal could not be armed, and its stable message id (derived
+// from the request id, so a retried save of the same correction is idempotent and never a second message).
+const PROPOSAL_INACTIVE='Διόρθωση: η πρόταση δεν ενεργοποιήθηκε, οπότε ένα «ναι» δεν ξεκινά καμία εργασία. '+
+ 'Αν τη θέλεις, γράψε ξανά το αίτημα.';
+function correctionId(requestId){
+ if(!UUID.test(requestId||''))return null;
+ const h=crypto.createHash('sha256').update('paperworld-a1-4-proposal-correction:'+String(requestId).toLowerCase(),'utf8').digest('hex');
+ return h.slice(0,8)+'-'+h.slice(8,12)+'-8'+h.slice(13,16)+'-'+(8|parseInt(h[16],16)&3).toString(16)+h.slice(17,20)+'-'+h.slice(20,32);
 }
 // The default service-role REST client (the same shape as the task intake's). Throws when unconfigured, so the
 // caller treats the store as unavailable and "yes" stays conversation.
@@ -224,5 +254,5 @@ function proposalNotice(proposal){
 // The record a confirmed mission carries (policy.confirmation); the database checks it against the consumed proposal.
 const confirmationRecord=proposal=>Object.freeze({proposalId:proposal.id,sourceRequestId:proposal.sourceRequestId,
  goalSha256:sha256(proposal.goal)});
-module.exports=Object.freeze({serviceQuery,proposalNotice,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
+module.exports=Object.freeze({serviceQuery,proposalNotice,PROPOSAL_INACTIVE,correctionId,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
  confirmationRecord,sha256,TTL_MS});

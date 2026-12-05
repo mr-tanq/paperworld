@@ -28,7 +28,7 @@ const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 // Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
 const A1=require('./authority/a1-contracts.cjs');
-const {makeOwnerProposals,makeProposalStore,serviceQuery,proposalNotice}=require('./authority/owner-proposals.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId}=require('./authority/owner-proposals.cjs');
 const {encode:encodeMattMessage}=require('../js/matt-history.js');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
 const {makeTeamHandoffLedger}=require('./team-handoff-ledger-v5.cjs');
@@ -413,19 +413,17 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    let final=research?summary+'\n\n'+missionAcknowledgement(research):summary;
    // A1.4: an offered code change (no code work started in this turn) becomes a server-issued proposal, stated by
    // the server under the reply. The decision comes from the owner's request, never from the reply.
-   let proposal=null;
+   let proposal=null;const plain=final;
    if(['listening-director','pokemon-director'].includes(route)){
     try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
      source:data.message,reply:final,available:()=>codingIntake.available()})}catch(_){proposal=null}
-    if(proposal)final+='\n\n'+proposalNotice(proposal);
+    // A1.4: the notice is added only once the proposal bound to exactly the stored message is published; the
+    // proposal becomes confirmable only after that message is saved. Any failure leaves a truthful reply.
+    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text));
+    proposal=offered.proposal;final=offered.text;
    }
    const userFacing=route==='studio-director'?report:final;
    stage='persist_verified_matt_reply';
-   // A1.4: the proposal is bound to exactly the stored message and becomes confirmable only after it is saved.
-   if(proposal){
-    let stored=null;try{stored=encodeMattMessage(route,userFacing)}catch(_){}
-    if(!stored||!await proposals.publish(proposal,stored))proposal=null;
-   }
    const persisted=await history.save({threadId:data.threadId,ownerId,
     requestId:data.requestId,director:route,text:userFacing});
    // Ledger: the run's result is the stored message the owner sees (for Crow,
@@ -434,17 +432,19 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // The ledger links the displayed text to its actual author, including Luna's verbatim review in Matt's thread.
    lunaRun?.link({messageId:data.requestId,persisted:persisted===true,...(review?{reviewThread:'delegation'}:{})});
    // A1.4: armed only now that exactly this reply is stored; a failed save withdraws it.
-   if(proposal&&!await proposals.settle(proposal,persisted===true))proposal=null;
+   const concluded=await proposals.conclude({proposal,persisted,reply:plain,text:userFacing,
+    saveCorrection:text=>history.save({threadId:data.threadId,ownerId,requestId:correctionId(data.requestId),director:route,text})});
+   proposal=concluded.proposal;const shown=concluded.text;
    if(review&&persisted)investigationReviewed(codingIntake,{ownerId,threadId:data.threadId,task:research});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
    let handoffStored=false;
    try{handoffStored=await teamLedger.record({ownerId,threadId:data.threadId,
     requestId:data.requestId,message:data.message,directorId:route,
-    workProposal,report:userFacing})===true}catch(_){/* optional handoff availability */}
+    workProposal,report:shown})===true}catch(_){/* optional handoff availability */}
    return {status:200,body:{executed:true,delegated:true,
     directorId:route,directorName:director.name,directorReport:report,
-    content:userFacing,aiTurns,requestId:data.requestId,
+    content:shown,aiTurns,requestId:data.requestId,
     routeMethod,routeStatus:'selected',workProposal,
     ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId}}:{}),
     execution:research?'read_only':'analysis_only',persisted,handoffStored,

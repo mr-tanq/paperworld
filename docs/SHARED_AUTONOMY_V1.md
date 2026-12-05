@@ -516,13 +516,14 @@ intake decides for Luna and Joey only.
 
 **Rollback.** Readers fall back to A0's `policy.authority`. The contract tables stay inert.
 
-### A1.3 — Database Authority Protection (implemented; SQL not applied)
+### A1.3 — Database Authority Protection (installed in production)
 
 **Guiding principle (owner, 2026-12-04).** The owner defines objectives. Directors own execution, investigation,
 coordination and verification. The database guard exists so that this division can grow safely: whatever a Director,
 a writer or a model does, a stored contract can never hold more than the owner's decision and the registry allow.
 
-**What it adds** (two SQL files, not applied; nothing in production writes a contract yet):
+**What it adds** (two SQL files, installed in production by the owner with A1.3.1; nothing in production writes a
+contract yet):
 - `sql/paperworld_capability_registry_v1.sql`: the Capability Registry in SQL (capabilities, Directors, grants,
   registry version). The seed is generated from the reviewed JS registry by `scripts/capability-registry-sql.cjs`
   and parity-tested; nobody edits it by hand. Authenticated users can read it; nobody can write it through the API; a
@@ -595,8 +596,8 @@ bound is computed from the deterministic intent in JS (`buildContract`), never r
 - The Phase 5 routine integration also applies both files: routine missions without contracts are unchanged.
 - Mutations: 21 of the first guard and 25 of the review safeguards, all caught.
 
-**Rollout (owner, later; not now).** Apply `paperworld_capability_registry_v1.sql`, then
-`paperworld_execution_authority_v2.sql`. Nothing changes until A1.4 writers emit `policy.contract`. A1.4 writers insert
+**Rollout (done).** The owner applied `paperworld_capability_registry_v1.sql`, then
+`paperworld_execution_authority_v2.sql` (with A1.3.1), in production. Nothing changes until A1.4 writers emit `policy.contract`. A1.4 writers insert
 contract missions as drafts, run `verifyBinding`, call `paperworld_execution_contract_attest_v2` (routines after their
 slot exists), and only then plan or queue.
 
@@ -646,7 +647,7 @@ byte-identical, rows without a contract unchanged.
   the freeze; non-v4 retry ids), the real retry and redo writer shapes against PostgreSQL, and 45 guard mutations, all
   caught.
 
-### A1.4 — Director integration (implemented behind flags; proposals SQL not applied)
+### A1.4 — Director integration (implemented behind flags, all off; its SQL not applied, nothing deployed)
 
 - **Writers.** Luna and Joey owner messages through direct chat and Matt delegation, and Luna's read-only
   investigations, dual-write `policy.authority` (v1, still the enforced field) and `policy.contract` (v2). Flow: draft
@@ -672,6 +673,13 @@ byte-identical, rows without a contract unchanged.
   must match the exact stored contract. Diagnostic report retrieval and workflow runs are separate permissions,
   enforced in `paperworld-luna-health` and `sql/paperworld_diagnostic_capability_v1.sql`. Retries, redo and CI
   initiatives are tested with contract missions.
+- **Final review of #390.** The owner is never told that "yes" starts work unless it does: the notice is added only
+  after the proposal bound to exactly that reply is published; a failed save withdraws it and the reply carries no
+  notice; if the database refuses to arm it after the save, it is withdrawn and a correction is shown and stored as the
+  next message of the thread (stable id derived from the request id). The confirmation trigger and the diagnostic
+  permission fail closed on SQL NULL (empty, null, partial or mistyped records; missing or JSON-null fields).
+- **Deployment and activation.** Exact dependencies and order: "A1.4 deployment and activation runbook" in
+  `SHARED_AUTONOMY_A1_PLAN.md`. All flags stay off until retry/redo compatibility is verified.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

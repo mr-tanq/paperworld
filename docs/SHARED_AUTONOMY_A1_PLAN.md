@@ -15,9 +15,12 @@ Status:
   - explicit tests.
 
   A1.2 implements and tests all four. A1.3 and A1.4 must use them.
-- **A1.3 is implemented; its SQL is not applied** (see "A1.3 — SQL guard v2 and the registry in SQL" below and
-  `SHARED_AUTONOMY_V1.md`). The owner added a benchmark for activation: contextual authorization of a proposal
-  ("Self"), see A1.4.
+- **A1.3 and A1.3.1 are installed in production** (`paperworld_capability_registry_v1.sql`, then
+  `paperworld_execution_authority_v2.sql`, applied by the owner). They are inert until a writer emits
+  `policy.contract` (A1.4, flags off). The owner added a benchmark for activation: contextual authorization of a
+  proposal ("Self"), see A1.4.
+- **A1.4 is implemented behind flags, all off.** Its SQL is not applied and nothing is deployed. The exact deployment
+  dependencies and activation order are in "A1.4 deployment and activation runbook" below.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -201,7 +204,7 @@ instead of loose regex flags, without letting the model grant anything.
 - **Tests:** the A0 corpus and the production fixture give identical decisions; every evidence id is a registry id;
   unknown evidence fails closed.
 
-### A1.3 — SQL guard v2 and the registry in SQL (implemented; not applied)
+### A1.3 — SQL guard v2 and the registry in SQL (installed in production)
 
 - **Adds** `sql/paperworld_capability_registry_v1.sql`:
   - tables `paperworld_capability_registry_meta_v1`, `paperworld_capabilities_v1`, `paperworld_directors_v1` and
@@ -231,7 +234,7 @@ instead of loose regex flags, without letting the model grant anything.
   attestation, inheritance, CI id parity, service-role limits, rollback refusal); offline parity and shape tests;
   Phase 5 routines with both files; 46 mutations caught in total.
 
-### A1.3.1 — Final authority hardening (implemented; not applied)
+### A1.3.1 — Final authority hardening (installed in production)
 
 - The rollback freeze refuses retries and redos that omit their contract parent's contract (INSERT, or a later
   UPDATE of `retryOf`/`redoOf`), failing closed on malformed references; the full guard does the same for any UUID
@@ -244,8 +247,8 @@ instead of loose regex flags, without letting the model grant anything.
 - Compatible with the existing writers: the retry and redo writers copy the goal and thread, and `plan_task` sets
   engine and spec once (tested against PostgreSQL with their exact policy shapes).
 - Tests: adversarial PostgreSQL cases, the writer shapes in the JS↔SQL test, offline shape tests, 45 mutations caught.
-- Rollout: unchanged (apply the registry file, then v2, when the owner decides). Applying v2 again over A1.3 adds the
-  binding columns; attestations made before have no binding and must be made again (none exist today).
+- Rollout: done. The owner applied the registry file, then v2 (with the A1.3.1 binding columns), in production.
+  No writer emits `policy.contract` yet, so no row is affected until A1.4 is activated.
 
 ### A1.4 — Owner-message writers emit v2 (Luna and Joey via chat and Matt)
 
@@ -257,8 +260,59 @@ applied for confirmations). The Self benchmark passes in `tests/integration/dire
 semantic activation stays off. Review of #390: proposals armed only after their exact reply is stored, next-message
 semantics enforced by the database on every Matt and Director path, confirmed missions bound to the consumed proposal,
 exact-contract replays, diagnostic read versus run at the execution boundary, retries/redo/CI initiatives compatible.
-Rollout: apply the proposals and diagnostic-capability SQL, deploy Render, `paperworld-luna-health`,
-`paperworld-watch` and `paperworld-task-dispatch`, then set the contracts flag, then the confirmations flag.
+Final review of #390: the notice "if you answer yes…" is shown only when the proposal is published, its reply is
+saved and the database armed it (publication fails: no notice; save fails: withdrawn, no notice; arming refused:
+withdrawn and a correction is shown and stored); the confirmation trigger and the diagnostic permission fail closed on
+SQL NULL. Rollout: see the runbook below. **All flags stay off until retry/redo compatibility is verified.**
+
+#### A1.4 deployment and activation runbook (owner only; nothing here is done by this PR)
+
+**Gate.** Every flag stays off until the owner has verified retry/redo compatibility for contract missions (the A1.5
+review: the automatic retry in `paperworld-task-dispatch` and the owner redo in the Render mission API must carry the
+parent's contract, attestation and confirmation). The synthetic PostgreSQL test
+`retries, redo and CI initiatives keep working with contract missions` passes, but it is not a production
+verification. Steps 1–3 below change nothing visible with the flags off and may be done before the gate; steps 4–6
+only after it.
+
+**Prerequisites already in production** (check, do not re-apply):
+
+| Object | From | Check (returns non-null) |
+|---|---|---|
+| `paperworld_autonomous_missions_v5`, `paperworld_agent_messages` | V5, chat | `select to_regclass('public.paperworld_agent_messages')` |
+| A0 guard `paperworld_execution_authority_v1` | A0 | `select to_regprocedure('public.paperworld_execution_authority_v1()')` |
+| Registry, guard v2, bound attestations | A1.3, A1.3.1 (installed) | `select to_regprocedure('public.paperworld_contract_attested_v2(uuid,uuid,uuid,text,text,jsonb)')` |
+| Luna diagnostic claim v1 | `sql/paperworld_luna_execution_v1.sql` | `select to_regprocedure('public.paperworld_luna_diagnostic_claim_v1(uuid,text)')` |
+
+`sha256()` and `gen_random_uuid()` are PostgreSQL built-ins (no extension needed).
+
+**Order** (each step depends on the ones before it):
+
+1. **SQL, in this order:** `sql/paperworld_owner_proposals_v1.sql` (needs `paperworld_agent_messages`, the missions
+   table and guard v2), then `sql/paperworld_diagnostic_capability_v1.sql` (needs guard v2 and
+   `paperworld_luna_diagnostic_claim_v1`). Both are re-runnable. Effect with the flags off: the confirmation trigger
+   only acts on rows carrying `policy.confirmation` or created by a request that consumed a proposal (none exist), so
+   every current writer, retry and redo is unchanged; the new tables stay empty.
+2. **Edge Functions (flags off):** `paperworld-watch` (a CI initiative never copies an owner's contract or
+   confirmation; required before contracts are on, or the v2 guard refuses the initiative), then
+   `paperworld-luna-health` (accepts the optional `missionId` and calls `paperworld_luna_diagnostic_permission_v1` /
+   `claim_v2`; required before contracts are on, because the server then sends `missionId`, which the deployed
+   version rejects as `invalid_action`). `paperworld-task-dispatch` has no behaviour change in A1.4 (a test export
+   and the shared `intent.mjs` used by the server); redeploying it keeps the source in step, and is optional.
+3. **Render (flags off):** deploy the server (`v5-matt-task-intake.cjs`, `director-direct-chat.cjs`,
+   `matt-delegation.cjs`, `server/authority/*`). With the flags off it behaves exactly as before.
+4. **Gate:** retry/redo compatibility verified (see above). Do not continue otherwise.
+5. **Contracts:** set `PAPERWORLD_A1_CONTRACTS=on` on Render first, then on `paperworld-luna-health`. Never the other
+   way round: `paperworld-luna-health` with the flag on refuses a diagnostic request without `missionId`
+   (`mission_required`), which a Render server with the flag off does not send.
+6. **Confirmations:** only after step 5 works, set `PAPERWORLD_A1_CONFIRMATIONS=on` on Render (it has no effect
+   without `PAPERWORLD_A1_CONTRACTS=on`; it needs `paperworld_owner_proposals_v1.sql`).
+
+Semantic activation (the model intent reader, `SEMANTIC_ACTIVATION=false` in `server/authority/a1-contracts.cjs`) stays off throughout; it is not a flag.
+
+**Rollback** (in reverse order): unset `PAPERWORLD_A1_CONFIRMATIONS`, then `PAPERWORLD_A1_CONTRACTS` on
+`paperworld-luna-health`, then on Render. With the flags off no new proposal, confirmation or contract is written;
+existing contract missions keep their attested contract (guard v2 still applies to them). The SQL may stay installed
+(inert); removing it is described at the top of each file and is not needed for a rollback.
 
 - **Changes:**
   - `v5-matt-task-intake.cjs` writes `policy.contract` with `dualWrite(authority, {directorId, provenance:
@@ -274,7 +328,7 @@ Rollout: apply the proposals and diagnostic-capability SQL, deploy Render, `pape
   - Joey through Matt and Luna maintenance (finding plus regression criterion) still plan and queue;
   - goldens byte-identical.
 - **Behaviour change:** none visible. Stored rows gain `policy.contract`.
-- **Rollout:** deploy Render/Messenger after A1.3 is applied.
+- **Rollout:** A1.3 is installed in production; follow the A1.4 deployment and activation runbook above.
 - **Authorization flow (from A1.3):** insert the contract mission as a draft, run `verifyBinding` with the
   authenticated owner id, call `paperworld_execution_contract_attest_v2`, and only then plan or queue. Retries and
   redos inherit the parent's attestation.
@@ -391,9 +445,9 @@ capability integration is step 7 work and is not part of A1.
 | Before A1.1 | Confirm the A0 rollout is verified. Approve this plan. **Done (2026-12-04)** |
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
-| A1.3, A1.3.1 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
+| A1.3, A1.3.1 | **Done:** merged, and `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql`, installed in production (inert until A1.4 is activated). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
-| A1.4 | Apply `paperworld_owner_proposals_v1.sql` and `paperworld_diagnostic_capability_v1.sql`; deploy Render, `paperworld-luna-health`, `paperworld-watch`, `paperworld-task-dispatch`; then set `PAPERWORLD_A1_CONTRACTS=on` (Render and `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` |
+| A1.4 | Follow "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
 | A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
