@@ -2476,7 +2476,8 @@ routine acceptance (the next due slot on a coding project) is still pending.
   configuration and single-Director features stay in their own files (separate and optional).
 - Behaviour unchanged (same members; Matt's delegation list is in registry order, used only with includes()). One
   shared membership check in all seven consumers: missing, malformed, unknown, duplicate or throwing entries empty the
-  list (review fix). New `?v=` for all seven scripts in `index.html` (review fix).
+  list (review fix). New `?v=` for all seven scripts in `index.html` (review fix). Matt's targets and consent rule
+  are validated together in `js/cloud.js`; if consent requirements cannot be established, Matt delegates to nobody.
 - Tests: `tests/a1-r4-browser-registry.test.cjs` (parity with the main 8654843 code, Node and browser paths; privacy;
   fail closed; Alex-lite synthetic). Ratchet 770 → 703. No SQL, authority, budget, permission, cut-over or production
   changes. Deploy: page with the merged `index.html`; Render on its next normal deploy.

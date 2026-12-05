@@ -203,6 +203,8 @@ const registryFrom=views=>{const g={};vm.createContext(g);vm.runInContext(GEN.ge
 
 test('A1.R4: every consumer carries the same membership check and reads only explicit surfaces',()=>{
  const consumers=['js/cloud.js','js/agents.js','js/agent-conversation-store.js','js/matt-history.js','js/skill-week.js','js/app.js','js/world-dialogue.js'];
+ assert.match(read('js/cloud.js'),/const roster=new Map\(registry\.directors\.map\(d=>\[d\.id,d\]\)\);/);
+ assert.doesNotMatch(read('js/cloud.js').replace(GEN.MEMBERS_HELPER,''),/registry\.directors\.(?!map\(d=>\[d\.id,d\]\)\);)/);
  assert.match(read('js/skill-week.js'),/const out=directorMembers\(registry,'skillsWeekIds'\)\.map\(id=>\{const d=registry\.directors\.find\(x=>x\.id===id\);/);
  for(const f of consumers){
   const full=read(f);
@@ -210,8 +212,9 @@ test('A1.R4: every consumer carries the same membership check and reads only exp
   const src=full.replace(GEN.MEMBERS_HELPER,'');
   // no consumer derives a surface from the roster or reads a registry list without the check
   assert.doesNotMatch(src,/directorIds|publicDirectors|PaperworldDirectorRegistry\?\./,f);
-  // the roster is read only by the skills week, as a privacy guard and for names of the opted-in candidates
-  if(f!=='js/skill-week.js')assert.doesNotMatch(src,/registry\??\.directors/,f);
+  // the roster is read only by the skills week (privacy guard, names of opted-in candidates) and by js/cloud.js (the
+  // private flags that tie Matt's targets to the consent rule)
+  if(!['js/skill-week.js','js/cloud.js'].includes(f))assert.doesNotMatch(src,/registry\??\.directors/,f);
   const reads=[...src.matchAll(/directorMembers\((?:registry|window\.PaperworldDirectorRegistry),'([A-Za-z]+)'/g)].map(m=>m[1]);
   assert.ok(reads.length>0&&reads.every(k=>GEN.VIEW_KEYS.includes(k)&&k!=='directors'),f+': '+reads);
  }
@@ -353,3 +356,57 @@ test('A1.R4: index.html loads the registry view before every consumer, and CI ru
   'tests/fixtures/a1-r4-browser-lists.json'])assert.ok(wf.includes("'"+f+"'"),'paths: '+f);
  assert.ok(wf.includes('tests/a1-r4-browser-registry.test.cjs \\'),'unit list');
 });
+
+test('A1.R4 fail closed: Matt delegation is refused when the consent rule cannot be established, while targets stay valid',async()=>{
+ const good=JSON.parse(JSON.stringify(R.BROWSER_VIEWS));
+ const expected=legacyCloud();
+ // the valid view keeps exactly the pre-migration behaviour (targets and the wellbeing consent rule)
+ assert.deepEqual(await cloudSurfaces(browserGlobal(['js/cloud.js'],{PaperworldDirectorRegistry:good}).PaperworldCloud),expected);
+ const roster=(id,patch)=>good.directors.map(d=>d.id===id?{...d,...patch}:d);
+ const thrower={...good};Object.defineProperty(thrower,'mattConsentIds',{get(){throw Error('boom')},enumerable:true});
+ const cases=[
+  ['missing',{...good,mattConsentIds:undefined}],
+  ['null',{...good,mattConsentIds:null}],
+  ['string',{...good,mattConsentIds:'wellbeing-director'}],
+  ['object',{...good,mattConsentIds:{0:'wellbeing-director'}}],
+  ['number',{...good,mattConsentIds:1}],
+  ['nested',{...good,mattConsentIds:[['wellbeing-director']]}],
+  ['non-string entry',{...good,mattConsentIds:['wellbeing-director',42]}],
+  ['unknown entry',{...good,mattConsentIds:['wellbeing-director','ghost-director']}],
+  ['duplicate',{...good,mattConsentIds:['wellbeing-director','wellbeing-director']}],
+  ['throwing getter',thrower],
+  // empty while a private target exists: the private Director would need no consent
+  ['empty',{...good,mattConsentIds:[]}],
+  // inconsistent with the targets or the private flags
+  ['consent on a public target',{...good,mattConsentIds:['wellbeing-director','studio-director']}],
+  ['consent only on a public target',{...good,mattConsentIds:['studio-director']}],
+  ['consent on a non-target',{...good,mattConsentIds:['wellbeing-director','markets-director']}],
+  ['consent on a public non-target',{...good,mattConsentIds:['wellbeing-director','shop-director']}],
+  ['private flag missing',{...good,directors:roster('wellbeing-director',{private:undefined})}],
+  ['private flag not boolean',{...good,directors:roster('wellbeing-director',{private:'true'})}],
+  ['private target flagged public',{...good,directors:roster('wellbeing-director',{private:false})}],
+  ['public target flagged private',{...good,directors:roster('studio-director',{private:true})}],
+  ['private Director added as a target without consent',{...good,mattTargets:[...good.mattTargets,'markets-director']}]];
+ const refused='Explicit project selection and wellbeing consent required';
+ for(const [label,registry] of cases){
+  // the target list on its own is still valid in every case
+  assert.ok(Array.isArray(registry.mattTargets)&&registry.mattTargets.length>1,label);
+  for(const files of [['js/cloud.js']]){
+   const s=await cloudSurfaces(browserGlobal(files,{PaperworldDirectorRegistry:registry}).PaperworldCloud);
+   for(const [k,r] of Object.entries(s.matt))assert.equal(r,refused,label+': '+k);
+   // only Matt delegation is withdrawn; direct chat keeps its own surface (or is refused by its own check)
+   if(!/flag|private target|public target/.test(label))assert.deepEqual(s.chat,expected.chat,label+' direct chat');
+  }
+ }
+ // a consistent view with no private target needs no consent list entries
+ const noPrivate={...good,mattTargets:good.mattTargets.filter(id=>id!=='wellbeing-director'),mattConsentIds:[]};
+ const s=await cloudSurfaces(browserGlobal(['js/cloud.js'],{PaperworldDirectorRegistry:noPrivate}).PaperworldCloud);
+ assert.equal(s.matt['studio-director|false'],'Message must be 1–1200 characters');
+ assert.equal(s.matt['studio-director|true'],refused,'consent for a public target is still refused');
+ assert.equal(s.matt['wellbeing-director|true'],refused,'not a target');
+ // and the live view: wellbeing only with consent, every other target only without it
+ const live=await cloudSurfaces(require('../js/cloud.js'));
+ assert.equal(live.matt['wellbeing-director|false'],refused);assert.equal(live.matt['wellbeing-director|true'],'Message must be 1–1200 characters');
+ assert.equal(live.matt['studio-director|true'],refused);assert.equal(live.matt['auto|true'],refused);
+});
+

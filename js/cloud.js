@@ -13,7 +13,23 @@
  const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
  const PROPOSAL_DIRECTORS=new Set(directorMembers(registry,'proposalDirectorIds'));
  const DIRECTOR_CHATS=new Set(directorMembers(registry,'directChatIds'));
- const MATT_TARGETS=directorMembers(registry,'mattTargets',['auto']),MATT_CONSENT=new Set(directorMembers(registry,'mattConsentIds'));
+ // Matt's targets and the consent rule are ONE surface, validated together: every private target must require consent,
+ // every consent entry must be a private target, and the consent list must be present and well formed (an empty list
+ // is valid only when no target is private). When consent requirements cannot be established, Matt delegates to nobody.
+ const MATT=(()=>{const none=Object.freeze({targets:Object.freeze([]),consent:new Set()});try{
+  const targets=directorMembers(registry,'mattTargets',['auto']),consent=directorMembers(registry,'mattConsentIds');
+  const raw=registry.mattConsentIds;
+  if(!targets.length||!Array.isArray(raw)||raw.length!==consent.length)return none;
+  const roster=new Map(registry.directors.map(d=>[d.id,d]));
+  for(const id of targets){
+   if(id==='auto')continue;
+   const isPrivate=roster.get(id)?.private;
+   if(typeof isPrivate!=='boolean'||isPrivate!==consent.includes(id))return none;
+  }
+  if(!consent.every(id=>targets.includes(id)))return none;
+  return Object.freeze({targets,consent:new Set(consent)});
+ }catch(_){return none}})();
+ const MATT_TARGETS=MATT.targets,MATT_CONSENT=MATT.consent;
  const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
  const KEY='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
  const TOKEN_STORAGE='paperworld-cloud-session-v1';

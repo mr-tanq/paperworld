@@ -899,6 +899,9 @@ and `sql/`, and fails if the count grows. Order:
      only if it is an array of distinct ids from a well-formed roster; a missing, malformed, unknown, duplicate or
      throwing entry empties that list. Without a valid view, direct chat, Matt delegation, Director threads, relayed
      replies, notifications, weekly ideas and skills-week candidates are refused; Matt keeps his own thread.
+     `js/cloud.js` validates Matt's targets and the consent rule together: every private target must require consent,
+     every consent entry must be a private target, and a missing, malformed, empty-while-needed or inconsistent consent
+     list refuses all Matt delegation.
    - **Caching:** every migrated script has a new `?v=` in `index.html`, so no browser mixes old and new copies.
    - **Tests:** `tests/a1-r4-browser-registry.test.cjs` (behaviour parity with the code of main 8654843, saved in
      `tests/fixtures/a1-r4-legacy/` and `tests/fixtures/a1-r4-browser-lists.json`, through Node and through the browser
