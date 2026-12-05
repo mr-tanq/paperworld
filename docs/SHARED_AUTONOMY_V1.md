@@ -5,9 +5,10 @@ Status: roadmap approved and extended (owner decision, December 2026).
   "A0 production acceptance" below.
 - **A1** is approved, with a PR-by-PR plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). Current
   production status (December 2026): A1.1–A1.7 are installed or deployed (live acceptance of A1.6 and A1.7 pending);
-  **A1.8** (authority cut-over) is **installed and inactive** (activation is a separate owner decision after the legacy
-  drain); registry consumers **A1.R1** (deployed) and **A1.R2** (**installed and verified in production**) are done.
-  A1.9 is planned. The stage table below has the details.
+  **A1.8** (authority cut-over) is **installed and inactive** (activation is a separate owner decision once the A1.8 activation prerequisites hold, including a review of the open
+  legacy missions (`paperworld_authority_legacy_open_v1`); it does not wait for them to drain); registry consumers **A1.R1** (deployed) and **A1.R2** (**installed and verified in production**) are done.
+  **A1.9** (remove the legacy fallback) is planned; it requires the legacy drain or the owner's explicit cancellation
+  of the remaining legacy rows. The stage table below has the details.
 - Every later stage is design only.
 
 **Goal.** Shared autonomy across every Director, Worker, project and feature. The owner talks to Matt, describes
@@ -81,7 +82,12 @@ boundary, cut-over prerequisite, budget or permission.
 
 Order of work:
 1. **Complete the Authority System and the Registry prerequisites:** A1.R2 is done (installed and verified in
-   production); remaining: the legacy drain and the owner's A1.8 activation, A1.9, and the remaining A1.R* consumers needed by the steps below.
+   production); remaining:
+   - the owner's A1.8 activation, once its prerequisites hold (`paperworld_authority_cutover_prerequisites_v1()` returns
+     `{}`, contracts flag verified, A1.7 live acceptance passed, the open legacy missions reviewed, the behaviour change
+     accepted; see `SHARED_AUTONOMY_A1_PLAN.md`, *A1.8 activation prerequisites*);
+   - A1.9, after the legacy drain or the owner's explicit cancellation of the remaining legacy rows;
+   - the remaining A1.R* consumers needed by the steps below.
 2. **Protected Kernel (K) and Alex-lite (AL).**
 3. **A2 Evidence Discovery and the A3 Autonomous Project Engine**, proven end to end on the two benchmarks.
 
@@ -96,7 +102,7 @@ Rules:
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) installed in production and inactive by design, activation pending the legacy drain and the owner's decision; A1.9 planned; registry consumers: A1.R1 (engine project lists) merged (#396) and deployed, A1.R2 (SQL plan check) merged (#397), installed and verified in production |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) installed in production and inactive by design, activation pending its prerequisites (including a review of the open legacy missions) and the owner's decision; A1.9 planned (after the legacy drain or explicit cancellation); registry consumers: A1.R1 (engine project lists) merged (#396) and deployed, A1.R2 (SQL plan check) merged (#397), installed and verified in production |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Universal Autonomous Project Engine (benchmarks: Pokémon Echoes full game, Listening Mirror Reflections) | A1, K (AL as consumer) | design only |
@@ -825,7 +831,8 @@ byte-identical, rows without a contract unchanged.
 - One reader, `executionDecision()`, decides at every execution boundary (dispatch steps, recovery, retry, redo,
   intake, list): contracts through `authorize()` for the boundary's capability; the A0 rules only for `legacy` rows.
 - Existing legacy rows keep running; after activation they get no automatic retry and no redo. The read-only view
-  `paperworld_authority_legacy_open_v1` counts them for A1.9.
+  `paperworld_authority_legacy_open_v1` lists them: the owner reviews it before activation (no drain is required to
+  activate), and A1.9 waits for it to reach 0 or for the owner to cancel the remaining legacy rows.
 - While active, the guard re-checks contract structure and attestation itself and refuses new executable work whenever
   any authority guard is missing, disabled, rebound or replaced; the v2 guard checks the cut-over guard in turn.
 - Initiative standing follows the `ci_initiative` contract provenance: the owner's redo stays explicit, its automatic

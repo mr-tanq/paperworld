@@ -704,7 +704,8 @@ activation every row is classified `legacy` exactly as before.
   dispatcher's early answer reads the same provenance. Before, such a retry carried no initiative flag and was not held
   to the switch. The lineage and contract of every such row are immutable.
 - **Monitoring.** The read-only view `paperworld_authority_legacy_open_v1` (service role only) counts open legacy
-  rows by project and status, with the oldest and newest insertion times. A1.9 waits for it to reach 0.
+  rows by project and status, with the oldest and newest insertion times. The owner reviews it before activation
+  (activation prerequisite 4); A1.9 waits for it to reach 0, or for the owner to cancel the remaining legacy rows.
 
 **Tests.** `tests/sql/paperworld-a1-8-authority-cutover.sql` (bypass attempts as every role, a disabled or missing guard
 or settings row, timestamp forgery and mutation, private contracts, the view, activation, deactivation, rollback and
@@ -786,7 +787,7 @@ new owner message (its row has `authority_era='contract'`).
 - The uninstall restores the A1.7 initiative standing guard byte for byte as well and removes the integrity check and
   its digests.
 
-### A1.9 — Remove the legacy fallback (after drain)
+### A1.9 — Remove the legacy fallback (after the legacy drain or explicit cancellation)
 
 - **Precondition:** `paperworld_authority_legacy_open_v1` returns 0, or the owner has cancelled the remaining legacy
   rows.

@@ -2409,7 +2409,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
 
 **Shared Autonomy A1.R1: registry consumers, engine project lists (implemented; no SQL, nothing deployed or activated).**
 - Production context at start: A1.8 merged and installed, Render live on 3516478, cut-over inactive, 29 open legacy
-  records (untouched; A1.9 stays gated on activation and legacy drain).
+  records (untouched; A1.9 stays gated on activation and on the legacy drain or explicit cancellation).
 - `capability-registry.mjs` derives the engine lists once (`ENGINE_VIEWS`, `isEngineProject`, `engineProject`);
   `build()` is pure and checks the engine project shape; `projects.mjs` (both byte-identical copies) gained `testPaths`.
 - Migrated, behaviour unchanged: `v5-autonomous-policy.cjs` `PROJECTS`/`RESTRICTED`, `v5-task-spec.cjs` `REGISTRY` and
@@ -2447,11 +2447,13 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - **Universal Skills & Evolution:** extend the Skills Engine, Outcome Ledger, Skill Passport and Evolution Engine to all
   Directors gradually (shared and specialised skills), keeping deterministic selection and evaluation, owner approval
   gates and privacy boundaries. Not a prerequisite for A3.
-- **Focus:** finish the Authority System and Registry prerequisites (A1.R2, activation and legacy drain, A1.9), then
+- **Focus:** finish the Authority System and Registry prerequisites (A1.R2 done; A1.8 activation once its prerequisites hold, including a review of the open legacy missions; A1.9
+  after the legacy drain or explicit cancellation), then
   Protected Kernel and Alex-lite, then A2 and A3. Real end-to-end autonomous project work comes before more
   infrastructure. Deferred until needed: advanced dashboards, Director Factory, Creative Studio, full Skills/Evolution
   adoption. No duplicate engines or speculative abstractions; extend existing components.
 - No security boundary, cut-over prerequisite, budget or permission changes.
 - Status update (owner, December 2026): A1.R2 merged (#397), installed and verified in production; A1.R1 deployed;
-  A1.8 installed and inactive (activation after the legacy drain, owner decision); A1.6 and A1.7 live acceptance
-  pending; A1.9 planned.
+  A1.8 installed and inactive (activation is an owner decision once its prerequisites hold, including a review of the
+  open legacy missions; no drain needed); A1.6 and A1.7 live acceptance pending; A1.9 planned (requires the legacy
+  drain or explicit cancellation).
