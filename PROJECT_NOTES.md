@@ -2252,7 +2252,7 @@ Findings:
      with mission_required);
   6. PAPERWORLD_A1_CONFIRMATIONS=on on Render. Rollback: unset in reverse order.
 
-**Shared Autonomy A1.4 hotfix: structured proposals in the existing model turn (PR #392; not deployed; production flags already on).**
+**Shared Autonomy A1.4 hotfix: structured proposals in the existing model turn (PR #392; status 2026-12-05: deployed; Self benchmark passed).**
 - Production acceptance 2026-12-05: Authority Contract v2 read-only checks passed. The Self benchmark failed: Luna
   wrote a detailed Developer task but said the owner must create it manually; owner turn recorded, zero proposals.
 - Root cause: proposals needed a question-shaped regex match (detectOffer); the Director prompt said only what she
@@ -2306,3 +2306,45 @@ Findings:
 - Runbook (docs/SHARED_AUTONOMY_A1_PLAN.md, "A1.4 deployment and activation runbook") updated: deploy
   paperworld-task-dispatch, paperworld-watch and Render with the A1.5 code (flags off), run the read-only post-deploy
   check; only then the A1.4 flags (contracts, then confirmations).
+
+**Verified production milestones (owner, 2026-12-05).** A1.4 and A1.5 deployed; `PAPERWORLD_A1_CONTRACTS` and
+`PAPERWORLD_A1_CONFIRMATIONS` on; the read-only Authority Contract v2 benchmark passed; PR #392 (structured proposals)
+deployed; the Self contextual-confirmation benchmark passed: the proposal was consumed and exactly one attested mission
+was queued.
+
+**Shared Autonomy A1.6: Routines write Authority Contract v2 (implemented; not applied, not deployed).**
+- Production audit first (read-only, 2026-12-05): `routine_task_spec`, `review_due_routines` and `unified_tick` are
+  byte-identical to the repository (md5); the installed `stage_routine_draft` is the Phase 5 writer (comments
+  stripped). Registry v2; Listening and Pokémon Directors `max_files` 10. Controller: `routines_start_work` on, engine
+  v1, dispatch on. 6 routines (1 enabled, 1 coding), 5 slots, 6 routine missions (none with a contract, none active).
+- `sql/paperworld_routine_contracts_v1.sql`: new `paperworld_v1_routine_contract` (security definer, service_role
+  only; trusted records only: locked routine, slot, mission id, SQL registry; never the goal) and a replaced
+  `paperworld_v1_stage_routine_draft`. Listening/Pokémon routine missions store `policy.contract` with
+  `provenance {basis: routine, ref: {routineId, scheduledAt}}`; `writes` = the existing `routines_start_work` standing
+  decision (read once, never widened); engine set from the registry; `maxFiles` 6; `merge: owner_switch`;
+  `deploy: never`; spend 0; checked with the guard's own structure check (fail closed: review-only draft).
+- Order in one transaction: mission (draft) → slot → attest (`database_record`) → plan → queue. Any failure rolls back
+  the attestation, plan and queue together and keeps the review-only draft (slot never lost).
+- Paused, disabled or deleted routines stage nothing; `queueRetry` retries a routine mission only while its routine is
+  enabled now (lookup failure = `retry_failed`). The owner's redo stays an explicit owner action.
+- Duplicate slots: slot primary key, row lock, `next_review_at` check and the tick advisory lock (unchanged); a second
+  mission for a slot can never be attested.
+- Compatibility: legacy routine rows unchanged (`trustedRoutine` reads them as before; a contract must match the row's
+  routine id, slot and project and grant writes); retries and redos inherit the contract and attestation (A1.5).
+- Known, unchanged: a routine mission already queued or running when the routine is paused finishes.
+- Tests: tests/sql/paperworld-a1-6-routine-contracts.sql (fails against the Phase 5 writer);
+  tests/integration/routine-contracts-postgres.cjs (8: real writer and tick, JS/SQL contract parity, 8 concurrent
+  stage calls and 6 concurrent ticks, rolled-back and killed transactions, retry/redo inheritance, paused/deleted
+  routines, legacy rows, unauthorized attempts); tests/a1-routine-contracts.test.cjs. The A1.4/A1.5 PostgreSQL stacks
+  now use the real routine tables and writers. Mutations of the new dispatch checks are caught.
+- Rollout (owner): deploy `paperworld-task-dispatch`, apply the SQL, then a read-only check after the next routine slot.
+  Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (restores the Phase 5 writer byte for byte, removes the
+  A1.6 objects, never changes the controller; re-applying the Phase 5 file would turn routines_start_work on).
+- Review of #393: automatic routine retries now need routines_start_work too (dispatch early read), and the database
+  enforces the standing decision at every later execution boundary (trigger `paperworld_routine_standing_v1`: routine
+  enabled + switch on, controller locked FOR UPDATE at queue, routine FOR SHARE NOWAIT; busy = fail closed, the sweep
+  tries again). A draft left by a failed staging cannot start under revoked standing, even attested. Owner redo and
+  in-flight transitions unchanged; routine lineage immutable. PostgreSQL tests: switch-off and pause races in both
+  orders (the losing revocation waits, measured in the database), stale dispatcher reads, a staging racing a
+  revocation, redo under pause/switch-off, retries of redos, in-flight budget resume, the dedicated rollback.
+  All 10 mutations of the new checks are caught.

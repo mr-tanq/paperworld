@@ -21,9 +21,12 @@ Status:
   ("Self"), see A1.4.
 - **Production status (owner, 2026-12-05): A1.4 and A1.5 are deployed, and both flags are ON**
   (`PAPERWORLD_A1_CONTRACTS=on`, `PAPERWORLD_A1_CONFIRMATIONS=on`). The production read-only Authority Contract v2
-  benchmark passed (attestation and diagnostic restrictions). The Self contextual-confirmation benchmark failed; the
-  hotfix (structured proposals, PR #392) is not deployed yet. The runbook below is kept as the record of the order that
-  was followed and as the rollback reference.
+  benchmark passed (attestation and diagnostic restrictions). The first Self contextual-confirmation run failed; the
+  hotfix (structured proposals, PR #392) is merged and deployed, and **the Self contextual-confirmation benchmark then
+  passed**: the proposal was consumed and exactly one attested mission was queued. The runbook below is kept as the
+  record of the order that was followed and as the rollback reference.
+- **A1.6 (routines write v2) is implemented in its own PR** (see "A1.6 — Routines write v2" below). Nothing is applied
+  or deployed: the owner applies `sql/paperworld_routine_contracts_v1.sql` and deploys `paperworld-task-dispatch`.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -421,15 +424,90 @@ exact previous policy shape.
 
 ### A1.6 — Routines write v2
 
-- **Changes:** `paperworld_v1_stage_routine_draft`, in a new SQL file that replaces the function. It writes v2 with:
-  - `basis: routine`;
-  - `provenance: {basis: routine, ref: {routineId, scheduledAt}}`;
-  - capabilities from the registry;
-  - `writes` per the existing `routines_start_work` switch, so an existing standing decision is not asked again.
+**Status: implemented (A1.6 PR); not applied, not deployed.** Planned as: a new SQL file replaces
+`paperworld_v1_stage_routine_draft`; `basis: routine`, `provenance {basis: routine, ref: {routineId, scheduledAt}}`;
+capabilities from the registry; `writes` per the existing `routines_start_work` switch (the standing decision is not asked
+again); `trustedRoutine()` keeps accepting pre-A1 rows. Implemented exactly so.
 
-  `trustedRoutine()` still accepts pre-A1 routine rows.
-- **Tests:** the phase 5 and routine-loop SQL integrations pass, plus new assertions on the v2 contract.
-- **Rollout:** apply the SQL. Routines keep running with no new confirmation.
+**Production audit before the change (read-only, 2026-12-05).** The installed `routine_task_spec`,
+`review_due_routines` and `unified_tick` match the repository byte for byte (md5); the installed
+`stage_routine_draft` is the Phase 5 writer (same logic, comments stripped). Registry version 2 (Listening and Pokémon
+Directors, `max_files` 10; Studio, Wellbeing, Shop and Markets have no project). Controller: `routines_start_work` on,
+engine v1, dispatch on. 6 routines (1 enabled, 1 on a coding project), 5 slots, 6 routine missions, none with a
+contract and none active. The routines table has only its schedule trigger.
+
+**The routine lifecycle, after A1.6** (one writer: `paperworld_v1_stage_routine_draft`, called only by the five-minute
+tick `paperworld_v1_review_due_routines`, which holds an advisory lock):
+
+1. The routine row is locked `FOR UPDATE` and must be enabled, zero-budget, due exactly at this slot, and the slot a
+   genuine local occurrence of its schedule (unchanged). **A paused, disabled or deleted routine stages nothing.**
+2. The standing decision is read once from the controller (`routines_start_work`, engine v1, `dispatch_enabled`).
+3. `paperworld_v1_routine_contract` (security definer, `service_role` only) computes the contract **from trusted records
+   only**: the locked routine (owner, project, id), the slot, the new mission id and the SQL Capability Registry. It
+   never reads the goal text. Writes → `code_change` and exactly the registry's engine set (`plan, read_repo,
+   write_branch, run_tests, draft_pr`); no writes → `conversation`, no capabilities. `protectedPaths []`;
+   `maxFiles` = the routine spec's 6, never above the registry; `merge: owner_switch` (unchanged behaviour: the
+   owner's merge switch decides, and `noAutoMerge` stays on), `deploy: never`, spend 0. The result passes the guard's
+   own structure check or is not stored (then nothing starts: review-only draft, fail closed).
+4. Mission (draft) → slot row → `paperworld_execution_contract_attest_v2` (must return `database_record`: the enabled
+   routine of this owner, project and thread, and its slot for exactly this time and mission) → `plan_task` →
+   `queue_task`, **in one transaction**. Any failure rolls the attestation, plan and queue back together and leaves the
+   review-only draft; the slot is never lost and the owner gets the "waits for you" message.
+5. One mission per routine and slot (slot primary key, row lock, `next_review_at` check, tick advisory lock). A second
+   mission claiming the same slot can never be attested (its slot belongs to another mission), so it never executes.
+
+**The standing decision at every later execution boundary (review of #393).** Trigger
+`paperworld_routine_standing_v1` (BEFORE INSERT OR UPDATE on missions, security definer): a routine mission, with or
+without a contract, becomes executable Developer work (engine v1: draft → planned, planned → queued, or inserted as
+planned/queued) only while its routine is enabled for the same owner **and** the controller has `routines_start_work`,
+engine v1 and `dispatch_enabled`, checked in the transition's own transaction:
+- queued: the controller row is locked `FOR UPDATE` (the order `queue_task` already uses), so a switch-off either
+  commits first (refused) or waits until this mission is queued (in flight);
+- the routine row is locked `FOR SHARE NOWAIT`: a pause either commits first (refused), waits until this mission is
+  queued, or is in progress (refused as `routine_standing_busy`, fail closed; the dispatch sweep tries again and then
+  sees the pause). It never waits, so it cannot deadlock with the tick (routine → controller).
+
+It covers the routine writer, every automatic retry (also a retry of a redo) and a review-only draft left by a failed
+staging: such a draft can never start while the standing decision is revoked, even if attested. Unchanged on purpose:
+the owner's explicit redo (stored lineage `redoOf` without `retryOf`, of a mission of the same owner and routine) and
+in-flight transitions (queued, running, budget pauses and resumes). Routine lineage (`source`, `routineId`,
+`scheduledAt`, `retryOf`, `redoOf`) is immutable, so no row can change its class.
+
+**Dispatch (`paperworld-task-dispatch`).** `trustedRoutine()` accepts a routine row with a contract only when the contract
+grants writes and its project, routine id and slot are exactly the row's; rows without a contract read as before.
+`queueRetry` answers early: it retries a routine mission only while its routine is **enabled now** for the same owner
+**and** `routines_start_work` (engine v1, dispatch on) holds; a failed lookup is `retry_failed`, never "on". The
+database check above decides; this read only avoids work. Retries and redos inherit the routine contract and its
+attestation verbatim (A1.5; `verified_by: inherited`). The owner's redo stays an explicit owner action, also after a
+pause or a switch-off.
+
+**Known, unchanged behaviour.** A routine mission already queued or running when the owner pauses the routine or turns
+`routines_start_work` off continues to its end (as before A1.6); only new slots and automatic retries stop. Studio and
+Wellbeing routines are unchanged (no contract; review-only or reminder).
+
+**Tests.** `tests/sql/paperworld-a1-6-routine-contracts.sql` (exact contracts, attestation, switch off, queue failure,
+paused and deleted routines, the tick, forged missions and contracts, immutability, API roles, builder edge cases; it
+fails against the Phase 5 writer); `tests/integration/routine-contracts-postgres.cjs` (the real writer through the tick
+and the PostgREST emulator, the JS contract checks against the database's contract, 8 concurrent stage calls and 6
+concurrent ticks on one slot, a rolled-back and a killed staging transaction, two retry generations and an owner
+redo, paused, deleted and unreadable routines on retry, legacy rows staged by the Phase 5 writer, unauthorized
+inserts, edits and roles); `tests/a1-routine-contracts.test.cjs`. The A1.4 and A1.5 PostgreSQL integrations now run
+on the real routine tables and writers, and pass unchanged; the Phase 5 and routine-loop SQL integrations pass.
+
+**Rollout (owner, in this order).**
+1. Deploy `paperworld-task-dispatch` (the `trustedRoutine` contract check and the enabled-routine retry check; it works
+   with and without the SQL).
+2. Apply `sql/paperworld_routine_contracts_v1.sql` (re-runnable; it replaces one function and adds one function and
+   one trigger).
+3. Check, read-only, after the next due routine slot: the new routine mission has `policy.contract` with
+   `provenance.basis = 'routine'`, an attestation with `verified_by = 'database_record'`, and either status `queued`
+   (switch on) or `draft` (switch off).
+
+**Rollback.** Apply `sql/paperworld_routine_contracts_v1_rollback.sql`: it restores the pre-A1.6 writer (byte for byte
+the Phase 5 function), removes the A1.6 builder and standing trigger, and **never changes the controller** (the owner's
+`routines_start_work`, engine and dispatch settings stay as they are). Do not re-apply
+`paperworld_phase5_routines_do_work.sql` for this: it turns `routines_start_work` on. Routine contract missions already
+stored stay guarded by the v2 trigger and keep working; the dispatch change needs no rollback.
 
 ### A1.7 — CI initiatives, Luna finding tasks and owner drafts write v2
 
@@ -513,9 +591,11 @@ capability integration is step 7 work and is not part of A1.
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
 | A1.3, A1.3.1 | **Done:** merged, and `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql`, installed in production (inert until A1.4 is activated). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
-| A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
+| A1.6 | Deploy `paperworld-task-dispatch`, then apply `sql/paperworld_routine_contracts_v1.sql`, then the read-only check (see "A1.6 — Routines write v2", Rollout). Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the controller) |
+| A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4 | **Done (deployed, both flags on).** Followed "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
 | A1.5 | **Done (deployed).** Deployed `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
+| A1.4 hotfix (PR #392) | **Done (deployed).** The Self contextual-confirmation benchmark passed: the proposal was consumed and exactly one attested mission was queued |
 | A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |

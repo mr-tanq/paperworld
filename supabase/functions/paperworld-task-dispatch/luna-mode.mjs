@@ -228,10 +228,17 @@ export function authorityAllows(authority,spec){
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 // A due routine the owner configured (Phase 5) is its own standing decision: only the routine SQL creates
 // these rows, with the server-side routines_start_work switch. paperworld_v5_queue_task then sets task_v1.
+// A1.6: a routine mission written with a v2 contract is trusted only when that contract is a writing routine contract
+// of exactly this routine, slot and project (the database attested it before the mission could be planned). Rows
+// staged before A1.6 carry no contract and are read exactly as before.
 export function trustedRoutine(mission){
  const {policy,project_id:project}=mission||{};
- return policy?.source==='routine'&&['draft_review_only','task_v1'].includes(policy.executionMode)&&UUID.test(policy.routineId||'')&&
-  typeof policy.scheduledAt==='string'&&Number.isFinite(Date.parse(policy.scheduledAt))&&['listening','pokemon'].includes(project);
+ if(!(policy?.source==='routine'&&['draft_review_only','task_v1'].includes(policy.executionMode)&&UUID.test(policy.routineId||'')&&
+  typeof policy.scheduledAt==='string'&&Number.isFinite(Date.parse(policy.scheduledAt))&&['listening','pokemon'].includes(project)))return false;
+ if(!Object.hasOwn(policy,'contract'))return true;
+ const c=policy.contract;
+ return !!c&&typeof c==='object'&&c.writes===true&&c.project===project&&c.provenance?.basis==='routine'&&
+  c.provenance?.ref?.routineId===policy.routineId&&c.provenance?.ref?.scheduledAt===policy.scheduledAt;
 }
 const RESTRICTED_LEGACY='e952a859-603c-474f-920b-cd6aa8ece0c8';
 export function trustedLunaInitiative(mission){
