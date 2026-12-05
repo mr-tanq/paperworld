@@ -2435,3 +2435,20 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Tests: SQL side-by-side parity (832 cases, 0 differences besides the hardening), fail closed, constraints, grants,
   rollback; integration with real writers (cut-over off and on); A1.4–A1.8 suites with R2 installed; offline unit test.
 - Ratchet unchanged at 814 (no new literal). Install: apply the R2 file after the current registry SQL; no deploy.
+
+**Roadmap principle: Shared Infrastructure, Specialized Directors (planning only; nothing implemented).**
+- Recorded in `docs/SHARED_AUTONOMY_V1.md` (owner decision, December 2026).
+- A3 becomes the **Universal Autonomous Project Engine**: one engine for every Director (coding and non-coding) with
+  durable roadmaps, milestones, backlogs, dependencies, bounded standing authorisation, autonomous task selection,
+  delegation, verification and recovery. A thin project layer on top of the V5 Mission Engine, Authority Contracts,
+  Capability Registry, Memory and Skills; it creates ordinary missions. The owner approves roadmaps and their
+  boundaries, not every task. Pokémon Echoes full-game development and Listening Mirror Reflections are acceptance
+  benchmarks; no project-specific code paths.
+- **Universal Skills & Evolution:** extend the Skills Engine, Outcome Ledger, Skill Passport and Evolution Engine to all
+  Directors gradually (shared and specialised skills), keeping deterministic selection and evaluation, owner approval
+  gates and privacy boundaries. Not a prerequisite for A3.
+- **Focus:** finish the Authority System and Registry prerequisites (A1.R2, activation and legacy drain, A1.9), then
+  Protected Kernel and Alex-lite, then A2 and A3. Real end-to-end autonomous project work comes before more
+  infrastructure. Deferred until needed: advanced dashboards, Director Factory, Creative Studio, full Skills/Evolution
+  adoption. No duplicate engines or speculative abstractions; extend existing components.
+- No security boundary, cut-over prerequisite, budget or permission changes.

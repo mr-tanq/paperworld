@@ -30,13 +30,74 @@ coordinate Claude Code, Codex or ChatGPT by hand.
 weaknesses through A2 discovery. They fix them through the A3 loop, under the same authority, verification, budgets
 and kernel rules as any other work.
 
+## Architectural principle: Shared Infrastructure, Specialized Directors (owner decision, December 2026)
+
+Every Director runs on the **same** infrastructure; what makes a Director special is its registry entry, capabilities,
+skills, knowledge and project, never a private engine. A Director-specific need is met by extending a shared component,
+not by adding a parallel one. Planning only: nothing in this section is implemented yet, and it changes no security
+boundary, cut-over prerequisite, budget or permission.
+
+### 1. Universal Autonomous Project Engine (A3)
+
+- **One reusable project engine** for all current and future Directors, for coding and non-coding projects alike.
+- **What it supports:** durable roadmaps, milestones, backlogs and dependencies; bounded standing authorisation;
+  autonomous selection of the next task; delegation to Workers; trusted verification; recovery (the existing retry,
+  redo and `needs_you`).
+- **The owner approves the roadmap and its boundaries, not every task.** Each approved roadmap stage carries its own
+  Authority Contract (capabilities, paths, budgets, merge and deploy rules). Tasks inside it run under that standing
+  authorisation; anything outside it (a wider path, a new capability, more budget, a kernel change) goes back to the
+  owner. A later stage never widens what the owner approved for an earlier one.
+- **Built from what exists, no second engine:**
+  - the V5 Mission Engine (missions, steps, effects, leases, `paperworld_v5_plan_task` / `paperworld_v5_queue_task`,
+    the dispatcher, the trusted verification workflow, budgets, sha-guarded merge rules) executes every task;
+  - Authority Contracts v2 and the A1.8 cut-over decide and enforce what each task may do;
+  - the Capability Registry (A1.1, SQL A1.3, consumers A1.R*) says which Director may do what on which project;
+  - Director Memory and the Skills infrastructure supply context and method.
+  The new part is a thin, durable project layer (roadmap, milestones, backlog, dependencies, progress) that creates
+  ordinary missions; it never runs work itself.
+- **Acceptance benchmarks, not special cases:**
+  - **Pokémon Echoes full-game development** (Joey): a multi-milestone coding project carried through many verified
+    PRs;
+  - **Listening Mirror Reflections** (Luna): discovery → design → phased implementation with owner checkpoints (see
+    the Reflections benchmarks under A2 and A3).
+  Both must pass on the same generic engine. No code path may branch on these projects or their Directors; project
+  facts come from the registry.
+
+### 2. Universal Skills & Evolution (requirement, gradual)
+
+- The existing Skills Engine, Outcome Ledger, Skill Passport and Evolution Engine (Luna Intelligence L13–L17, Crow's
+  Skills V1/V1.1) are extended **gradually** to every Director.
+- **Shared and specialised skills:** a shared skill (for example planning, evidence citation, report writing) is
+  written once and selected by any Director; a specialised skill belongs to one Director or project.
+- **Preserved as they are:** deterministic skill selection, deterministic validators and evaluation, owner approval
+  gates for every skill change (no automatic skill modification), and privacy boundaries (Dave's and Mike's private
+  data never enter shared skills, evaluations or the public repository).
+- **Not a prerequisite for A3.** The project engine works with the skills each Director has today; adoption proceeds
+  Director by Director, each behind its own owner decision.
+
+### 3. Keep implementation focused
+
+Order of work:
+1. **Complete the Authority System and the Registry prerequisites:** A1.R2 (plan check reads the registry), the
+   owner's A1.8 activation and legacy drain, A1.9, and the remaining A1.R* consumers needed by the steps below.
+2. **Protected Kernel (K) and Alex-lite (AL).**
+3. **A2 Evidence Discovery and the A3 Autonomous Project Engine**, proven end to end on the two benchmarks.
+
+Rules:
+- **Real end-to-end autonomous project development comes before more infrastructure.** A component is built when a
+  benchmark step needs it, not in advance.
+- **Deferred until needed:** advanced dashboards, the Director Factory (F), the Creative Studio, and full Skills and
+  Evolution adoption across all Directors.
+- **Avoid overengineering:** no duplicate engines, no abstractions without a second real consumer; prefer extending
+  an existing component (Mission Engine, contracts, registry, memory, skills) over adding a new one.
+
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) implemented, installed inactive by design, not applied; A1.9 planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) implemented, installed inactive by design, not applied; A1.9 planned; registry consumers: A1.R1 (engine project lists) merged (#396) and deployed, A1.R2 (SQL plan check) in review (#397) |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
-| 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
+| 5 | A2+A3 | Bounded Evidence Discovery and the Universal Autonomous Project Engine (benchmarks: Pokémon Echoes full game, Listening Mirror Reflections) | A1, K (AL as consumer) | design only |
 | 6 | D | Trusted deployment, health checks and rollback | K, A3 | design only |
 | 7 | F | Director Factory and village-wide capability integration (formerly A4) | A1 registry, A3, D | design only |
 
@@ -817,9 +878,16 @@ maintenance plans.
 
 **Rollback.** Turn the flag OFF. The A0 reader context still works, and maintenance never depended on it.
 
-## A3 — Autonomous Execution Loop across Luna and Joey (not implemented)
+## A3 — Universal Autonomous Project Engine (not implemented)
 
-**Purpose.** Close the loop for both coding Directors on the existing Mission Engine:
+A3 is the shared project engine described under *Architectural principle* above: one engine for every Director,
+coding and non-coding, with durable roadmaps, milestones, backlogs, dependencies, bounded standing authorisation,
+autonomous task selection, delegation, verification and recovery. Pokémon Echoes full-game development and Listening
+Mirror Reflections are its acceptance benchmarks. Its first increment is the execution loop below, for the two coding
+Directors; non-coding Directors join through the same engine with their own capabilities (F), not through a separate
+one.
+
+**First increment: the execution loop.** Close the loop for both coding Directors on the existing Mission Engine:
 1. a finding or request;
 2. a bounded plan;
 3. the Developer's fix;
@@ -853,6 +921,13 @@ explicit go-ahead, which is a new owner-message basis.
 
 **Security invariants.** Invariants 1–6. Merge still requires the owner's auto-merge switch and a verified exact
 head.
+
+**Project-engine acceptance (after the first increment).**
+- **Pokémon Echoes:** the owner approves a full-game roadmap (milestones and their boundaries) once; Joey then selects,
+  delegates and verifies the tasks of each approved milestone without per-task approval, reports progress from server
+  records, and returns to the owner only at milestone boundaries, on a boundary change or on `needs_you`.
+- **Reflections:** the same engine carries discovery, the approved design and the phased implementation PRs.
+- Neither benchmark has project-specific code in the engine.
 
 **Rollout.**
 1. Joey first: pokemon routines and explicit requests.
@@ -984,6 +1059,8 @@ deploy.
 
 ## F — Director Factory (design only; step 7)
 
+*Deferred until needed* (see *Keep implementation focused*): built only after the A3 benchmarks run end to end.
+
 **Purpose.** "I need a Director for procurement" becomes a configuration PR, not a custom project.
 
 **The Factory produces a PR, never a runtime change.** The PR contains:
@@ -1001,6 +1078,8 @@ enables each one separately. Characters and workshops are generated as a separat
 integration work. The Factory cannot configure them.
 
 ### Creative Studio (future, within the Director Factory; not designed in detail, not implemented)
+
+*Deferred until needed*, together with the Factory.
 
 **Purpose.** Directors and their worlds look like one Paperworld. The Creative Studio is the Factory's visual workshop:
 it produces and maintains the assets a Director needs (character, workshop, icons, scene pieces) from one shared
