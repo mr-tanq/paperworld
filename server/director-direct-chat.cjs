@@ -19,7 +19,7 @@ const {createOutcomeLedger}=require('./skills/outcome-ledger.cjs');
 // Luna Intelligence Stage 2 (L15/L16): Luna's own turns in the same ledger, with deterministic validators (OFF by default).
 const {createLunaOutcomes,facts:lunaFacts}=require('./luna/luna-outcomes.cjs');
 const {createDirectorThreadRecall}=require('./director-thread-recall.cjs');
-const {createDirectorReplyPersistence}=require('./director-reply-persistence.cjs');
+const {createDirectorReplyPersistence,fitsReply}=require('./director-reply-persistence.cjs');
 const {buildReferenceDossier}=require('./crow-reference-dossier.cjs');
 const {createDaveCalendar,formatDaveCalendar}=require('./dave-training-store.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
@@ -27,7 +27,7 @@ const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigation
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 // Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
 const A1=require('./authority/a1-contracts.cjs');
-const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId}=require('./authority/owner-proposals.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId,readOfferLine,offerLinePrompt}=require('./authority/owner-proposals.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
 const CODING=new Set(['listening-director','pokemon-director']);
@@ -200,7 +200,14 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    const luna=isLuna?lunaSkills(review?'investigation-review':'chat'):null;
    const {text:basePrompt}=directorContext.directChat({agentId,profile,canDelegate,replyLanguage:data.replyLanguage,
     crow,luna,memoryText:context,dossier,portfolio,calendarPrompt,previous,message:data.message});
-   const prompt=basePrompt+investigationPrompt(research)+(canDelegate?maintenancePrompt(source):'');
+   // Hotfix (Self benchmark): when no work can start in this turn but the server could issue a proposal for this
+   // request, the same turn is told it may end with one structured proposal line (no extra model call).
+   let mayPropose=false;
+   if(CODING.has(agentId)&&!confirmation&&!canDelegate){
+    try{mayPropose=proposals.mayPropose({directorId:agentId,source:data.message,sourceRequestId:data.requestId})===true}catch(_){mayPropose=false}
+   }
+   const prompt=basePrompt+investigationPrompt(research)+(canDelegate?maintenancePrompt(source):'')+
+    (mayPropose?offerLinePrompt(agentId):'');
    if(crow)run=runs.start({ownerId,directorId:agentId,surface:'chat',requestKey:data.requestId,crow,model:priced[0].id,prompt,brief:data.message});
    // L15: Luna's own reply turn (a no-op unless PAPERWORLD_LUNA_OUTCOMES=on).
    if(luna)lunaRun=outcomes.begin({ownerId,surface:review?'investigation-review':'chat',requestKey:review?research.missionId:data.requestId,model:priced[0].id,prompt,brief:research?.goal||data.message,luna});
@@ -213,6 +220,9 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    stage='model_reply';
    const reply=await session.sendAndWait({prompt});
    let content=reply?.data?.content;
+   // The structured proposal line is never shown as text; its task is used only when this turn was allowed to write it.
+   const structured=readOfferLine(content);
+   if(structured.present)content=structured.text;
    if(typeof content!=='string'||!content.trim()){run?.finish('failed',{errorCode:'empty_director_reply'});run?.link({persisted:false});
     lunaRun?.fail('empty_director_reply');lunaRun?.link({persisted:false});return deny(502,'empty_director_reply')}
    // L15: the reply turn ends here. Settle and close it BEFORE any task-specification turn in the same session, so
@@ -282,7 +292,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    let proposal=null;
    if(CODING.has(agentId)&&!confirmation&&!(taskMission&&taskMission.mode!=='read_only')){
     try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:agentId,sourceRequestId:data.requestId,
-     source:data.message,reply:content,available:()=>intake.available()})}catch(_){proposal=null}
+     source:data.message,reply:content,available:()=>intake.available(),
+     proposed:mayPropose&&!markerPresent?structured.task:null})}catch(_){proposal=null}
    }
    // L16: Luna's reply against what the SERVER knows happened in this request (nothing is executed by a reply;
    // only a planned or queued task exists after a successful hand-off).
@@ -300,7 +311,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // A1.4: the notice is added only once the proposal bound to exactly this stored text is published; the proposal
    // becomes confirmable only after that text is saved. Any failure leaves the owner with a truthful reply.
    const plain=content.trim();
-   const offered=await proposals.offer(proposal,plain,text=>text.trim());
+   const offered=await proposals.offer(proposal,plain,text=>text.trim(),text=>fitsReply(agentId,text));
    proposal=offered.proposal;content=offered.text;
    try{
     persisted=await persistence.save({token,ownerId,agentId,

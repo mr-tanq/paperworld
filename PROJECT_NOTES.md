@@ -2196,7 +2196,7 @@ Findings:
   asset generation, validation, integration through the Factory PR; no paid API without the owner's budget).
 - Installed in production with A1.3 (v2 applied with the binding columns). Inert until A1.4 writers are activated.
 
-**Shared Autonomy A1.4: Director integration (implemented behind flags, all off; A1.4 SQL not applied, not deployed).**
+**Shared Autonomy A1.4: Director integration (status 2026-12-05: deployed, both flags on; read-only benchmark passed).**
 - Luna and Joey owner messages (direct chat, Matt delegation, Luna's read-only investigations) dual-write
   `policy.authority` (v1, still enforced) and `policy.contract` (v2). A contract mission is inserted as a draft, the
   server checks the row it read back against the authenticated owner and the exact request id (`verifyBinding`), the
@@ -2237,8 +2237,8 @@ Findings:
     partial or mistyped confirmation records; NULL kind; missing or JSON-null mission fields); both holes reproduced
     against the previous SQL and regression-tested. A retry/redo carrying a confirmation needs an existing parent of
     the same owner; retries without one are unchanged.
-- Production state: A1.3 and A1.3.1 SQL are installed in production. The A1.4 SQL is not applied, nothing is
-  deployed, all flags are off.
+- Production state at merge time: A1.3 and A1.3.1 SQL installed; A1.4 not yet deployed. Current (owner,
+  2026-12-05): A1.4 and A1.5 deployed, `PAPERWORLD_A1_CONTRACTS` and `PAPERWORLD_A1_CONFIRMATIONS` on.
 - Deployment dependencies and activation order (owner only): the runbook "A1.4 deployment and activation runbook" in
   docs/SHARED_AUTONOMY_A1_PLAN.md. In short:
   1. prerequisites already in production: missions v5, agent messages, A0 v1 guard, A1.3/A1.3.1 registry and v2
@@ -2252,7 +2252,27 @@ Findings:
      with mission_required);
   6. PAPERWORLD_A1_CONFIRMATIONS=on on Render. Rollback: unset in reverse order.
 
-**Shared Autonomy A1.5: Retry and redo authority inheritance (implemented; nothing deployed, flags off).**
+**Shared Autonomy A1.4 hotfix: structured proposals in the existing model turn (PR #392; not deployed; production flags already on).**
+- Production acceptance 2026-12-05: Authority Contract v2 read-only checks passed. The Self benchmark failed: Luna
+  wrote a detailed Developer task but said the owner must create it manually; owner turn recorded, zero proposals.
+- Root cause: proposals needed a question-shaped regex match (detectOffer); the Director prompt said only what she
+  cannot execute, never that the server can prepare a pending proposal.
+- Fix (server/authority/owner-proposals.cjs): `mayPropose` (server decision exists, confirmations on) adds
+  `offerLinePrompt` to the SAME turn (direct chat and Matt delegation); `readOfferLine` strips every
+  `PAPERWORLD_OFFER` line and accepts exactly one final `{"task":"…"}` (12–300 chars, the installed offer constraint); `prepare({proposed})` uses it only
+  as the description; the notice quotes the exact task. Decision, restrictions, binding, persistence, expiry, single
+  use and next-message semantics unchanged. Distinct from the dormant A1.2 `PAPERWORLD_INTENT` reader (still unwired).
+- Tests: tests/a1-director-integration.test.cjs (+4 offline); tests/integration/director-integration-postgres.cjs
+  (+4 on PostgreSQL, including the exact production request and a production-shaped reply, synthetic text). The new
+  PostgreSQL tests fail on the previous code; 14 mutations caught. No extra model call, no deployment, no migration.
+- Review of #392: TASK_MAX aligned to the installed `offer` constraint (300). Reply + notice are fitted with the real
+  persistence checks (`fitsReply` exported by director-reply-persistence.cjs (2000) and matt-conversation-persistence.cjs
+  (Matt envelope: text 5500, stored 6000; encode would otherwise clip silently)): the notice and the exact proposal are
+  never cut; a longer reply is shortened at a word boundary with a visible marker; if nothing fits, no proposal. Tests
+  at both boundaries with the real persistence on PostgreSQL (300/301-character task; reply at the limit, one over and
+  far over, direct and through Matt) and offline; 6 more mutations caught.
+
+**Shared Autonomy A1.5: Retry and redo authority inheritance (merged #391; status 2026-12-05: deployed).**
 - Status at start: A1.4 merged (PR #390); A1.3 and A1.3.1 SQL installed in production; A1.4 SQL not applied; all
   flags off.
 - Audit: the automatic retry (`queueRetry` in paperworld-task-dispatch, from fail(), trusted verification, merge

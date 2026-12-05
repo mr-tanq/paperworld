@@ -28,9 +28,9 @@ const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 // Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
 const A1=require('./authority/a1-contracts.cjs');
-const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId}=require('./authority/owner-proposals.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId,readOfferLine,offerLinePrompt}=require('./authority/owner-proposals.cjs');
 const {encode:encodeMattMessage}=require('../js/matt-history.js');
-const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
+const {createMattPersistence,fitsReply:fitsMattReply}=require('./matt-conversation-persistence.cjs');
 const {makeTeamHandoffLedger}=require('./team-handoff-ledger-v5.cjs');
 const {makeMattTeamSnapshot,teamSummary,asksAboutVillage}=require('./matt-team-snapshot.cjs');
 const ORIGIN='https://mr-tanq.github.io';
@@ -390,7 +390,13 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     memoryText:formatDirectorMemory(memory),consultText:consultPrompt,
     dossier:route==='studio-director'?buildReferenceDossier(data.message,{memoryText:memory.text}).text:'',
     dialogue,message:data.message});
-   const directorPrompt=baseDirectorPrompt+investigationPrompt(research);
+   // Hotfix (Self benchmark): the Director's analysis turn may end with one structured proposal line when the server
+   // could issue a proposal for this request (no extra model call).
+   let mayPropose=false;
+   if(['listening-director','pokemon-director'].includes(route)&&!confirmation){
+    try{mayPropose=proposals.mayPropose({directorId:route,source:data.message,sourceRequestId:data.requestId})===true}catch(_){mayPropose=false}
+   }
+   const directorPrompt=baseDirectorPrompt+investigationPrompt(research)+(mayPropose?offerLinePrompt(route):'');
    const crowRun=crow?runs.start({ownerId,directorId:route,surface:'delegation',requestKey:data.requestId,crow,model,prompt:directorPrompt,brief:data.message}):null;
    crowRunRef=crowRun;
    // The owner sees Luna's evidence review verbatim. Ordinary delegation still surfaces Matt's summary.
@@ -399,6 +405,10 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    let report;
    try{report=await turn(route,directorPrompt,crowRun||(lunaRun?.enabled?lunaRun:null));crowRun?.finish('succeeded');lunaRun?.done()}
    catch(e){crowRun?.finish('failed',{errorCode:stage});lunaRun?.fail(stage);throw e}
+   // The structured line never reaches Matt or the owner as text.
+   const structured=readOfferLine(report);
+   if(structured.present)report=structured.text;
+   const proposed=mayPropose?structured.task:null;
    // Validate Luna's own report against the evidence the server supplied to that turn.
    lunaRun?.check({text:report,facts:research?lunaFacts.executionReview(research):lunaFacts.report()});
    if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
@@ -406,7 +416,10 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    let snapshotText='Current team information is unavailable. Do not guess progress.';
    try{snapshotText=JSON.stringify(await teamView.load(ownerId))}catch(_){}
    const summary=review?report:await turn('matt',directorContext.mattSummary({route,director,replyLanguage:data.replyLanguage,
-    dialogue,snapshotText,message:data.message,report}).text+investigationPrompt(research));
+    dialogue,snapshotText,message:data.message,report}).text+investigationPrompt(research)+
+    (proposed?'\nThe Director recommended a Developer task. The server shows the owner, under your reply, the exact task '+
+     'and how to confirm it. Do not tell the owner to create it manually or to repeat the request, and do not say it '+
+     'has started.':''));
    // For Crow, its own response is the source of truth. A second Matt
    // paraphrase can misstate whether Crow worked, confuse Director names or
    // truncate a structured song. Do not surface that paraphrase to the owner.
@@ -416,10 +429,10 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    let proposal=null;const plain=final;
    if(['listening-director','pokemon-director'].includes(route)){
     try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
-     source:data.message,reply:final,available:()=>codingIntake.available()})}catch(_){proposal=null}
+     source:data.message,reply:final,available:()=>codingIntake.available(),proposed})}catch(_){proposal=null}
     // A1.4: the notice is added only once the proposal bound to exactly the stored message is published; the
     // proposal becomes confirmable only after that message is saved. Any failure leaves a truthful reply.
-    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text));
+    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text),text=>fitsMattReply(route,text));
     proposal=offered.proposal;final=offered.text;
    }
    const userFacing=route==='studio-director'?report:final;
