@@ -5,7 +5,10 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const {makeMattTaskIntake}=require('../server/v5-matt-task-intake.cjs');
 const {makeDirectorChat,CONSENT}=require('../server/director-direct-chat.cjs');
 const X=require('../server/luna/execution.cjs');
-const {taskWritesAllowed,trustedRoutine,ownerAuthority,lunaMode,requestRestrictions}=X;
+const {trustedRoutine,ownerAuthority,lunaMode,requestRestrictions}=X;
+// A1.8: these rows carry no contract; the production reader applies the A0 rules to them only because the database
+// classified them as legacy (inserted before the cut-over).
+const taskWritesAllowed=m=>X.taskWritesAllowed({...m,authority_era:'legacy'});
 const OWNER='11111111-1111-4111-8111-111111111111',THREAD='22222222-2222-4222-8222-222222222222';
 const REQUEST='33333333-3333-4333-8333-333333333333',MATT='44444444-4444-4444-8444-444444444444';
 const LUNA='listening-director',JOEY='pokemon-director';

@@ -2,11 +2,17 @@
  * No unattended work, scheduling, AI calls, billing, or GitHub writes here.
  */
 'use strict';
-const {taskWritesAllowed,trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
-const {inheritPolicy,sameMissionRow,resumableMission,buildDraftContract}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
+const {trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+// A1.8: the one execution-authority reader (contracts through authorize(); legacy rows only when the database
+// classified them as legacy) and the database's answer about new legacy descendants.
+const {taskWritesAllowed,legacyDescendantAllowed,hasContract}=require('../supabase/functions/paperworld-task-dispatch/execution-authority.mjs');
+const {inheritPolicy,sameMissionRow,resumableMission,buildDraftContract,buildPrivateContract}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
 // A1.7: an owner draft of a coding project carries a non-executable v2 contract (basis owner_draft, writes:false).
 // It is never attested, planned or queued: real work is a separate mission from the normal planning intake.
 const DRAFT_DIRECTORS=Object.freeze({listening:'listening-director',pokemon:'pokemon-director'});
+// A1.8: a draft of a Director without an engine project (Studio, Wellbeing) carries a PRIVATE contract (no repository,
+// no writes, zero files): never attested, planned, queued, simulated or piloted.
+const PRIVATE_DIRECTORS=Object.freeze({studio:'studio-director',wellbeing:'wellbeing-director'});
 // The simulation and the Copilot pilot predate contracts: they never queue a contract mission of any basis.
 const contractRefusal=policy=>!policy||typeof policy!=='object'||!Object.hasOwn(policy,'contract')?null:
  policy.contract?.provenance?.basis==='owner_draft'?'owner_draft_not_executable':'contract_mission_not_executable';
@@ -34,6 +40,17 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
   const rows=await response.json();
   if(!Array.isArray(rows))throw Error('autonomous_store_invalid_reply');
   return rows;
+ }
+ // A1.8: the database's answer about the cut-over ({active, cutoverAt}); null when it cannot be read (fail closed).
+ async function cutoverState(){
+  if(!configured)return null;
+  try{
+   const response=await fetcher(BASE+'/rest/v1/rpc/paperworld_v5_authority_cutover_state',{
+    method:'POST',redirect:'error',signal:AbortSignal.timeout(8000),
+    headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),
+     Accept:'application/json','Content-Type':'application/json'},body:'{}'});
+   return response?.ok?await response.json():null;
+  }catch(_){return null}
  }
  async function handle({headers={},body,action}={}){
   const deny=(status,error)=>({status,body:{error}});
@@ -76,7 +93,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     }}};
    }
    if(action==='list'){
-    const qs=new URLSearchParams({select:'id,project_id,goal,status,policy,spec,report,last_error,created_at,updated_at',
+    const qs=new URLSearchParams({select:'id,owner_id,project_id,goal,status,policy,spec,report,last_error,created_at,updated_at,authority_era',
      owner_id:'eq.'+ownerId,thread_id:'eq.'+input.threadId,
      order:'created_at.desc',limit:'20'});
     const rows=await query('GET','paperworld_autonomous_missions_v5?'+qs);
@@ -131,7 +148,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
    if(action==='redo'){
     if(Object.keys(input).sort().join(',')!=='missionId,threadId'||!UUID.test(input.missionId||''))
      return deny(400,'invalid_mission');
-    const qs=new URLSearchParams({select:'id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error',
+    const qs=new URLSearchParams({select:'id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,authority_era',
      id:'eq.'+input.missionId,owner_id:'eq.'+ownerId,thread_id:'eq.'+input.threadId,limit:'1'});
     const [orig]=await query('GET','paperworld_autonomous_missions_v5?'+qs);
     if(!orig||orig.engine!=='v1'||!['listening','pokemon'].includes(orig.project_id)||
@@ -157,6 +174,11 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
       {lunaExecution:'ci_repair',initiativeKey,initiativeWorkflow,initiativeRun}:{}),redoOf:orig.id}})}
     catch(_){return deny(409,'redo_authority_invalid')}
     const row={id,owner_id:ownerId,thread_id:input.threadId,project_id:orig.project_id,goal:orig.goal,policy};
+    // A1.8: a redo of a legacy (contract-less) mission is a new legacy row: only while the database says the cut-over is
+    // inactive (an unreadable answer refuses; the database refuses the insert as well). An existing redo row resumes.
+    if(!prior&&!hasContract(orig)){
+     if(!legacyDescendantAllowed(await cutoverState()))return deny(409,'legacy_redo_after_cutover');
+    }
     if(!prior){
      // a concurrent tap may insert first: the deterministic id makes it the same row
      try{await query('POST','paperworld_autonomous_missions_v5',{...row,status:'draft'})}
@@ -218,7 +240,10 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
    if(Object.hasOwn(DRAFT_DIRECTORS,spec.projectId)){
     try{policy={...spec.policy,contract:buildDraftContract({directorId:DRAFT_DIRECTORS[spec.projectId],owner:ownerId,mission:spec.id})}}
     catch(_){return deny(400,'invalid_mission')}
-   }
+   }else if(Object.hasOwn(PRIVATE_DIRECTORS,spec.projectId)){
+    try{policy={...spec.policy,contract:buildPrivateContract({directorId:PRIVATE_DIRECTORS[spec.projectId],owner:ownerId,mission:spec.id})}}
+    catch(_){return deny(400,'invalid_mission')}
+   }else return deny(400,'invalid_mission');
    const payload={id:spec.id,owner_id:ownerId,thread_id:input.threadId,
     project_id:spec.projectId,goal:spec.goal,status:'draft',policy};
    const rows=await query('POST','paperworld_autonomous_missions_v5',payload);

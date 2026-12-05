@@ -4,7 +4,9 @@
 // prohibitions, in English, Greek and Greeklish. Offline and synthetic: no AI, no network, no production state.
 const test=require('node:test'),assert=require('node:assert/strict');
 const X=require('../server/luna/execution.cjs');
-const {requestRestrictions,ownerAuthority,lunaMode,taskWritesAllowed,protectSpec}=X;
+const {requestRestrictions,ownerAuthority,lunaMode,protectSpec}=X;
+// A1.8: contract-less rows are read with the A0 rules only when the database classified them as legacy.
+const taskWritesAllowed=m=>X.taskWritesAllowed({...m,authority_era:'legacy'});
 const LUNA='listening-director',JOEY='pokemon-director';
 const decide=message=>{const a=ownerAuthority(message,{directorId:LUNA});const r=requestRestrictions(message);
  return {mode:a.mode,writes:a.writes,paths:[...a.protectedPaths],unresolved:[...r.unresolved],noMerge:a.noMerge===true}};

@@ -74,9 +74,11 @@ test('A1.7 dispatch: a CI initiative with a contract is trusted only when its co
  for(const [label,policy] of [['no writes',{contract:contract({writes:false})}],['other basis',{contract:contract({provenance:{basis:'routine',ref:{initiativeKey:KEY,run:RUN}}})}],
   ['other key',{initiativeKey:'ci:42:'+'b'.repeat(40)}],['other run',{initiativeRun:RUN+'1'}],['other project',{contract:contract({project:'listening'})}],
   ['null',{contract:null}],['string',{contract:'{}'}]])assert.equal(taskWritesAllowed(mission(policy)),false,label);
- // legacy initiatives (no contract key) keep the pre-A1.7 reading
+ // legacy initiatives (no contract key) keep the pre-A1.7 reading, when the database classified them as legacy (A1.8)
  const legacy=mission();delete legacy.policy.contract;
- assert.equal(taskWritesAllowed(legacy),true);
+ assert.equal(taskWritesAllowed({...legacy,authority_era:'legacy'}),true);
+ assert.equal(taskWritesAllowed(legacy),false,'A1.8: no contract and no legacy era: refused');
+ assert.equal(taskWritesAllowed({...legacy,authority_era:'contract'}),false,'A1.8: a contract-era row without a contract: refused');
 });
 
 test('A1.7 SQL: the finding writer is the L8 writer plus its contract; the initiative boundary re-reads the switch',()=>{

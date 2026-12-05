@@ -45,13 +45,16 @@ test('All four Directors can save private mission drafts with zero authorization
   assert.equal(r.status,'draft');
   assert.equal(r.policy.maxAiCalls,0);
   assert.deepEqual(r.policy.permissions,[]);
-  // A1.7: coding projects get a non-executable owner_draft contract; Studio and Wellbeing have no repository and none
-  if(['listening','pokemon'].includes(r.project_id)){
-   assert.deepEqual([r.policy.contract.provenance.basis,r.policy.contract.writes,r.policy.contract.mode,r.policy.contract.capabilities],
-    ['owner_draft',false,'conversation',[]]);
-   assert.deepEqual(r.policy.contract.provenance.ref,{missionId:r.id});assert.equal(r.policy.contract.subject.mission,r.id);
-   assert.equal(r.policy.contract.boundaries.merge,'never');assert.equal(r.policy.authority,undefined);
-  }else assert.equal(r.policy.contract,undefined);
+  // A1.7: coding projects get a non-executable owner_draft contract. A1.8: Studio and Wellbeing (no repository) get a
+  // PRIVATE owner_draft contract (no repository, zero files), never an exemption
+  assert.deepEqual([r.policy.contract.provenance.basis,r.policy.contract.writes,r.policy.contract.mode,r.policy.contract.capabilities],
+   ['owner_draft',false,'conversation',[]]);
+  assert.deepEqual(r.policy.contract.provenance.ref,{missionId:r.id});assert.equal(r.policy.contract.subject.mission,r.id);
+  assert.equal(r.policy.contract.boundaries.merge,'never');assert.equal(r.policy.authority,undefined);
+  if(['studio','wellbeing'].includes(r.project_id)){
+   assert.deepEqual([r.policy.contract.director,r.policy.contract.project,r.policy.contract.repository,r.policy.contract.boundaries.maxFiles],
+    [r.project_id+'-director',r.project_id,null,0]);
+  }
  }
  const list=await api.handle({headers:HEADERS,action:'list',body:body({})});
  assert.equal(list.status,200);
@@ -82,7 +85,13 @@ test('Owner can authorize a zero-AI simulation only for her own draft',async()=>
  const created=await api.handle({headers:HEADERS,action:'create',body:body({
   projectId:'studio',goal:'Δοκιμή εσωτερικής ουράς'})});
  assert.equal(created.status,201);
- const missionId=created.body.mission.id;
+ // A1.8: a new Studio draft carries a private (never executable) contract: no simulation
+ const refused=await api.handle({headers:HEADERS,action:'simulate',body:body({missionId:created.body.mission.id})});
+ assert.deepEqual([refused.status,refused.body.error],[409,'owner_draft_not_executable']);
+ // a legacy draft written before the cut-over (no contract) keeps the zero-AI simulation
+ const missionId='33333333-3333-4333-8333-333333333333';
+ records.length=0;records.push({id:missionId,owner_id:OWNER,thread_id:THREAD,project_id:'studio',goal:'Δοκιμή εσωτερικής ουράς',
+  status:'draft',policy:{maxSteps:4,maxAiCalls:0,maxAttempts:2,permissions:[],additionalSpendUsd:0,noAutoMerge:true,noAutoDeploy:true}});
  const queued=await api.handle({headers:HEADERS,action:'simulate',
   body:body({missionId})});
  assert.equal(queued.status,200);

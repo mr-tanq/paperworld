@@ -6,7 +6,10 @@
 'use strict';
 const {createRepoReader}=require('./listening-repo-reader.cjs');
 const {listeningCategory}=require('./v5-source-fact-worker.cjs');
-const {taskWritesAllowed,ownerAuthority}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {ownerAuthority}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+// A1.8: a replayed request is read through the one execution-authority reader (contract via authorize(); a legacy row
+// only when the database classified it as legacy).
+const {taskWritesAllowed}=require('../supabase/functions/paperworld-task-dispatch/execution-authority.mjs');
 const {diagnosticKinds,maintenancePlan,protectSpec}=require('./luna/execution.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
@@ -214,7 +217,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   const same=row=>row&&row.owner_id===ownerId&&row.thread_id===threadId&&row.project_id===projectId&&row.goal===message&&
    A1.sameStoredContract(row.policy,expected);
   let created=null;
-  const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
+  const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report,authority_era';
   const lookup=async()=>{
    const rows=await query('paperworld_autonomous_missions_v5?'+
     scope+'&id=eq.'+requestId+'&limit=1');

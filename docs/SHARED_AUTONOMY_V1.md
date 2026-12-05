@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) implemented, not applied; A1.8+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) implemented, installed inactive by design, not applied; A1.9 planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -734,7 +734,7 @@ byte-identical, rows without a contract unchanged.
 - Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the owner's controller settings).
 - Rollout, check and rollback: "A1.6 — Routines write v2" in `SHARED_AUTONOMY_A1_PLAN.md`.
 
-### A1.7 — CI initiatives, Luna finding tasks and owner drafts write their own v2 contract (implemented; not applied)
+### A1.7 — CI initiatives, Luna finding tasks and owner drafts write their own v2 contract (merged #394, deployed)
 
 - **CI initiatives** (`paperworld-watch`) write their own budget and a `ci_initiative` contract (`ref {initiativeKey,
   run}`, registry engine set, `.github/` protected, `merge: owner_switch`, `deploy: never`, spend 0). The latest
@@ -751,6 +751,20 @@ byte-identical, rows without a contract unchanged.
 - The dispatch trusts a CI contract only when it names exactly the row's run, and reads protected paths and the merge
   boundary from the row's own contract when there is no owner authority.
 - Rollout, check and rollback: "A1.7" in `SHARED_AUTONOMY_A1_PLAN.md`.
+
+### A1.8 — Authority cut-over (implemented; not applied; activation is a separate owner step)
+
+- Each mission row gets a **trusted era** from the database: `authority_inserted_at` (`clock_timestamp()`) and
+  `authority_era` (`legacy` before the cut-over, `contract` after it), set by a trigger, immutable, never chosen by a
+  writer. `created_at` is never trusted. A missing switch refuses every insert (fail closed).
+- After activation, every new row needs `policy.contract`. Studio and Wellbeing drafts and reminders carry a private,
+  never-executable contract (no exemptions).
+- One reader, `executionDecision()`, decides at every execution boundary (dispatch steps, recovery, retry, redo,
+  intake, list): contracts through `authorize()` for the boundary's capability; the A0 rules only for `legacy` rows.
+- Existing legacy rows keep running; after activation they get no automatic retry and no redo. The read-only view
+  `paperworld_authority_legacy_open_v1` counts them for A1.9.
+- Installation and activation are separate. Prerequisites, activation, rollback and the writer inventory: "A1.8" in
+  `SHARED_AUTONOMY_A1_PLAN.md`.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

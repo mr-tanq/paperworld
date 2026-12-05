@@ -38,6 +38,9 @@
 --     contract can never be pointed at a contract parent afterwards.
 --  8. (A1.7) a luna_finding contract (writes:false) marks a Luna finding task: draft, planned or cancelled only, and
 --     never executable, even with an attestation; the planner's engine v1 and object spec are its plan, not a grant.
+--  9. (A1.8) a PRIVATE contract (a Director without an engine project: Studio, Wellbeing; repository null, no writes,
+--     no capability, zero files) records an owner draft or a routine reminder: inert statuses only, no engine, no spec,
+--     never attested, never executable.
 -- Every condition fails closed: a NULL (a missing field) refuses. Errors use errcode 23514 and 'execution_contract_*'.
 --
 -- ROLLBACK: never a bare "drop trigger". Apply sql/paperworld_execution_authority_v2_rollback.sql: it refuses while
@@ -123,7 +126,35 @@ begin
  if (jsonb_typeof(c->'director')='string') is not true then return 'director_unknown'; end if;
  select * into d from public.paperworld_directors_v1 where id=c->>'director';
  if not found then return 'director_unknown'; end if;
- if d.project_id is null then return 'director_without_project'; end if;
+ -- A1.8: a PRIVATE contract. A Director without an engine project (Studio: Crow, Wellbeing: Dave) records the owner's
+ -- draft or a routine reminder under a contract that is non-executable by its shape: no repository, conversation mode,
+ -- no writes, no capability, no protected path, zero files, never merge or deploy, no spend; basis owner_draft or
+ -- routine only. The project comes from this fixed map (the JS registry's legacyProject), never from the contract.
+ if d.project_id is null then
+  if (p_project=case d.id when 'studio-director' then 'studio' when 'wellbeing-director' then 'wellbeing' end
+   and jsonb_typeof(c->'project')='string' and c->>'project'=p_project and c->'repository'='null'::jsonb) is not true
+   then return 'director_without_project'; end if;
+  if (c->'mode'='"conversation"'::jsonb and c->'writes'='false'::jsonb and c->'capabilities'='[]'::jsonb
+   and c->'protectedPaths'='[]'::jsonb and not (c ? 'finding')
+   and c->'boundaries'='{"maxFiles":0,"merge":"never","deploy":"never","additionalSpendUsd":0}'::jsonb) is not true
+   then return 'private_contract_invalid'; end if;
+  s:=c->'subject';
+  if (jsonb_typeof(s)='object' and (select count(*) from jsonb_object_keys(s))=2 and s ?& array['owner','mission']
+   and jsonb_typeof(s->'owner')='string' and jsonb_typeof(s->'mission')='string'
+   and s->>'owner' ~ uuid_re and s->>'mission' ~ uuid_re) is not true then return 'subject_invalid'; end if;
+  if (lower(s->>'owner')=p_owner::text) is not true then return 'subject_owner_mismatch'; end if;
+  p:=c->'provenance';
+  if (jsonb_typeof(p)='object' and (select count(*) from jsonb_object_keys(p))=2 and p ?& array['basis','ref']
+   and jsonb_typeof(p->'ref')='object' and not exists(select 1 from jsonb_each(p->'ref') e where jsonb_typeof(e.value)<>'string')
+   and case p->>'basis'
+    when 'owner_draft' then (select array_agg(k order by k) from jsonb_object_keys(p->'ref') k)=array['missionId']
+     and p#>>'{ref,missionId}' ~ uuid_re
+    when 'routine' then (select array_agg(k order by k) from jsonb_object_keys(p->'ref') k)=array['routineId','scheduledAt']
+     and p#>>'{ref,routineId}' ~ uuid_re
+     and p#>>'{ref,scheduledAt}' ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$'
+    else false end) is not true then return 'provenance_invalid'; end if;
+  return null;
+ end if;
  if (jsonb_typeof(c->'project')='string' and jsonb_typeof(c->'repository')='string' and c->>'project'=d.project_id
   and c->>'repository'=d.repository and p_project=d.project_id) is not true then return 'project_scope_mismatch'; end if;
  mode:=c->>'mode';
@@ -343,6 +374,12 @@ begin
   if (new.engine is null and new.spec is null) or (new.engine='v1' and jsonb_typeof(new.spec)='object') then return new; end if;
   raise exception 'execution_contract_boundary' using errcode='23514';
  end if;
+ -- A1.8: a private contract (no repository: Studio, Wellbeing) is a record of the owner's draft or reminder only: inert
+ -- statuses, no engine, no spec, never executable, even with an attestation (none can be made: attest refuses it).
+ if c->'repository'='null'::jsonb then
+  if public.paperworld_contract_inert_status_v2(new.status) and new.engine is null and new.spec is null then return new; end if;
+  raise exception 'execution_contract_denied' using errcode='23514';
+ end if;
  -- AUTHORIZATION: an executable contract mission needs an attestation of exactly this contract (an INSERT can only
  -- inherit its attested parent's; see paperworld_execution_contract_attest_v2).
  if not public.paperworld_contract_inert_status_v2(new.status) or new.engine is not null or new.spec is not null then
@@ -435,6 +472,9 @@ begin
  if why is not null then raise exception 'execution_contract_unverified:%',why using errcode='23514'; end if;
  if m.policy ? 'retryOf' or m.policy ? 'redoOf' then
   raise exception 'execution_contract_unverified:inherit_only' using errcode='23514'; end if;
+ -- A1.8: a private contract (Studio, Wellbeing) is never executable, so it is never attested
+ if c->'repository'='null'::jsonb then
+  raise exception 'execution_contract_unverified:not_executable' using errcode='23514'; end if;
  basis:=c#>>'{provenance,basis}'; ref:=c#>'{provenance,ref}';
  if (lower(c#>>'{subject,mission}')=m.id::text) is not true then
   raise exception 'execution_contract_unverified:mission' using errcode='23514'; end if;
