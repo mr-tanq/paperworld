@@ -349,7 +349,9 @@ test('both chat paths use the offer line only within the existing turn and only 
  assert.match(direct,/proposed:mayPropose&&!markerPresent\?structured\.task:null/);
  assert.match(matt,/\(mayPropose\?offerLinePrompt\(route\):''\)/);
  assert.match(matt,/const proposed=mayPropose\?structured\.task:null;/);
- assert.match(matt,/\['listening-director','pokemon-director'\]\.includes\(route\)&&!confirmation\)\{\n\s*try\{mayPropose=proposals\.mayPropose\(/);
+ assert.match(matt,/const CODING=new Set\(CHAT_VIEWS\.codingDirectorIds\);/);
+ assert.deepEqual(require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs').CHAT_VIEWS.codingDirectorIds,['listening-director','pokemon-director']);
+ assert.match(matt,/if\(CODING\.has\(route\)&&!confirmation\)\{\n\s*try\{mayPropose=proposals\.mayPropose\(/);
 });
 
 test('fitReply with the real persistence limits: the notice is never cut; a long reply is shortened visibly or there is no proposal',async()=>{

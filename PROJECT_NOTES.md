@@ -2457,3 +2457,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
   A1.8 installed and inactive (activation is an owner decision once its prerequisites hold, including a review of the
   open legacy missions; no drain needed); A1.6 and A1.7 live acceptance pending; A1.9 planned (requires the legacy
   drain or explicit cancellation).
+
+**Shared Autonomy A1.R3: server chat and delegation registry views (implemented in PR; not deployed).**
+- Central registry declares explicit direct chat, Matt auto/manual routing, consultation, Worker and team status surfaces; registration alone does not enable a surface. All four server consumers use read-only CHAT_VIEWS. Existing prompts, privacy and authorization are preserved by design; synthetic Alex only.
+- R3 parity and adversarial tests added; Director literal ratchet 814 → 770. No SQL, authority, Skills/Evolution, budget, permission, cut-over or production changes. CI pending.

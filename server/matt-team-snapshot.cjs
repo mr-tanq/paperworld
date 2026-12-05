@@ -2,6 +2,10 @@
 /* Read-only, service-role access AFTER authenticated owner/thread verification.
  * Never use model-provided owner IDs or return private wellbeing text.
  */
+const {CHAT_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const PROJECTS=CHAT_VIEWS.snapshotByProject;
+const PROJECT_IDS=Object.keys(PROJECTS);
+const QUESTION_PATTERNS=PROJECT_IDS.map(id=>[id,new RegExp('(?:'+PROJECTS[id].aliases+')')]);
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 // Deterministic, narrowly scoped progress enquiries: no AI or credits needed.
 function asksAboutVillage(message){
@@ -29,17 +33,15 @@ function makeMattTeamSnapshot({fetcher=globalThis.fetch,
   if(!response?.ok)throw Error('team_snapshot_unavailable');
   const result=await response.json();
   if(!result||typeof result!=='object'||!Array.isArray(result.directors)||
-   result.directors.length!==4)throw Error('invalid_team_snapshot');
+   result.directors.length!==PROJECT_IDS.length)throw Error('invalid_team_snapshot');
   // Restrict the model-visible fields to known, bounded, non-sensitive values.
-  const projects=['listening','pokemon','studio','wellbeing'];
   const safe=result.directors.map(d=>{
-   if(!projects.includes(d.projectId)||!Number.isInteger(d.active)||
+   if(!d||!Object.hasOwn(PROJECTS,d.projectId)||!Number.isInteger(d.active)||
     !Number.isInteger(d.attention)||!Array.isArray(d.recent)||
     d.recent.length>3)throw Error('invalid_team_snapshot');
-   return {projectId:d.projectId,name:({
-    listening:'Luna',pokemon:'Joey',studio:'Crow',wellbeing:'Dave'})[d.projectId],
+   return {projectId:d.projectId,name:PROJECTS[d.projectId].name,
     active:d.active,attention:d.attention,
-    recent:d.projectId==='wellbeing'?[]:d.recent.map(m=>({
+    recent:PROJECTS[d.projectId].private?[]:d.recent.map(m=>({
      status:String(m.status||'').slice(0,25),
      goal:String(m.goal||'').slice(0,150),
      updatedAt:String(m.updatedAt||'').slice(0,45),
@@ -49,7 +51,7 @@ function makeMattTeamSnapshot({fetcher=globalThis.fetch,
        ownNewTestPassed:false,applied:false}:null
     }))};
   });
-  if(new Set(safe.map(d=>d.projectId)).size!==4)throw Error('invalid_team_snapshot');
+  if(new Set(safe.map(d=>d.projectId)).size!==PROJECT_IDS.length)throw Error('invalid_team_snapshot');
   return Object.freeze({directors:safe,asOf:String(result.asOf||'').slice(0,45)});
  }});
 }
@@ -57,18 +59,14 @@ function teamSummary(snapshot,question=''){
  if(!snapshot?.directors)return 'Δεν μπορώ να δω αξιόπιστα την πρόοδο αυτή τη στιγμή. Δεν θα μαντέψω τι έκανε η ομάδα.';
  const query=String(question||'').toLocaleLowerCase('el-GR').normalize('NFD')
   .replace(/[\u0300-\u036f]/g,'');
- const named=/(?:luna|listening|ticket|συναυλι)/.test(query)?'listening':
-  /(?:joey|pokemon|ποκεμον)/.test(query)?'pokemon':
-  /(?:crow|wanderer|τραγουδ|μουσικ)/.test(query)?'studio':
-  /(?:dave|wellbeing|υγεια|ασκησ)/.test(query)?'wellbeing':null;
+ const named=QUESTION_PATTERNS.find(([,pattern])=>pattern.test(query))?.[0]??null;
  const selected=named?snapshot.directors.filter(d=>d.projectId===named):
   snapshot.directors;
  if(!selected.length)return 'Δεν βρίσκω ενημέρωση για αυτή την εργασία.';
- const article={listening:'Η',pokemon:'Ο',studio:'Ο',wellbeing:'Ο'};
- const person={listening:'Luna',pokemon:'Joey',studio:'Crow',wellbeing:'Dave'};
  const lines=[];
  for(const d of selected){
-  const name=(article[d.projectId]||'Η')+' '+(person[d.projectId]||'ομάδα');
+  const p=Object.hasOwn(PROJECTS,d.projectId)?PROJECTS[d.projectId]:null;
+  const name=(p?.article||'Η')+' '+(p?.name||'ομάδα');
   const active=Number.isInteger(d.active)?Math.max(0,d.active):0;
   const attention=Number.isInteger(d.attention)?Math.max(0,d.attention):0;
   if(active)lines.push(name+(active===1?

@@ -265,7 +265,8 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // view) and never builds one; the mission API also builds the non-executable PRIVATE draft contract (Studio, Wellbeing).
  // A1.R1: the Director-id literal ratchet (an offline test tool) reads only directors(), the registered ids it counts.
  assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','scripts/director-literal-ratchet.cjs','server/authority/a1-contracts.cjs',
-  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs',
+  'server/authority/owner-proposals.cjs','server/director-direct-chat.cjs','server/matt-delegation.cjs',
+  'server/matt-semantic-router.cjs','server/matt-team-snapshot.cjs','server/v5-autonomous-mission-api.cjs',
   'server/v5-autonomous-policy.cjs','server/v5-task-spec.cjs','supabase/functions/paperworld-task-dispatch/execution-authority.mjs',
   'supabase/functions/paperworld-task-dispatch/github.mjs','supabase/functions/paperworld-task-dispatch/index.mjs',
   'supabase/functions/paperworld-task-dispatch/luna-mode.mjs','supabase/functions/paperworld-watch/index.mjs']);
@@ -273,7 +274,9 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
   /return require\('\.\.\/supabase\/functions\/paperworld-task-dispatch\/capability-registry\.mjs'\)\.directors\(\);/);
  // A1.R1: the engine-list consumers read ONLY the derived views (ENGINE_VIEWS, isEngineProject) from the registry: never
  // check(), executableFor() or a capability, so the migration cannot grant or widen any authority.
- for(const [f,names] of [['server/v5-autonomous-policy.cjs','ENGINE_VIEWS'],['server/v5-task-spec.cjs','ENGINE_VIEWS'],
+ for(const [f,names] of [['server/director-direct-chat.cjs','CHAT_VIEWS'],['server/matt-delegation.cjs','CHAT_VIEWS'],
+  ['server/matt-semantic-router.cjs','CHAT_VIEWS'],['server/matt-team-snapshot.cjs','CHAT_VIEWS'],
+  ['server/v5-autonomous-policy.cjs','ENGINE_VIEWS'],['server/v5-task-spec.cjs','ENGINE_VIEWS'],
   ['server/v5-autonomous-mission-api.cjs','ENGINE_VIEWS,isEngineProject'],
   ['supabase/functions/paperworld-task-dispatch/github.mjs','ENGINE_VIEWS'],
   ['supabase/functions/paperworld-task-dispatch/index.mjs','isEngineProject'],

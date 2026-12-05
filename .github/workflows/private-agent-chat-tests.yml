@@ -100,6 +100,9 @@ on:
       - 'tests/sql/paperworld-a1-r2-plan-task-registry.sql'
       - 'tests/integration/plan-task-registry-postgres.cjs'
       - 'tests/a1-r2-plan-task-registry.test.cjs'
+      - 'tests/a1-r3-chat-registry.test.cjs'
+      - 'tests/fixtures/a1-r3-legacy/**'
+      - 'server/matt-team-snapshot.cjs'
       - 'server/v5-autonomous-policy.cjs'
       - 'server/v5-task-spec.cjs'
       - 'supabase/functions/paperworld-task-dispatch/capability-registry.mjs'
@@ -425,6 +428,7 @@ jobs:
             tests/a1-authority-cutover.test.cjs \
             tests/a1-r1-registry-consumers.test.cjs \
             tests/a1-r2-plan-task-registry.test.cjs \
+            tests/a1-r3-chat-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \

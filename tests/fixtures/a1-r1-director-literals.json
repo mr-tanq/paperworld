@@ -1,5 +1,5 @@
 {
- "total": 814,
+ "total": 770,
  "files": {
   "server/agent-job-memory.cjs": 2,
   "server/agent-workspace.cjs": 3,
@@ -12,7 +12,7 @@
   "server/director-actions.cjs": 4,
   "server/director-context/composer.cjs": 31,
   "server/director-context/recipes.cjs": 11,
-  "server/director-direct-chat.cjs": 21,
+  "server/director-direct-chat.cjs": 8,
   "server/director-reply-persistence.cjs": 7,
   "server/director-thread-recall.cjs": 6,
   "server/initiative-proposals.cjs": 16,
@@ -24,8 +24,8 @@
   "server/luna/luna-outcomes.cjs": 1,
   "server/luna/luna-skills.cjs": 1,
   "server/luna/validators.cjs": 2,
-  "server/matt-delegation.cjs": 34,
-  "server/matt-semantic-router.cjs": 11,
+  "server/matt-delegation.cjs": 11,
+  "server/matt-semantic-router.cjs": 3,
   "server/matt-worker-delegation.cjs": 6,
   "server/pokemon-worker-delegation.cjs": 3,
   "server/pokemon-worker-handoff.cjs": 2,
