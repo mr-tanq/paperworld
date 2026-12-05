@@ -428,7 +428,7 @@ exact previous policy shape.
 
 ### A1.6 — Routines write v2
 
-**Status: implemented (A1.6 PR); not applied, not deployed.** Planned as: a new SQL file replaces
+**Status: merged (#393) and installed; first scheduled routine acceptance pending.** Planned as: a new SQL file replaces
 `paperworld_v1_stage_routine_draft`; `basis: routine`, `provenance {basis: routine, ref: {routineId, scheduledAt}}`;
 capabilities from the registry; `writes` per the existing `routines_start_work` switch (the standing decision is not asked
 again); `trustedRoutine()` keeps accepting pre-A1 rows. Implemented exactly so.
@@ -515,7 +515,7 @@ stored stay guarded by the v2 trigger and keep working; the dispatch change need
 
 ### A1.7 — CI initiatives, Luna finding tasks and owner drafts write v2
 
-**Status: implemented (A1.7 PR); not applied, not deployed.** Every automatic or owner-visible source now writes its
+**Status: merged (#394) and deployed; live acceptance pending.** Every automatic or owner-visible source now writes its
 **own** contract. No row is ever authorized by copying another row's authorization.
 
 **Production audit before the change (read-only, 2026-12-05).** The installed A0 and v2 guards, `attest_v2`,
@@ -642,7 +642,7 @@ code after them was never reached. Now `paperworld-watch` runs a **bounded recon
   reconciliation, the exact-row check, the GitHub check, the owner check, the window bound, the legacy check, the
   notices) are all caught.
 
-### A1.8 — Authority cut-over (implemented; installed inactive, activation is a separate owner step)
+### A1.8 — Authority cut-over (installed in production, inactive; activation is a separate owner step)
 
 **What it does.** After the owner activates the cut-over, every new mission row must carry `policy.contract` (v2), and
 every execution boundary reads a mission through one reader, `executionDecision()` in
@@ -704,7 +704,8 @@ activation every row is classified `legacy` exactly as before.
   dispatcher's early answer reads the same provenance. Before, such a retry carried no initiative flag and was not held
   to the switch. The lineage and contract of every such row are immutable.
 - **Monitoring.** The read-only view `paperworld_authority_legacy_open_v1` (service role only) counts open legacy
-  rows by project and status, with the oldest and newest insertion times. A1.9 waits for it to reach 0.
+  rows by project and status, with the oldest and newest insertion times. The owner reviews it before activation
+  (activation prerequisite 4); A1.9 waits for it to reach 0, or for the owner to cancel the remaining legacy rows.
 
 **Tests.** `tests/sql/paperworld-a1-8-authority-cutover.sql` (bypass attempts as every role, a disabled or missing guard
 or settings row, timestamp forgery and mutation, private contracts, the view, activation, deactivation, rollback and
@@ -786,7 +787,7 @@ new owner message (its row has `authority_era='contract'`).
 - The uninstall restores the A1.7 initiative standing guard byte for byte as well and removes the integrity check and
   its digests.
 
-### A1.9 — Remove the legacy fallback (after drain)
+### A1.9 — Remove the legacy fallback (after the legacy drain or explicit cancellation)
 
 - **Precondition:** `paperworld_authority_legacy_open_v1` returns 0, or the owner has cancelled the remaining legacy
   rows.
@@ -801,7 +802,7 @@ Each PR moves one group to the registry. It keeps behaviour with parity tests an
 the ratchet: a test that counts Director-id literals outside the registry in `server/`, `js/`, `supabase/`, `scripts/`
 and `sql/`, and fails if the count grows. Order:
 
-1. **R1 — Engine project lists** (a prerequisite for Alex-lite). **Implemented (PR pending review; nothing deployed).**
+1. **R1 — Engine project lists** (a prerequisite for Alex-lite). **Merged (#396) and deployed** (dispatcher, watcher and Render).
    - `v5-autonomous-policy.cjs` `PROJECTS`, `v5-task-spec.cjs` `REGISTRY` and `github.mjs` `PROJECTS`;
    - the mission API redo allowlist `['listening','pokemon']`.
 
@@ -834,7 +835,7 @@ and `sql/`, and fails if the count grows. Order:
      list; the Copilot pilot reply names its one fixed pilot repository.
 2. **R2 — SQL plan check:** `paperworld_v5_plan_task` reads paths, tests and repository from
    `paperworld_directors_v1` (A1.3) instead of literals. This touches a critical function, so it is a separate PR with its
-   own SQL tests. **Implemented (PR pending review; not applied to production).**
+   own SQL tests. **Merged (#397), installed and verified in production.**
 
    What R2 did (`sql/paperworld_v5_plan_task_registry_v1.sql`, rollback `…_rollback.sql`):
    - New table `paperworld_engine_projects_v1` (project → allowed path roots, test ids, test paths), GENERATED from the

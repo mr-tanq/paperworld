@@ -2409,7 +2409,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
 
 **Shared Autonomy A1.R1: registry consumers, engine project lists (implemented; no SQL, nothing deployed or activated).**
 - Production context at start: A1.8 merged and installed, Render live on 3516478, cut-over inactive, 29 open legacy
-  records (untouched; A1.9 stays gated on activation and legacy drain).
+  records (untouched; A1.9 stays gated on activation and on the legacy drain or explicit cancellation).
 - `capability-registry.mjs` derives the engine lists once (`ENGINE_VIEWS`, `isEngineProject`, `engineProject`);
   `build()` is pure and checks the engine project shape; `projects.mjs` (both byte-identical copies) gained `testPaths`.
 - Migrated, behaviour unchanged: `v5-autonomous-policy.cjs` `PROJECTS`/`RESTRICTED`, `v5-task-spec.cjs` `REGISTRY` and
@@ -2435,3 +2435,25 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Tests: SQL side-by-side parity (832 cases, 0 differences besides the hardening), fail closed, constraints, grants,
   rollback; integration with real writers (cut-over off and on); A1.4–A1.8 suites with R2 installed; offline unit test.
 - Ratchet unchanged at 814 (no new literal). Install: apply the R2 file after the current registry SQL; no deploy.
+
+**Roadmap principle: Shared Infrastructure, Specialized Directors (planning only; nothing implemented).**
+- Recorded in `docs/SHARED_AUTONOMY_V1.md` (owner decision, December 2026).
+- A3 becomes the **Universal Autonomous Project Engine**: one engine for every Director (coding and non-coding) with
+  durable roadmaps, milestones, backlogs, dependencies, bounded standing authorisation, autonomous task selection,
+  delegation, verification and recovery. A thin project layer on top of the V5 Mission Engine, Authority Contracts,
+  Capability Registry, Memory and Skills; it creates ordinary missions. The owner approves roadmaps and their
+  boundaries, not every task. Pokémon Echoes full-game development and Listening Mirror Reflections are acceptance
+  benchmarks; no project-specific code paths.
+- **Universal Skills & Evolution:** extend the Skills Engine, Outcome Ledger, Skill Passport and Evolution Engine to all
+  Directors gradually (shared and specialised skills), keeping deterministic selection and evaluation, owner approval
+  gates and privacy boundaries. Not a prerequisite for A3.
+- **Focus:** finish the Authority System and Registry prerequisites (A1.R2 done; A1.8 activation once its prerequisites hold, including a review of the open legacy missions; A1.9
+  after the legacy drain or explicit cancellation), then
+  Protected Kernel and Alex-lite, then A2 and A3. Real end-to-end autonomous project work comes before more
+  infrastructure. Deferred until needed: advanced dashboards, Director Factory, Creative Studio, full Skills/Evolution
+  adoption. No duplicate engines or speculative abstractions; extend existing components.
+- No security boundary, cut-over prerequisite, budget or permission changes.
+- Status update (owner, December 2026): A1.R2 merged (#397), installed and verified in production; A1.R1 deployed;
+  A1.8 installed and inactive (activation is an owner decision once its prerequisites hold, including a review of the
+  open legacy missions; no drain needed); A1.6 and A1.7 live acceptance pending; A1.9 planned (requires the legacy
+  drain or explicit cancellation).
