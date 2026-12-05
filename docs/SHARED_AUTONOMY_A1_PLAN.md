@@ -613,6 +613,35 @@ each fails a test.
 - The v2 rollback (`paperworld_execution_authority_v2_rollback.sql`) is not blocked by planned finding tasks; it is
   still blocked by any executable contract mission.
 
+#### A1.7 review: interrupted initiative recovery
+
+Before this fix a CI initiative interrupted between its steps (insert → attest → plan → queue → notice) was never
+finished: the watcher's daily limit and its handled-workflow cooldown already counted the stored row, so the resume
+code after them was never reached. Now `paperworld-watch` runs a **bounded reconciliation before discovery**:
+
+- **Scope:** at most 4 rows a run (`RECONCILE_LIMIT`), created in the last 24 hours, `initiative=true`, status
+  `draft`, `planned` or in flight (`queued`, `running`, `paused_budget`), only in the initiative projects, oldest first.
+  It runs after the owner's pause check (a paused switch advances nothing).
+- **Exact identity:** the key must be `ci:<workflow>:<40-hex sha>`, the stored run URL must belong to the project's
+  repository and workflow, and the row id must equal the id derived from the key. GitHub must still confirm that exact
+  run (same workflow, same commit, same URL, still failing). The owner must be the project's current owner (latest
+  engine-v1 mission). The watcher then rebuilds the expected row (goal, budget, v2 contract, provenance) and requires
+  an exact match (`sameMissionRow`, or its queued form). Anything else is `initiative_conflict` and the row is left
+  untouched. A row without a contract is reported as `reconcile_legacy` and never advanced.
+- **Authorization and budgets:** the same attest → plan → queue path as new work. The database re-checks the
+  initiatives switch, engine and dispatch at the queue (`paperworld_initiative_standing_v1`), and the queue uses the
+  row's own stored budget. Reconciliation **never inserts**, so the daily limit and cooldown still govern new work, and
+  nothing is re-created after the window.
+- **Truthful, idempotent notices:** the owner hears "gave it to the Developer" only when the work is really queued or
+  in flight. The message id is derived from the mission (`resolution=ignore-duplicates`), so a lost notice is sent
+  once on a later run and never twice.
+- **Tests (real PostgreSQL):** a crash after the insert, after the attestation, after the plan and after the queue
+  (lost notice), each followed by a fresh watcher run (finishes exactly that row, no new discovery, one notice) and an
+  idempotent third run; pause and resume; a tampered goal, contract, budget or plan; another commit or a passing run on
+  GitHub; a row older than the window; a legacy row; a project now owned by someone else. Mutation checks (skip
+  reconciliation, the exact-row check, the GitHub check, the owner check, the window bound, the legacy check, the
+  notices) are all caught.
+
 ### A1.8 — Cut-over: every new row must carry a contract
 
 - **Changes:**
@@ -626,6 +655,31 @@ each fails a test.
   - a pre-cut-over row still follows the A0 fallback;
   - the view counts correctly.
 - **Rollout:** the owner sets the cut-over timestamp when applying the SQL. **Rollback:** clear the timestamp.
+
+#### A1.8 writer inventory (every path that inserts into `paperworld_autonomous_missions_v5`)
+
+Found by searching `server/`, `supabase/`, `js/`, `scripts/` and `sql/` for `POST` and `INSERT` on the table. The
+browser cannot write it (RLS: `authenticated` has `select` only), so every writer runs with the service role. Rows are
+also created by **no** other path: the Copilot pilot and simulation, `paperworld-copilot-dispatch`, `mike-watch`,
+`system-health` and `js/cloud.js` only read or queue existing rows.
+
+| # | Writer (file) | Projects | Contract today | Executable | What A1.8 must do |
+|---|---|---|---|---|---|
+| 1 | Matt task intake, submit (`server/v5-matt-task-intake.cjs`) | listening, pokemon | `owner_message` / `director_route` when the A1.4 contracts flag is on; none when off | yes, after attest | Turn the flag on before the cut-over; refuse when off after it |
+| 2 | Matt intake, investigate (same file) | listening | `owner_message` diagnostic contract when the flag is on; none when off | diagnostics only | Same as 1 |
+| 3 | Mission API create (`server/v5-autonomous-mission-api.cjs`) | listening, pokemon | `owner_draft` (A1.7) | never (`owner_draft_not_executable`) | None for coding projects |
+| 3b | Mission API create | **studio, wellbeing** | **none** (private drafts) | not by the Task Engine (no repository) | Give them an `owner_draft` contract, or exempt non-executable private drafts explicitly; otherwise the cut-over refuses them |
+| 4 | Mission API redo (same file) | listening, pokemon | inherits the original's contract verbatim (A1.5) | as the original | A redo of a pre-cut-over row without a contract is refused (the owner starts a new request) |
+| 5 | Dispatcher automatic retry, `queueRetry` and the sweep (`supabase/functions/paperworld-task-dispatch/index.mjs`) | listening, pokemon | inherits verbatim (A1.5) | as the original | Same as 4: no automatic retry of a legacy row after the cut-over (report to the owner instead) |
+| 6 | Routine writer `paperworld_v1_stage_routine_draft` (`sql/paperworld_routine_contracts_v1.sql`, A1.6; older versions in `paperworld_phase5_routines_do_work.sql`, `paperworld_routine_loop_release_v1.sql` are superseded) | listening, pokemon | `routine` | yes, while the routine is enabled | None |
+| 6b | Same routine writer | **studio, wellbeing** | **none** (review-only or reminder) | never | Give them a non-executable routine contract, or exempt them explicitly |
+| 7 | CI initiatives (`supabase/functions/paperworld-watch/index.mjs`) | listening, pokemon | `ci_initiative` (A1.7) | yes, while initiatives are on | None (reconciliation never inserts) |
+| 8 | Luna finding task `paperworld_luna_create_finding_task_v1` (`sql/paperworld_source_contracts_v1.sql`; L8 version in `paperworld_luna_finding_tasks_v1.sql` is superseded) | listening | `luna_finding` (A1.7) | never queued | None |
+| — | Rollback files (`*_rollback.sql`) | — | restore older writers without contracts | — | Never apply a writer rollback after the cut-over without clearing the timestamp first |
+
+Before the owner sets the cut-over timestamp: rows 1–2 need the contracts flag on, and rows 3b and 6b (the only
+non-coding writers) need a contract or an explicit, tested exemption. A1.8 adds a test that repeats this search and
+fails when a new writer appears that is not in this table.
 
 ### A1.9 — Remove the legacy fallback (after drain)
 

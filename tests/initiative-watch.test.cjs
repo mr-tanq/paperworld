@@ -36,7 +36,10 @@ function fakeDb({missions=[],runs=[run({})],paused=false}){
   if(url.includes('paperworld_agent_messages')){posts.push(JSON.parse(o.body));return {ok:true,status:201,json:async()=>null}}
   if(url.includes('paperworld_autonomous_missions_v5')){
    if(m==='POST'){const b=JSON.parse(o.body);missions.push({...b,created_at:'2026-11-21T06:47:00Z',status:'draft'});return json([b])}
-   if(url.includes('policy-%3E%3Einitiative')||url.includes('policy->>initiative'))return json(missions.filter(x=>x.policy?.initiative));
+   if(url.includes('policy-%3E%3Einitiative')||url.includes('policy->>initiative')){
+    const st=/status=in\.\(([^)]*)\)/.exec(decodeURIComponent(url))?.[1]?.split(',');
+    return json(missions.filter(x=>x.policy?.initiative&&(!st||st.includes(x.status))));
+   }
    if(url.includes('engine=eq.v1'))return json([{owner_id:owner,thread_id:thread,policy:{engine:'v1',retryOf:'x'}}]);
    const id=new URL(url).searchParams.get('id');if(id)return json(missions.filter(x=>'eq.'+x.id===id));
    return json([]);

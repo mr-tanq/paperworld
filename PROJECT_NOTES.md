@@ -2371,7 +2371,14 @@ routine acceptance (the next due slot on a coding project) is still pending.
   planned, queued, simulated or piloted; real work = a separate mission from the normal intake.
 - Dispatch: `trustedInitiativeContract` (exact key, run, project, writes) and `ownerScope` (protected paths and merge
   from the authority or the row's own contract).
-- Tests: tests/sql/paperworld-a1-7-source-contracts.sql, tests/integration/source-contracts-postgres.cjs (8),
+- Review fix (interrupted initiatives): `paperworld-watch` reconciles before discovery, at most 4 rows from the last 24h
+  (draft/planned/in flight): exact key, run, workflow, id, current owner, GitHub still confirms the failing run, exact
+  row match; then the same attest → plan → queue path (database re-checks the switch). Never inserts, so limits and
+  cooldown still govern new work. Notice only when queued/in flight, deterministic id (sent once). Legacy rows:
+  `reconcile_legacy`. Tested: crash after insert, attest, plan and queue, each + a fresh run and a third idempotent run.
+- A1.8 writer inventory: docs/SHARED_AUTONOMY_A1_PLAN.md (A1.8). Non-coding writers without a contract: mission API
+  create and routines for Studio/Wellbeing; the Matt intake needs the contracts flag on before the cut-over.
+- Tests: tests/sql/paperworld-a1-7-source-contracts.sql, tests/integration/source-contracts-postgres.cjs (13),
   tests/a1-source-contracts.test.cjs; A1.3–A1.6 suites updated where they asserted the old behaviour. 13 mutations
   of the new checks are caught.
 - Rollout (owner): re-apply the v2 file, apply `sql/paperworld_source_contracts_v1.sql`, deploy

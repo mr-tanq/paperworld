@@ -65,13 +65,17 @@ const stop=(id,status='needs_you',reason='trusted_verification_failed')=>
 const failure=()=>({workflow:String(100+Math.floor(Math.random()*1e6)),sha:crypto.randomBytes(20).toString('hex'),
  run:String(1+Math.floor(Math.random()*1e9))});
 // GitHub stubbed; everything else is the PostgREST emulator. `on(url)` may run before a database call.
-const githubFor=(f,{on=null,log=[]}={})=>async(url,init)=>{
+const ghRun=f=>({id:Number(f.run),workflow_id:Number(f.workflow),name:'Nightly '+f.workflow,path:'.github/workflows/nightly.yml',
+ head_branch:'main',status:'completed',conclusion:'failure',event:'schedule',head_sha:f.sha,
+ html_url:'https://github.com/mr-tanq/pokemon-echoes/actions/runs/'+f.run,created_at:new Date().toISOString()});
+const githubFor=(f,{on=null,log=[],run={}}={})=>async(url,init)=>{
  const u=String(url);
  if(u.startsWith('https://api.github.com/')){
-  if(u.includes('/actions/runs?'))return Response.json({workflow_runs:[{id:Number(f.run),workflow_id:Number(f.workflow),name:'Nightly '+f.workflow,
-   head_branch:'main',status:'completed',conclusion:'failure',event:'schedule',head_sha:f.sha,
-   html_url:'https://github.com/mr-tanq/pokemon-echoes/actions/runs/'+f.run,created_at:new Date().toISOString()}]});
+  if(u.includes('/actions/runs?'))return Response.json({workflow_runs:[ghRun(f)]});
   if(u.includes('/jobs'))return Response.json({jobs:[]});
+  // a single run (the reconciliation re-reads the stored run)
+  const one=/\/repos\/mr-tanq\/pokemon-echoes\/actions\/runs\/(\d+)$/.exec(u);
+  if(one)return one[1]===f.run?Response.json({...ghRun(f),...run}):Response.json({},{status:404});
   return Response.json({},{status:404});
  }
  log.push(u);
@@ -87,7 +91,8 @@ const watcher=async fetcher=>{
 const clearLimits=()=>psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 "+
  "set created_at=created_at-interval '8 days' where policy->>'initiative'='true'");
 const initiativeId=f=>psql("select public.paperworld_initiative_mission_id_v2('pokemon','ci:"+f.workflow+":"+f.sha+"')");
-const pokemonResult=out=>out.results.find(r=>r.projectId==='pokemon');
+const pokemonResult=out=>out.results.find(r=>r.projectId==='pokemon'&&!r.reconciled);
+const reconciledOf=(out,id)=>out.results.find(r=>r.reconciled&&r.missionId===id);
 const contractMission=async({message='The battle scene freezes, fix it',spec=JOEY_SPEC}={})=>{
  const id=uuid();
  const r=await makeMattTaskIntake({secret:SECRET,enabled:()=>true,contracts:()=>true,fetcher:base}).submit({ownerId:OWNER,threadId:MATT,
@@ -153,7 +158,8 @@ test('concurrent watcher runs create exactly one mission and one notice; a forge
  const id=initiativeId(f);
  assert.equal(Number(psql("select count(*) from public.paperworld_autonomous_missions_v5 where id='"+id+"'")),1);
  assert.equal(row(id).status,'queued');
- const states=runs.map(r=>pokemonResult(r)?.state);
+ // every pokemon result of the three runs (new discovery or the reconciliation of the row another run just wrote)
+ const states=runs.flatMap(r=>r.results.filter(x=>x.projectId==='pokemon').map(x=>x.state));
  assert.equal(states.filter(s=>s==='initiative_queued').length,1,JSON.stringify(states));
  assert.ok(states.every(s=>['initiative_queued','initiative_planned','already_started','plan_refused'].includes(s)),JSON.stringify(states));
  assert.equal(Number(psql("select count(*) from public.paperworld_agent_messages where created_at>='"+before+"' and content like '%Nightly "+f.workflow+"%'")),1,'one notice');
@@ -305,4 +311,97 @@ test('owner drafts: a non-executable contract; real work is a separate mission f
  // Studio and Wellbeing drafts carry no contract (no repository) and stay unexecutable as before
  const studio=await call('create',{projectId:'studio',goal:'Private research'});
  assert.equal(row(studio.body.mission.id).policy.contract,undefined);
+});
+
+// ── A1.7 review: interrupted initiatives are finished by the next run, exactly once ──────────────────────────────
+const noticesFor=f=>Number(psql("select count(*) from public.paperworld_agent_messages where content like '%«Nightly "+f.workflow+"»%'"));
+const initiativesOf=f=>Number(psql("select count(*) from public.paperworld_autonomous_missions_v5 where policy->>'initiativeWorkflow'='"+f.workflow+"'"));
+const createdSince=t=>Number(psql("select count(*) from public.paperworld_autonomous_missions_v5 where policy->>'initiative'='true' and created_at>'"+t+"'"));
+// [stage, the call that "crashes" (the process dies just before it), the state the crash leaves]
+const STAGES=[
+ ['after insert','rpc/paperworld_execution_contract_attest_v2',{status:'draft',attested:false}],
+ ['after attestation','rpc/paperworld_v5_plan_task',{status:'draft',attested:true}],
+ ['after planning','rpc/paperworld_v5_queue_task',{status:'planned',attested:true}],
+ ['after queueing (notice lost)','paperworld_agent_messages',{status:'queued',attested:true}]];
+for(const [stage,crash,left] of STAGES)test('interrupted '+stage+': a fresh run finishes exactly this row, once, with one truthful notice',async()=>{
+ const f=failure();
+ const crashOn=u=>{if(u.includes(crash)&&!u.includes('paperworld-health'))throw Error('process killed')};
+ const first=await (await watcher(githubFor(f,{on:crashOn}))).runOnce();
+ const id=initiativeId(f);
+ assert.ok(['error','initiative_planned','initiative_queued'].includes(pokemonResult(first)?.state),JSON.stringify(first.results));
+ const r0=row(id);
+ assert.equal(r0.status,left.status,stage);assert.equal(!!attestation(id),left.attested,stage);
+ assert.equal(noticesFor(f),0,'no notice before the work is queued (or the notice was lost)');
+ // a fresh invocation: the reconciliation finishes it; discovery creates nothing new (limits and cooldown hold)
+ const t=psql('select now()');
+ const second=await (await watcher(githubFor(f))).runOnce();
+ const rec=reconciledOf(second,id);
+ assert.equal(rec?.state,left.status==='queued'?'already_started':'initiative_queued',JSON.stringify(second.results));
+ assert.equal(pokemonResult(second),undefined,'no new discovery for this Director today');
+ assert.equal(createdSince(t),0,'no duplicate');assert.equal(initiativesOf(f),1);
+ const r1=row(id);
+ assert.equal(r1.status,'queued');assert.equal(r1.engine,'v1');
+ assert.equal(attestation(id).verified_by,'database_record');
+ assert.deepEqual(r1.policy.contract,r0.policy.contract,'the contract is unchanged');
+ assert.equal(noticesFor(f),1,'exactly one notice, now that the work is queued');
+ // idempotent: a third run changes nothing and sends nothing
+ const third=await (await watcher(githubFor(f))).runOnce();
+ assert.equal(reconciledOf(third,id)?.state,'already_started');
+ assert.equal(noticesFor(f),1);assert.equal(initiativesOf(f),1);assert.equal(row(id).status,'queued');
+});
+
+test('reconciliation respects the current switch, verifies exact identity and scope, and is bounded',async()=>{
+ const crashAt=f=>githubFor(f,{on:u=>{if(u.includes('rpc/paperworld_v5_plan_task'))throw Error('process killed')}});
+ // 1. paused at the fresh run: nothing advances; resumed once the owner turns initiatives back on
+ const f=failure();await (await watcher(crashAt(f))).runOnce();
+ const id=initiativeId(f);assert.equal(row(id).status,'draft');
+ ctrl('initiatives_paused=true');
+ assert.equal((await (await watcher(githubFor(f))).runOnce()).state,'paused');
+ assert.equal(row(id).status,'draft');assert.equal(noticesFor(f),0);
+ ctrl('initiatives_paused=false');
+ assert.equal(reconciledOf(await (await watcher(githubFor(f))).runOnce(),id)?.state,'initiative_queued');
+ // 2. a tampered interrupted row (goal, contract or spec changed; test-only trigger bypass) is never resumed
+ for(const [label,set] of [['goal',"goal='Something else'"],
+  ['contract',"policy=jsonb_set(policy,'{contract,protectedPaths}','[]')"],
+  ['budget',"policy=jsonb_set(policy,'{maxSteps}','8')"],
+  ['plan',"status='planned',engine='v1',spec=jsonb_build_object('projectId','pokemon','allowedPaths',jsonb_build_array('.'),'maxFiles',6)"]]){
+  clearLimits();
+  const g=failure();await (await watcher(crashAt(g))).runOnce();
+  const gid=initiativeId(g);
+  psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set "+set+" where id='"+gid+"'");
+  const before=row(gid);
+  const out=await (await watcher(githubFor(g))).runOnce();
+  assert.equal(reconciledOf(out,gid)?.state,'initiative_conflict',label+' '+JSON.stringify(out.results));
+  assert.deepEqual(row(gid),before,label+': untouched');assert.equal(noticesFor(g),0);
+ }
+ // 3. GitHub no longer confirms the stored run (other commit), or cannot be read: untouched
+ clearLimits();
+ const h=failure();await (await watcher(crashAt(h))).runOnce();
+ const hid=initiativeId(h);
+ assert.equal(reconciledOf(await (await watcher(githubFor(h,{run:{head_sha:'f'.repeat(40)}}))).runOnce(),hid)?.state,'initiative_conflict');
+ assert.equal(reconciledOf(await (await watcher(githubFor(h,{run:{conclusion:'success'}}))).runOnce(),hid)?.state,'initiative_conflict');
+ assert.equal(row(hid).status,'draft');
+ // 4. bounded: a row older than the reconciliation window is left for the owner (and the cooldown still holds)
+ psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set created_at=now()-interval '25 hours' where id='"+hid+"'");
+ const old=await (await watcher(githubFor(h))).runOnce();
+ assert.equal(reconciledOf(old,hid),undefined);assert.equal(row(hid).status,'draft');assert.equal(initiativesOf(h),1,'never re-created');
+ // 5. a legacy initiative (no contract) is reported, never advanced
+ clearLimits();
+ const l=failure(),lid=initiativeId(l);
+ psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) "+
+  "values('"+lid+"','"+OWNER+"','"+MATT+"','pokemon','Legacy initiative','draft',"+
+  "'{\"initiative\":true,\"initiativeKey\":\"ci:"+l.workflow+":"+l.sha+"\",\"initiativeWorkflow\":\""+l.workflow+"\"}')");
+ assert.equal(reconciledOf(await (await watcher(githubFor(l))).runOnce(),lid)?.state,'reconcile_legacy');
+ assert.equal(row(lid).status,'draft');
+ // 6. the project now belongs to someone else (its latest engine-v1 mission): a self-consistent row of the earlier
+ //    owner is never advanced on the new owner's authority
+ clearLimits();
+ const o=failure();await (await watcher(crashAt(o))).runOnce();
+ const oid=initiativeId(o),other='22222222-2222-4222-8222-222222222222',newer='33333333-3333-4333-8333-333333333333';
+ psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,engine,policy,created_at) "+
+  "values('"+newer+"','"+other+"','"+MATT+"','pokemon','Another owner','completed','v1','{}',now()+interval '1 minute')");
+ const before=row(oid);
+ assert.equal(reconciledOf(await (await watcher(githubFor(o))).runOnce(),oid)?.state,'initiative_conflict');
+ assert.deepEqual(row(oid),before,'untouched');assert.equal(noticesFor(o),0);
+ psql("set session_replication_role=replica;delete from public.paperworld_autonomous_missions_v5 where id='"+newer+"'");
 });

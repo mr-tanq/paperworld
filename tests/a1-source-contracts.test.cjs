@@ -45,15 +45,22 @@ test('A1.7 watcher policy: its own budget and contract only; never the latest mi
   initiative:true,initiativeKey:KEY,initiativeWorkflow:'42',initiativeRun:RUN,contract});
  assert.ok(Object.isFrozen(INITIATIVE_BUDGET));
  // the latest mission is read for the owner and thread only
- for(const m of WATCH.matchAll(/paperworld_autonomous_missions_v5\?select=([a-z_,]+)&project_id=eq\./g))assert.equal(m[1],'owner_id,thread_id');
+ for(const m of WATCH.matchAll(/paperworld_autonomous_missions_v5\?select=([a-z_,]+)&project_id=eq\./g))
+  assert.ok(['owner_id,thread_id','owner_id'].includes(m[1]),m[1]);
  assert.doesNotMatch(WATCH,/last\.policy|\.\.\.base|inheritPolicy/);
- // attestation, then plan, then queue; the notice only for queued work
- const flow=WATCH.slice(WATCH.indexOf('async function runOnce'));
+ // one writer (advance) for new and interrupted initiatives: attestation, then plan, then queue; the notice only for
+ // queued or in-flight work
+ const flow=WATCH.slice(WATCH.indexOf('async function advance('),WATCH.indexOf('async function reconcile('));
  const at=flow.indexOf('rpc/paperworld_execution_contract_attest_v2'),plan=flow.indexOf('rpc/paperworld_v5_plan_task'),
-  queue=flow.indexOf('rpc/paperworld_v5_queue_task'),note=flow.indexOf("uuidFrom('paperworld-initiative-note:'");
+  queue=flow.indexOf('rpc/paperworld_v5_queue_task'),note=flow.lastIndexOf('await notify(projectId,expected);');
  assert.ok(at>0&&plan>at&&queue>plan&&note>queue);
- assert.match(flow,/if\(!\['database_record','already_attested'\]\.includes\(attested\)\)\{results\.push\(\{projectId,state:'attestation_refused'\}\);continue\}/);
- assert.match(flow,/if\(queued!==true\)\{results\.push\(\{projectId,state:'initiative_planned',missionId:id\}\);continue\}/);
+ assert.match(flow,/if\(!\['database_record','already_attested'\]\.includes\(attested\)\)return \{state:'attestation_refused',missionId:id\};/);
+ assert.match(flow,/if\(queued!==true\)return \{state:'initiative_planned',missionId:id\};/);
+ assert.match(flow,/if\(IN_FLIGHT\.includes\(now\.status\)\)await notify\(projectId,expected\);/);
+ // reconciliation never inserts: it finishes exactly an existing row
+ const rec=WATCH.slice(WATCH.indexOf('async function reconcile('),WATCH.indexOf('async function runOnce('));
+ assert.match(rec,/advance\(projectId,expected,\{insert:false\}\)/);
+ assert.doesNotMatch(rec,/'POST'/);
 });
 
 test('A1.7 dispatch: a CI initiative with a contract is trusted only when its contract names exactly this run',()=>{
