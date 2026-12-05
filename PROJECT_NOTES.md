@@ -2264,6 +2264,12 @@ Findings:
 - Interrupted and concurrent requests: an existing row at the deterministic retry/redo id is planned or queued only if
   it is exactly the row the writer would write (`sameMissionRow`), otherwise `retry_conflict` / `redo_conflict`; a lost
   insert race re-reads and continues on the same row. One mission and one run per stop.
+- Final review of #391 (3053b45), fixed: sameMissionRow is checked before a row is reported as already started
+  (`already_queued`, `already:true`), also after the concurrent-insert recovery; an existing planned retry/redo is
+  resumed only with exactly the expected engine (`v1`) and bounded spec (`resumableMission`), and a draft only without
+  engine and spec; any mismatch is `retry_conflict` / `redo_conflict` and nothing is queued. Adversarial PostgreSQL
+  regression tests for both paths (they fail on 3053b45); a resume with a different deterministic spec text is now
+  refused instead of queued (the owner can redo).
 - A1.4 activation blocker resolved: paperworld-watch copied `redoOf` into a CI initiative; from a redo of a contract
   mission the v2 guard refused it. It now drops `redoOf` like `retryOf`, contract and confirmation.
 - Unchanged: two retries per original (the last narrowed to three files), budgets, protected paths, the Luna-finding
@@ -2273,7 +2279,7 @@ Findings:
 - Production schema (read-only, 2026-12-05): the bodies of A0, guard v2, inheritance, attestation, plan_task,
   queue_task and both Luna guards are byte-identical to the repository; the five mission triggers match; 67 missions,
   none with a contract, confirmation, authority or attestation; 7 legacy retries and 1 legacy redo.
-- Tests: tests/a1-retry-redo.test.cjs (6, offline); tests/integration/retry-redo-postgres.cjs (8, PostgreSQL with the
+- Tests: tests/a1-retry-redo.test.cjs (7, offline); tests/integration/retry-redo-postgres.cjs (10, PostgreSQL with the
   production trigger set via tests/sql/paperworld-a1-5-retry-redo.sql): multi-generation retries and the limit,
   redo after needs_you, confirmed missions, v1/legacy shapes, tampering, duplicate execution, interrupted requests,
   the real paperworld-watch. Writer mutations all caught.

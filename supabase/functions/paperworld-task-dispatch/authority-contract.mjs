@@ -240,6 +240,15 @@ export function sameMissionRow(row,expected){
  return isObject(row)&&isObject(expected)&&['owner_id','thread_id','project_id','goal'].every(k=>row[k]===expected[k])&&
   canonical(row.policy)===canonical(expected.policy);
 }
+// Resuming an existing retry or redo also needs its execution scope to be exactly the expected one: a draft has none
+// yet (no engine, no spec); a planned row has exactly the expected engine and the exact bounded spec the writer plans.
+// Any other status is never resumed (the writer reports it only after sameMissionRow).
+export function resumableMission(row,expected,{engine,spec}={}){
+ if(!sameMissionRow(row,expected)||!isObject(spec)||typeof engine!=='string')return false;
+ if(row.status==='draft')return row.engine===null&&row.spec===null;
+ if(row.status==='planned')return row.engine===engine&&isObject(row.spec)&&canonical(row.spec)===canonical(spec);
+ return false;
+}
 
 // ---------------------------------------------------------------------------------------------------
 // Binding: a valid SHAPE is not trust. Before a stored contract may authorize anything (A1.4+), the reader checks it

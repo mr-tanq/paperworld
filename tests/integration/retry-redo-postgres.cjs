@@ -362,3 +362,93 @@ test('CI initiative (paperworld-watch, real code): from a redo of a contract mis
  assert.equal(ci.policy.initiative,true);
  assert.ok(d);
 });
+
+// ── Final A1.5 review ────────────────────────────────────────────────────────────────────────────────────────────
+// A row at the deterministic retry/redo id is reported as "already started" only when it is exactly this retry/redo,
+// also when it is found by the concurrent-insert recovery; and an existing planned row is resumed only with exactly the
+// expected engine and bounded spec. Tampering is simulated with the triggers bypassed, as a compromised or buggy path
+// could leave a row; the writers must not trust it.
+const tamper=(id,set)=>psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set "+set+" where id='"+id+"'");
+const childOf=(parent,key)=>one("select id from public.paperworld_autonomous_missions_v5 where policy->>'"+key+"'='"+parent+"'")?.id;
+// a fetcher whose first read of a mission by id returns nothing (a stale read before another writer's insert)
+const staleOnce=()=>{let left=1;return async(url,init)=>{
+ if(left>0&&(!init?.method||init.method==='GET')&&/paperworld_autonomous_missions_v5\?.*id=eq\./.test(decodeURIComponent(String(url)))&&
+  !/owner_id=eq\./.test(decodeURIComponent(String(url)))){left--;return Response.json([])}
+ return base(url,init)}};
+
+test('review 1: "already queued" / "already" only for exactly this retry or redo, also after concurrent-insert recovery',async()=>{
+ const d=await dispatcher();
+ for(const recovery of [false,true]){
+  // retry: the row at the retry id runs, but it is not this retry (another goal, a widened budget, another lineage)
+  for(const [label,set] of [['another goal',"goal='Rewrite everything'"],['a widened budget',"policy=policy||'{\"maxAiCalls\":9}'"],
+   ['another reason',"policy=policy||'{\"retryReason\":\"merge_conflict\"}'"]]){
+   const root=await contractMission();stop(root);
+   assert.equal((await (await dispatcher(faulty('rpc/paperworld_v5_queue_task'))).queueRetry(row(root),'trusted_verification_failed')).state,'retry_failed');
+   const rid=childOf(root,'retryOf');assert.equal(row(rid).status,'planned');
+   tamper(rid,set+",status='queued'");
+   const before=steps(rid);
+   const r=await (recovery?await dispatcher(staleOnce()):d).queueRetry(row(root),'trusted_verification_failed');
+   assert.deepEqual(r,{state:'retry_conflict',missionId:rid},(recovery?'recovery: ':'')+label);
+   assert.equal(steps(rid),before,'nothing queued');
+  }
+  // the genuine running retry is still reported as already queued, on both paths
+  const root=await contractMission();stop(root);
+  const ok=await d.queueRetry(row(root),'trusted_verification_failed');assert.equal(ok.state,'retry_queued');
+  assert.deepEqual(await (recovery?await dispatcher(staleOnce()):d).queueRetry(row(root),'trusted_verification_failed'),
+   {state:'already_queued',missionId:ok.missionId});
+  // redo: the same
+  stop(ok.missionId,'needs_you','agent_no_changes');
+  const first=await redo(ok.missionId,faulty('rpc/paperworld_v5_queue_task'));assert.notEqual(first.status,200);
+  const did=childOf(ok.missionId,'redoOf');
+  tamper(did,"policy=policy||'{\"maxAiCalls\":9}',status='queued'");
+  const res=await redo(ok.missionId,recovery?staleOnce():base);
+  assert.equal(res.status,409,JSON.stringify(res.body));assert.equal(res.body.error,'redo_conflict');assert.equal(res.body.already,undefined);
+  assert.equal(steps(did),0,'nothing queued');
+  // the genuine running redo is reported as already started
+  const m2=await contractMission();stop(m2,'needs_you','agent_no_changes');
+  const good=await redo(m2);assert.equal(good.status,200);
+  const again=await redo(m2,recovery?staleOnce():base);
+  assert.equal(again.status,200);assert.equal(again.body.already,true);assert.equal(again.body.missionId,good.body.missionId);
+ }
+});
+
+test('review 2: an existing planned retry or redo resumes only with exactly the expected engine and bounded spec',async()=>{
+ const d=await dispatcher();
+ const variants=[['widened allowed paths',"spec=jsonb_set(spec,'{allowedPaths}','[\"js/\",\".github/\"]')"],
+  ['more files',"spec=jsonb_set(spec,'{maxFiles}','50')"],
+  ['other required tests',"spec=jsonb_set(spec,'{requiredTests}','[]')"],
+  ['another summary',"spec=jsonb_set(spec,'{summary}','\"Delete the tests.\"')"],
+  ['an extra key',"spec=spec||'{\"autoMerge\":true}'"],
+  ['no engine',"engine=null"],
+  ['no spec',"spec=null"]];
+ for(const [label,set] of variants){
+  // retry: planned, then the request died before queueing; the planned row was changed meanwhile
+  const root=await contractMission();stop(root);
+  assert.equal((await (await dispatcher(faulty('rpc/paperworld_v5_queue_task'))).queueRetry(row(root),'trusted_verification_failed')).state,'retry_failed');
+  const rid=childOf(root,'retryOf');assert.equal(row(rid).status,'planned');
+  tamper(rid,set);
+  assert.deepEqual(await d.queueRetry(row(root),'trusted_verification_failed'),{state:'retry_conflict',missionId:rid},'retry: '+label);
+  assert.equal(row(rid).status,'planned');assert.equal(steps(rid),0,'never queued');
+  // redo: the same
+  stop(root,'needs_you','agent_no_changes');
+  const first=await redo(root,faulty('rpc/paperworld_v5_queue_task'));assert.notEqual(first.status,200);
+  const did=childOf(root,'redoOf');assert.equal(row(did).status,'planned');
+  tamper(did,set);
+  const res=await redo(root);
+  assert.equal(res.status,409,'redo: '+label);assert.equal(res.body.error,'redo_conflict');
+  assert.equal(row(did).status,'planned');assert.equal(steps(did),0,'never queued');
+ }
+ // a draft that already carries an execution scope is not a draft this writer left: refused
+ const root=await contractMission();stop(root);
+ assert.equal((await (await dispatcher(faulty('rpc/paperworld_v5_plan_task'))).queueRetry(row(root),'trusted_verification_failed')).state,'retry_failed');
+ const rid=childOf(root,'retryOf');
+ tamper(rid,"engine='v1',spec='{\"projectId\":\"listening\",\"allowedPaths\":[\"/\"]}'");
+ assert.deepEqual(await d.queueRetry(row(root),'trusted_verification_failed'),{state:'retry_conflict',missionId:rid});
+ assert.equal(steps(rid),0);
+ // the genuine planned retry resumes and is queued exactly once
+ const g=await contractMission();stop(g);
+ assert.equal((await (await dispatcher(faulty('rpc/paperworld_v5_queue_task'))).queueRetry(row(g),'trusted_verification_failed')).state,'retry_failed');
+ const gid=childOf(g,'retryOf');assert.equal(row(gid).status,'planned');
+ const resumed=await d.queueRetry(row(g),'trusted_verification_failed');
+ assert.deepEqual(resumed,{state:'retry_queued',missionId:gid});assert.equal(steps(gid),5);
+});

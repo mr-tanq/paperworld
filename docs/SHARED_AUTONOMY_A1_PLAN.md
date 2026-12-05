@@ -370,9 +370,15 @@ legacy retries and redos keep their exact previous policy shape.
     and `confirmation` verbatim. Lineage can neither drop nor override them; a parent with an invalid contract, or a
     v1 decision that disagrees with its contract, is not retried or redone (`not_retried`, `redo_authority_invalid`);
   - `queueRetry` and `redo` use it; neither builds or names a contract;
-  - interrupted or concurrent requests: an existing row at the deterministic id is planned or queued only if it is
-    exactly the row the writer would write (`sameMissionRow`: owner, thread, project, goal, identical policy);
-    otherwise `retry_conflict` / `redo_conflict`. A lost insert race re-reads and continues on the same row;
+  - interrupted or concurrent requests: an existing row at the deterministic id counts as this retry/redo only if it
+    is exactly the row the writer would write (`sameMissionRow`: owner, thread, project, goal, identical policy),
+    checked BEFORE it is reported as already started (`already_queued`, `already:true`), also when the row is found
+    by the concurrent-insert recovery; otherwise `retry_conflict` / `redo_conflict`;
+  - an existing row is resumed only with exactly the expected execution scope (`resumableMission`): a draft with no
+    engine and no spec, or a planned row with engine `v1` and exactly the bounded spec the writer plans (allowed
+    paths, file limit, required tests, acceptance, summary); any difference is a conflict and nothing is queued.
+    Consequence: a resume whose deterministic spec text differs (another stop reason or PR number) is refused rather
+    than queued; the owner can redo the stopped task;
   - `paperworld-watch` drops `redoOf` (lineage) from a CI initiative, like `retryOf`, contract and confirmation;
   - unchanged: retry limits (two per original, the last one narrowed to three files), budgets, protected paths,
     the Luna-finding refusal, the `ci_repair` mapping, trusted verification. A redo keeps the original's `retryDepth`.
@@ -383,7 +389,10 @@ legacy retries and redos keep their exact previous policy shape.
   previous shapes; tampering (widened, dropped, added or moved authorization, another goal, thread or project,
   immutable after insert, forged or invalid parents, an unattested parent left inert); concurrent retries and redo
   taps (one mission, one run); interrupted requests (resume on the same row, refuse a foreign row); the real
-  `paperworld-watch` from a redo of a contract mission. Writer mutations: all caught.
+  `paperworld-watch` from a redo of a contract mission. Final review: a foreign running row at the retry/redo id is
+  never reported as already started (direct and concurrent-recovery paths); a planned row with a changed spec (wider
+  paths, more files, other tests or summary, an extra key), no engine or no spec, or a draft that already carries a
+  scope, is never resumed. Writer mutations: all caught; the new tests fail on the previous commit.
 - **Production schema (read-only check, 2026-12-05):** A0, guard v2, inheritance, attestation, `plan_task`,
   `queue_task` and the Luna guards are byte-identical to the repository; no row has a contract, confirmation or
   attestation; 7 retries and 1 redo exist (all legacy, `retryDepth` ≤ 1).

@@ -688,8 +688,9 @@ byte-identical, rows without a contract unchanged.
   `contract` (through `inheritContract`) and `confirmation` are carried verbatim, never rebuilt or widened; a parent
   with an invalid contract or a v1/v2 disagreement is not retried or redone. The database enforces the same (exact
   inheritance, inherited attestation, the parent's confirmation).
-- Interrupted or concurrent requests resume only on exactly the row they would have written (`sameMissionRow`);
-  anything else is refused (`retry_conflict`, `redo_conflict`). One mission and one run per stop.
+- Interrupted or concurrent requests resume only on exactly the row they would have written (`sameMissionRow`, also
+  before reporting "already started"), and a planned row only with exactly the expected engine and bounded spec
+  (`resumableMission`); anything else is refused (`retry_conflict`, `redo_conflict`). One mission and one run per stop.
 - `paperworld-watch` no longer copies `redoOf` into a CI initiative (an A1.4 activation blocker: the v2 guard refused
   an initiative copied from a redo of a contract mission).
 - Retry limits, budgets, protected paths and verification are unchanged; v1 and legacy rows keep their exact shapes.

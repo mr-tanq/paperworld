@@ -4,7 +4,7 @@
  * controller.auto_merge_verified and the trusted workflow proved its exact head.
  */
 import {taskWritesAllowed} from './luna-mode.mjs';
-import {inheritPolicy,sameMissionRow} from './authority-contract.mjs';
+import {inheritPolicy,sameMissionRow,resumableMission} from './authority-contract.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
 
@@ -220,7 +220,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   try{policy=inheritPolicy(mission.policy,{lineage:{retryOf:mission.id,retryReason:reason,retryDepth:depth+1}})}
   catch(_){return {state:'not_retried'}}
   const row={id,owner_id:mission.owner_id,thread_id:mission.thread_id,project_id:mission.project_id,goal:mission.goal,policy};
-  const cols='id,status,owner_id,thread_id,project_id,goal,policy';
+  const cols='id,status,owner_id,thread_id,project_id,goal,policy,engine,spec';
   try{
    let existing=await fetchOne('paperworld_autonomous_missions_v5',{select:cols,id:'eq.'+id});
    if(!existing){
@@ -228,9 +228,13 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
     try{await db('paperworld_autonomous_missions_v5','POST',{...row,status:'draft'})}
     catch(e){existing=await fetchOne('paperworld_autonomous_missions_v5',{select:cols,id:'eq.'+id});if(!existing)throw e}
    }
-   if(existing&&existing.status!=='draft'&&existing.status!=='planned')return {state:'already_queued',missionId:id};
-   // an interrupted retry resumes only on exactly the row it would have written
-   if(existing&&!sameMissionRow(existing,row))return {state:'retry_conflict',missionId:id};
+   if(existing){
+    // a row at the retry id is this retry only if it is exactly the row this writer writes (also when it already runs)
+    if(!sameMissionRow(existing,row))return {state:'retry_conflict',missionId:id};
+    if(existing.status!=='draft'&&existing.status!=='planned')return {state:'already_queued',missionId:id};
+    // an interrupted retry resumes only with exactly the expected execution scope (engine and bounded spec)
+    if(!resumableMission(existing,row,{engine:'v1',spec}))return {state:'retry_conflict',missionId:id};
+   }
    const now=await fetchOne('paperworld_autonomous_missions_v5',{select:'id,status',id:'eq.'+id});
    if(now?.status==='draft'&&await rpc('paperworld_v5_plan_task',{p_mission:id,p_spec:spec})!==true)
     return {state:'retry_plan_refused'};

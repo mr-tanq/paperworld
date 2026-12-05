@@ -3,7 +3,7 @@
  */
 'use strict';
 const {taskWritesAllowed,trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
-const {inheritPolicy,sameMissionRow}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
+const {inheritPolicy,sameMissionRow,resumableMission}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
 const crypto=require('node:crypto');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
@@ -135,10 +135,8 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     const b=crypto.createHash('sha256').update('paperworld-owner-redo:'+orig.id).digest().subarray(0,16);
     b[6]=(b[6]&0x0f)|0x40;b[8]=(b[8]&0x3f)|0x80;const h=b.toString('hex');
     const id=h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
-    const cols='id,status,owner_id,thread_id,project_id,goal,policy';
+    const cols='id,status,owner_id,thread_id,project_id,goal,policy,engine,spec';
     let [prior]=await query('GET','paperworld_autonomous_missions_v5?'+new URLSearchParams({select:cols,id:'eq.'+id,limit:'1'}));
-    if(prior&&!['draft','planned'].includes(prior.status))
-     return {status:200,body:{queued:true,missionId:id,title:orig.spec.title||null,already:true}};
     const why=/^[a-z_]{1,60}$/.test(orig.last_error||'')?orig.last_error:'stopped';
     const note='\n\nThe owner asked to try again (previous attempt stopped: '+why+'). '+
      'Find the root cause, keep the change small and within the allowed paths.';
@@ -156,11 +154,16 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
      // a concurrent tap may insert first: the deterministic id makes it the same row
      try{await query('POST','paperworld_autonomous_missions_v5',{...row,status:'draft'})}
      catch(e){[prior]=await query('GET','paperworld_autonomous_missions_v5?'+new URLSearchParams({select:cols,id:'eq.'+id,limit:'1'}));
-      if(!prior)throw e;
-      if(!['draft','planned'].includes(prior.status))return {status:200,body:{queued:true,missionId:id,title:orig.spec.title||null,already:true}}}
+      if(!prior)throw e}
     }
-    // an interrupted redo resumes only on exactly the row it would have written
-    if(prior&&!sameMissionRow(prior,row))return deny(409,'redo_conflict');
+    if(prior){
+     // a row at the redo id is this redo only if it is exactly the row this writer writes (also when it already runs)
+     if(!sameMissionRow(prior,row))return deny(409,'redo_conflict');
+     if(!['draft','planned'].includes(prior.status))
+      return {status:200,body:{queued:true,missionId:id,title:orig.spec.title||null,already:true}};
+     // an interrupted redo resumes only with exactly the expected execution scope (engine and bounded spec)
+     if(!resumableMission(prior,row,{engine:'v1',spec}))return deny(409,'redo_conflict');
+    }
     const rpc=async(name,args)=>{const r=await fetcher(BASE+'/rest/v1/rpc/'+name,{method:'POST',redirect:'error',
      signal:AbortSignal.timeout(8000),headers:{apikey:secret,...(secret.startsWith('eyJ')?{Authorization:'Bearer '+secret}:{}),
       Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify(args)});

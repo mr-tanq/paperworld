@@ -89,10 +89,26 @@ test('the retry and redo writers use the shared helper and keep their limits and
  assert.match(d,/policy=inheritPolicy\(mission\.policy,\{lineage:\{retryOf:mission\.id,retryReason:reason,retryDepth:depth\+1\}\}\)/);
  assert.match(d,/if\(depth>=2\|\|!AUTO_RETRY\.includes\(reason\)\)/,'two retries per original');
  assert.match(d,/if\(!taskWritesAllowed\(mission\)\|\|mission\?\.policy\?\.source==='luna_finding'\)return \{state:'not_retried'\}/);
- assert.match(d,/sameMissionRow\(existing,row\)/);
+ assert.match(d,/sameMissionRow\(existing,row\)/);assert.match(d,/resumableMission\(existing,row,\{engine:'v1',spec\}\)/);assert.match(d,/resumableMission\(existing,row,\{engine:'v1',spec\}\)/);
  assert.match(a,/policy=inheritPolicy\(orig\.policy,\{drop:\['retryOf','retryReason','initiative','initiativeKey','initiativeWorkflow','initiativeRun'\]/);
  assert.match(a,/if\(!taskWritesAllowed\(orig\)\|\|orig\.policy\?\.source==='luna_finding'\)return deny\(409,'luna_task_not_executable'\)/);
- assert.match(a,/sameMissionRow\(prior,row\)/);
+ assert.match(a,/sameMissionRow\(prior,row\)/);assert.match(a,/resumableMission\(prior,row,\{engine:'v1',spec\}\)/);assert.match(a,/resumableMission\(prior,row,\{engine:'v1',spec\}\)/);
  const w=fs.readFileSync(path.join(ROOT,'supabase/functions/paperworld-watch/index.mjs'),'utf8');
  assert.match(w,/const \{retryOf,retryReason,redoOf,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
+});
+
+test('resumableMission: a draft without scope, or planned with exactly the expected engine and bounded spec; nothing else',()=>{
+ const p=parentPolicy();
+ const expected={id:RID,owner_id:OWNER,thread_id:PARENT,project_id:'listening',goal:'g',policy:p};
+ const spec={projectId:'listening',title:'t',summary:'s',acceptance:['a'],requiredTests:['festival_revisit'],allowedPaths:['js/'],maxFiles:3};
+ const ok=(row)=>C.resumableMission({...expected,...row},expected,{engine:'v1',spec});
+ assert.ok(ok({status:'draft',engine:null,spec:null}));
+ assert.ok(ok({status:'planned',engine:'v1',spec:Object.fromEntries(Object.entries(spec).reverse())}),'key order does not matter');
+ for(const [label,row] of [['draft with engine',{status:'draft',engine:'v1',spec:null}],['draft with spec',{status:'draft',engine:null,spec}],
+  ['planned, no engine',{status:'planned',engine:null,spec}],['planned, other engine',{status:'planned',engine:'v0',spec}],
+  ['planned, no spec',{status:'planned',engine:'v1',spec:null}],['planned, wider paths',{status:'planned',engine:'v1',spec:{...spec,allowedPaths:['js/','.github/']}}],
+  ['planned, more files',{status:'planned',engine:'v1',spec:{...spec,maxFiles:50}}],['planned, other summary',{status:'planned',engine:'v1',spec:{...spec,summary:'x'}}],
+  ['planned, extra key',{status:'planned',engine:'v1',spec:{...spec,autoMerge:true}}],['queued',{status:'queued',engine:'v1',spec}],
+  ['another row',{status:'draft',engine:null,spec:null,goal:'h'}]])assert.ok(!ok(row),label);
+ assert.ok(!C.resumableMission({...expected,status:'draft',engine:null,spec:null},expected,{engine:'v1'}),'no expected spec: nothing resumes');
 });
