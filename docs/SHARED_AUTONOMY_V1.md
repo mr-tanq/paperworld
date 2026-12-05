@@ -950,8 +950,9 @@ deploy.
 - A1.R1 is in place: the engine project lists (policy, task spec, `github.mjs`, mission API redo and draft maps,
   dispatcher sweep, routine reading) derive from the registry, so adding `paperworld` to `projects.mjs` and a
   `paperworld-director` to the registry reaches all of them. `deriveEngineViews()` checks such a proposal offline
-  (tests/a1-r1-registry-consumers.test.cjs). Still needed first: R2 (SQL plan check), the UI Director entry, and the
-  owner's decision to register.
+  (tests/a1-r1-registry-consumers.test.cjs). A1.R2 (built, not applied) makes the SQL plan check read the registry
+  too (`paperworld_engine_projects_v1`). Still needed first: R2 applied, the mission table's project check (R5), the UI
+  Director entry, and the owner's decision to register.
 - `paperworld-verify.yml` runs the existing CI from `main` on the PR head.
 - A `copilot-setup-steps.yml` provides the local PostgreSQL that the SQL tests need.
 

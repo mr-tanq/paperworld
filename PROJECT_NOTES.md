@@ -2422,3 +2422,16 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Director-id literal ratchet: `scripts/director-literal-ratchet.cjs`, baseline 814 literals in 117 files (main: 824).
 - Deploy note (when the owner chooses): edge functions `paperworld-task-dispatch` and `paperworld-watch` and the
   Render server pick this up on their next normal deploy; no SQL, no settings, no new secrets.
+
+**Shared Autonomy A1.R2: plan_task reads the Capability Registry (built; not applied to production, nothing activated).**
+- Context: R1 (#396, a0741a5) merged and deployed (dispatcher v20, watcher v15, Render). Cut-over inactive; legacy
+  missions untouched.
+- `sql/paperworld_v5_plan_task_registry_v1.sql`: new generated table `paperworld_engine_projects_v1` (roots, test ids,
+  test paths; read-only for the API); `paperworld_v5_plan_task` takes Director, repository and file limit (capped at 10)
+  from `paperworld_directors_v1` and the scope from the new table; fail closed on unknown projects, missing or damaged
+  registry data; NULL hardening (specs without projectId/maxFiles or with null elements are refused now).
+- Rollback re-creates the saved pre-R2 definition (digest-checked) and drops only what R2 added.
+- A1.8: guard integrity and prerequisites unchanged (plan_task is not a recorded guard); cut-over stays inactive.
+- Tests: SQL side-by-side parity (832 cases, 0 differences besides the hardening), fail closed, constraints, grants,
+  rollback; integration with real writers (cut-over off and on); A1.4–A1.8 suites with R2 installed; offline unit test.
+- Ratchet unchanged at 814 (no new literal). Install: apply the R2 file after the current registry SQL; no deploy.
