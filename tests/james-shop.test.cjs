@@ -54,8 +54,11 @@ test('James is a resident everywhere the other Directors are',()=>{
  assert.equal(Object.hasOwn(chat.DIRECTORS,'shop-director'),true);// L12: placed by the shared composer recipes (project-knowledge layer, James only).
  assert.match(fs.readFileSync('server/director-context/recipes.cjs','utf8'),/if\(directorId==='shop-director'&&surface==='chat'\)return \[P\('project_knowledge','james-guide',forJames\(\)\)\];/);
  for(const f of ['server/supabase-identity-guard.cjs','server/director-reply-persistence.cjs','server/director-thread-recall.cjs',
-  'js/cloud.js','js/agent-conversation-store.js','js/world-dialogue.js','js/village-board.js','js/team-panel.js','js/workspace.js'])
+  'js/world-dialogue.js','js/village-board.js','js/team-panel.js','js/workspace.js'])
   assert.ok(fs.readFileSync(f,'utf8').includes('shop-director'),f);
+ // A1.R4: js/cloud.js (direct chat, weekly ideas) and js/agent-conversation-store.js read James from the registry view
+ const browser=require('../js/director-registry.js');
+ assert.ok(browser.isDirector('shop-director')&&browser.directChatIds.includes('shop-director')&&browser.proposalDirectorIds.includes('shop-director'));
  const sql=fs.readFileSync('sql/paperworld_james_v1.sql','utf8');
  for(const c of ['agent_threads','director_memory','paperworld_tasks','proposals_v1','missions_v5','steps_v5'])assert.ok(sql.includes(c),c);
 });

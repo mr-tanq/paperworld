@@ -1,13 +1,17 @@
 /* Verified Matt reply envelope. Browser only decodes; server encodes. */
-(function(root,factory){'use strict';const api=factory();
- if(typeof module==='object'&&module.exports)module.exports=api;
+(function(root,factory){'use strict';const node=typeof module==='object'&&module.exports;
+ const api=factory(node?require('./director-registry.js'):root.PaperworldDirectorRegistry);
+ if(node)module.exports=api;
  else root.PaperworldMattHistory=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(){'use strict';
+})(typeof globalThis!=='undefined'?globalThis:this,function(registry){'use strict';
+ const ids=k=>Array.isArray(registry?.[k])?registry[k].filter(x=>typeof x==='string'):[];
  const PREFIX='@paperworld-matt:v1:';
- const DIRECTORS=new Set(['studio-director','listening-director','pokemon-director','matt']);
+ // A1.R4: Matt and the Directors whose replies Matt relays (the registry's Matt reply ids, js/director-registry.js).
+ const DIRECTORS=new Set([...ids('mattReplyIds'),'matt']);
  // Dave, James and Mike only ever send notifications through Matt (never
  // replies that could become Matt's chat context: Dave and Mike are private).
- const NOTIFY_ONLY=new Set(['wellbeing-director','shop-director','markets-director']);
+ // Every other registered Director (fail closed: none without the registry).
+ const NOTIFY_ONLY=new Set(ids('directorIds').filter(id=>!DIRECTORS.has(id)));
  const MAX_REPLY=5500; // matches the bounded verified Matt model response
  function encode(director,text){
   if(!DIRECTORS.has(director)||typeof text!=='string'||!text.trim())throw Error('invalid_matt_reply');

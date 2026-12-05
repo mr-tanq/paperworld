@@ -514,7 +514,9 @@ function followCamera(dt,now){
 const ambience=window.PaperworldVillageAmbience?.create({defs,W,H,
  reducedMotion:window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches===true})||null;
 const consultFx=[];
-const CHAT_PEERS=['matt','listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'];
+// A1.R4: Director membership from the registry's browser view (js/director-registry.js); none without it.
+const REGISTERED_DIRECTORS=Object.freeze([...(window.PaperworldDirectorRegistry?.directorIds||[])]);
+const CHAT_PEERS=['matt',...REGISTERED_DIRECTORS];
 function drawSpeech(a,{dots=true}={},now){
  if(!a)return;
  const x=a.x,y=a.y-104,w=40,h=24;
@@ -710,7 +712,7 @@ function endFaceToFace(){
  // claim that a model is physically walking between agents.
 function startMattDirectorJourney(directorId){
  const target=actors.find(a=>a.id===directorId&&
-  ['listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'].includes(a.id));
+  REGISTERED_DIRECTORS.includes(a.id));
  // A chat pose gives way to a real handoff: Matt leaves the owner to go there.
  if(target&&(agentJourney.mode==='chatting'||agentJourney.mode==='approach-chat')){
   agentJourney.mode='following';agentJourney.route=[];villageLife.resume();

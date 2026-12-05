@@ -119,6 +119,7 @@ const DIRECTORS=[
  'music discovery and personal listening recommendations.',
   ],worker:'listening-developer'},snapshot:{article:"Η",aliases:"luna|listening|ticket|συναυλι"}},
   routeGrantsWrites:false,
+  browser:{proposals:true},
   capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,
   chat:{direct:{name:'Joey',project:'Pokémon Echoes'},
@@ -132,6 +133,7 @@ const DIRECTORS=[
  'story, battles, Godot engine and pixel-art workflows.',
   ],worker:'pokemon-developer'},snapshot:{article:"Ο",aliases:"joey|pokemon|ποκεμον"}},
   routeGrantsWrites:true,
+  browser:{proposals:true},
   capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   chat:{direct:{name:'Crow',project:'The Lost Wanderer'},
@@ -145,7 +147,7 @@ const DIRECTORS=[
  'studio-director = composing, recording, lyrics, album history, artwork,',
  'sound direction and production of the original music project The Lost Wanderer.',
   ]},snapshot:{article:"Ο",aliases:"crow|wanderer|τραγουδ|μουσικ"}},
-  
+  browser:{proposals:true},
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
   chat:{direct:{name:'Wellbeing Director',project:'Wellbeing'},
@@ -157,10 +159,11 @@ const DIRECTORS=[
    'other projects, Matt routing or Workers.',
   reportsTo:'matt'
  },consent:'wellbeing'},snapshot:{article:"Ο",aliases:"dave|wellbeing|υγεια|ασκησ"}},
-  
+  browser:{proposals:true},
   capabilities:['plan','draft_plan','research_public']},
  {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,
   chat:{direct:{name:'James',project:'Digital Shop'}},
+  browser:{proposals:true},
   capabilities:[]},
  {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,
   chat:{direct:{name:'Mike',project:'Markets'}},
@@ -222,6 +225,10 @@ function build({catalogue=CATALOGUE,directorList=DIRECTORS,engineProjects=ENGINE
  return {caps:freeze(caps),directors:freeze(directors),projects:freeze(projects),engine:freeze(engine),
   legacy:freeze({...legacyProjects}),views:engineViews(caps,directors,engine,legacyProjects),
   chatViews:chatViews(directorList,directors,legacyProjects)};
+}
+function buildAll(args){
+ const b=build(args);
+ return {...b,browserViews:browserViews(args?.directorList||DIRECTORS,b.directors,b.chatViews)};
 }
 
 // A1.R1 — the engine project lists, derived ONCE from the registry. Every former copy reads these views:
@@ -310,7 +317,34 @@ function chatViews(definitions,directors,legacyProjects){
   codingProjects:freeze(codingDirectorIds.map(id=>directors[id].project.id)),
   snapshotByProject:freeze(snapshotByProject)});
 }
-const BUILT=build();
+// A1.R4: the browser's Director membership views, derived from the registry and generated into js/director-registry.js
+// (scripts/browser-director-registry.cjs). Browser-safe by construction: only a Director's id, display name, UI project
+// and private flag, and membership lists of ids. Never a capability, engine project, repository, path, contract, Matt
+// profile, route line, alias or any other server-only field. Character, artwork and workshop configuration stay in their
+// own UI files: they are optional and never derived here. A Director registration alone adds it to no browser surface:
+// each list follows an existing opt-in (the A1.R3 chat surfaces, or `browser.proposals`).
+function browserViews(definitions,directors,chat){
+ const proposals=[];
+ for(const raw of definitions){
+  const b=raw.browser;
+  if(b===undefined)continue;
+  if(b===null||typeof b!=='object'||Array.isArray(b)||Object.getPrototypeOf(b)!==Object.prototype||
+   Object.keys(b).length!==1||b.proposals!==true||!Object.hasOwn(directors,raw.id))fail('registry_browser_shape:'+raw.id);
+  proposals.push(raw.id);
+ }
+ const list=Object.values(directors);
+ for(const d of list)if(typeof d.role!=='string'||!/^[A-Za-z][A-Za-z -]{0,39}$/.test(d.role)||
+  typeof d.uiProject!=='string'||!/^[a-z][a-z0-9_-]{1,63}$/.test(d.uiProject)||typeof d.private!=='boolean')
+  fail('registry_browser_director:'+d.id);
+ return freeze({
+  directors:freeze(list.map(d=>freeze({id:d.id,name:d.role,uiProject:d.uiProject,private:d.private}))),
+  directChatIds:freeze(Object.keys(chat.directProfiles)),
+  mattTargets:chat.mattTargets,
+  mattConsentIds:chat.privateMattIds,
+  mattReplyIds:chat.autoDirectorIds,
+  proposalDirectorIds:freeze(proposals)});
+}
+const BUILT=buildAll();
 
 // ---------------------------------------------------------------------------------------------------
 // Read API. Every unknown id is a refusal (null, false or an empty list), never a default.
@@ -333,6 +367,7 @@ export function legacyProject(directorId){
 // A1.R1 engine project reads. Unknown ids are refusals (false or null), never a default.
 export const ENGINE_VIEWS=BUILT.views;
 export const CHAT_VIEWS=BUILT.chatViews;
+export const BROWSER_VIEWS=BUILT.browserViews;
 export function engineProjectIds(){return BUILT.views.engineProjectIds}
 export function isEngineProject(id){return typeof id==='string'&&Object.hasOwn(BUILT.engine,id)}
 export function engineProject(id){return isEngineProject(id)?BUILT.engine[id]:null}
@@ -348,6 +383,12 @@ export function deriveChatViews({directors:extraDirectors=[],engineProjects:extr
  const merged={...ENGINE_PROJECTS};
  for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
  return build({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).chatViews;
+}
+// A1.R4: the browser views a proposed Director would yield, without registering or activating it.
+export function deriveBrowserViews({directors:extraDirectors=[],engineProjects:extraProjects={}}={}){
+ const merged={...ENGINE_PROJECTS};
+ for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
+ return buildAll({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).browserViews;
 }
 export function isExecutable(id){
  const c=capability(id);

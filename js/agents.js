@@ -2,11 +2,16 @@
    Pure data and validation: NO network, AI inference, token usage, or execution. */
 (function(root,factory){
   'use strict';
-  const api=factory();
-  if(typeof module==='object'&&module.exports)module.exports=api;
+  const node=typeof module==='object'&&module.exports;
+  const api=factory(node?require('./director-registry.js'):root.PaperworldDirectorRegistry);
+  if(node)module.exports=api;
   else root.PaperworldAgents=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(){
+})(typeof globalThis!=='undefined'?globalThis:this,function(registry){
   'use strict';
+  // A1.R4: the Directors Matt may delegate to are the registry's Matt targets (js/director-registry.js); without the
+  // registry the list is empty, so Matt delegates to nobody (fail closed).
+  const MATT_DIRECTORS=Object.freeze((Array.isArray(registry?.mattTargets)?registry.mattTargets:[])
+    .filter(id=>id!=='auto'&&typeof id==='string'));
   const PROJECTS=Object.freeze({
     town:{name:'PAPERWORLD',director:'matt'},
     workshop:{name:'Listening Mirror',director:'listening-director'},
@@ -17,7 +22,7 @@
     markets:{name:'Markets',director:'markets-director'}
   });
   const AGENTS=Object.freeze({
-    matt:{name:'Matt',role:'chief',project:'town',reportsTo:'human',canDelegateTo:['listening-director','pokemon-director','wellbeing-director','studio-director']},
+    matt:{name:'Matt',role:'chief',project:'town',reportsTo:'human',canDelegateTo:MATT_DIRECTORS},
     'listening-director':{name:'Listening Mirror Director',role:'director',project:'workshop',reportsTo:'matt',canDelegateTo:['listening-developer']},
     'listening-developer':{name:'Listening Mirror Developer',role:'worker',project:'workshop',reportsTo:'listening-director',canDelegateTo:[]},
     'pokemon-director':{name:'Pokémon Director',role:'director',project:'pokemon',reportsTo:'matt',canDelegateTo:['pokemon-developer']},

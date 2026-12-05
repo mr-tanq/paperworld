@@ -2,12 +2,16 @@
    Uses an authenticated, existing Supabase-style client transport provided by caller.
    This module does not expose secrets or grant permissions. */
 (function(root,factory){
- 'use strict';const api=factory();
- if(typeof module==='object'&&module.exports)module.exports=api;
+ 'use strict';const node=typeof module==='object'&&module.exports;
+ const api=factory(node?require('./director-registry.js'):root.PaperworldDirectorRegistry);
+ if(node)module.exports=api;
  else root.PaperworldAgentStore=api;
-})(typeof globalThis!=='undefined'?globalThis:this,function(){
+})(typeof globalThis!=='undefined'?globalThis:this,function(registry){
  'use strict';
- const ALLOWED=new Set(['matt','listening-director','listening-developer','pokemon-director','wellbeing-director','studio-director','shop-director','markets-director']);
+ // A1.R4: every registered Director (js/director-registry.js) plus Matt and Luna's Developer; without the registry,
+ // only the non-Director threads remain (fail closed).
+ const ALLOWED=new Set(['matt','listening-developer',
+  ...(Array.isArray(registry?.directorIds)?registry.directorIds.filter(id=>typeof id==='string'):[])]);
  const UUID=/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
  function create({transport}){
   if(typeof transport!=='function')throw Error('Authenticated transport required');

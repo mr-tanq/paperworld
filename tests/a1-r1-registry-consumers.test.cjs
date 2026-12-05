@@ -167,7 +167,9 @@ test('A1.R1 ratchet: no new Director-id literals outside the registry sources',(
  // the ratchet itself is honest: every registered Director is counted, quotes of all three kinds, and the sources are
  // the only exclusions
  assert.deepEqual(RATCHET.SOURCES,['supabase/functions/paperworld-task-dispatch/capability-registry.mjs',
-  'supabase/functions/paperworld-task-dispatch/projects.mjs','supabase/functions/paperworld-watch/projects.mjs']);
+  'supabase/functions/paperworld-task-dispatch/projects.mjs','supabase/functions/paperworld-watch/projects.mjs',
+  // A1.R4: the generated browser view, kept identical to the registry by tests/a1-r4-browser-registry.test.cjs
+  'js/director-registry.js']);
  const re=RATCHET.literalPattern(R.directors());
  for(const id of R.directors())for(const q of ["'",'"','`'])assert.equal((q+id+q).match(re).length,1,q+id);
  assert.equal(("'listening-director\"").match(re),null);

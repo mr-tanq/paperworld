@@ -4,6 +4,8 @@
  */
 (()=>{'use strict';
  const view=document.querySelector('#view'),world=()=>window.PaperworldWorld,cloud=()=>window.PaperworldCloudUI;
+ // A1.R4: the Directors with a direct chat, from the registry's browser view (js/director-registry.js); none without it.
+ const directChatDirector=id=>(window.PaperworldDirectorRegistry?.directChatIds||[]).includes(id);
  if(!view)return;
  let openId=null,revision=0,busy=false;
  const mattReplies=[];
@@ -1426,7 +1428,8 @@
        status.textContent='Ο Matt έρχεται με νέα…';
       }
      }});
-   if(result.delegated&&['listening-director','studio-director','pokemon-director'].includes(result.directorId)){
+   // A1.R4: the Directors whose replies Matt relays, from the registry's browser view (none without it).
+   if(result.delegated&&(window.PaperworldDirectorRegistry?.mattReplyIds||[]).includes(result.directorId)){
     if(activeMattDirector!==result.directorId)mattConversation.length=0;
     activeMattDirector=result.directorId;
     mattConversation.push({role:'human',text:text.slice(0,600)},
@@ -1553,9 +1556,7 @@
   }
  }
  function rememberAction(item,message){
-  if(openId==='matt'||![
-    'listening-director','pokemon-director','studio-director','wellbeing-director','shop-director','markets-director'
-   ].includes(openId)||typeof cloud()?.proposeDirectorCorrection!=='function'||
+  if(openId==='matt'||!directChatDirector(openId)||typeof cloud()?.proposeDirectorCorrection!=='function'||
    !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(message?.id||''))
    return;
   const targetDirector=openId;
@@ -2021,8 +2022,7 @@
    await runMattWorkflow(text);
    return;
   }
-  const isDirector=['listening-director','pokemon-director',
-   'studio-director','wellbeing-director','shop-director','markets-director'].includes(id);
+  const isDirector=directChatDirector(id);
   if(isDirector){await submitDirector(id,text);return}
   busy=true;field.disabled=true;send.disabled=true;
   try{

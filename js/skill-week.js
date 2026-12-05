@@ -3,8 +3,9 @@
  * paperworld-watch/skill-week.mjs) has the SAME skillsWeekText(); a test keeps
  * them identical. Real counts only; no notes, no scores; private Directors
  * (Dave, Mike) are never included. */
-(function(root,factory){const api=factory();if(typeof module==='object'&&module.exports)module.exports=api;else root.PaperworldSkillWeek=api})
-(typeof globalThis!=='undefined'?globalThis:this,function(){
+(function(root,factory){const node=typeof module==='object'&&module.exports;
+ const api=factory(node?require('./director-registry.js'):root.PaperworldDirectorRegistry);if(node)module.exports=api;else root.PaperworldSkillWeek=api})
+(typeof globalThis!=='undefined'?globalThis:this,function(registry){
 'use strict';
 // ---- skillsWeekText: SAME function in js/skill-week.js and supabase/functions/paperworld-watch/skill-week.mjs (a test compares them) ----
 function skillsWeekText(list){
@@ -28,8 +29,12 @@ function skillsWeekText(list){
 }
 // ---- end skillsWeekText ----
 
-const PRIVATE=new Set(['wellbeing-director','markets-director']);
-const CANDIDATES=Object.freeze([['listening-director','Luna'],['pokemon-director','Joey'],['studio-director','Crow'],['shop-director','James']]);
+// A1.R4: from the registry's browser view (js/director-registry.js). A Director counts as private unless the registry
+// says otherwise, and without the registry there is no candidate at all (fail closed).
+const REG_DIRECTORS=Array.isArray(registry?.directors)?registry.directors:[];
+const PRIVATE=new Set(REG_DIRECTORS.filter(d=>d?.private!==false).map(d=>d?.id));
+const CANDIDATES=Object.freeze(REG_DIRECTORS.filter(d=>d?.private===false&&typeof d.id==='string'&&typeof d.name==='string')
+ .map(d=>Object.freeze([d.id,d.name])));
 // Passport answers (7 days + all time) -> the same aggregate the Edge Function builds.
 function fromPassport(name,week,all,sinceIso){
  const d=week?.director||{};

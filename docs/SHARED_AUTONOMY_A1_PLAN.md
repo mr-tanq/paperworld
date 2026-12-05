@@ -871,12 +871,34 @@ and `sql/`, and fails if the count grows. Order:
    - **Alex-lite:** a `paperworld` Director and scope row would be accepted by the registry tables, but nothing can run:
      the mission table still allows only the four existing projects (`CHECK (project_id in …)`, R5 work) and Alex is
      not registered. `generateEngine(deriveEngineViews(…))` shows the scope row such a proposal would produce.
-3. **R3 — Server chat and delegation lists:** implemented in this PR (not deployed).
+3. **R3 — Server chat and delegation lists:** merged (#399) and deployed (Render on 8654843).
    - Explicit chat surface declarations in the Capability Registry derive direct profiles, memory project binding, Matt targets, auto/consult membership, Worker mappings and team snapshot scope. Registration alone enables none of these surfaces.
    - Existing manual wellbeing consent, private redaction, authority, project-specific actions and routing prompt wording are preserved by design. Alex is synthetic only; no new Director is registered.
-   - Parity and fail-closed tests cover existing profiles, router prompt/parser, private data and team snapshots; literal ratchet 814 → 770. CI pending.
-4. **R4 — Browser lists:** `js/cloud.js` and the related UI. Each list keeps its current members. Character and
+   - Parity and fail-closed tests cover existing profiles, router prompt/parser, private data and team snapshots; literal ratchet 814 → 770.
+4. **R4 — Browser lists:** implemented in its own PR (not deployed). Each list keeps its current members. Character and
    workshop data stay separate and optional.
+   - **Browser view:** the registry derives `BROWSER_VIEWS` (each Director's id, display name, UI project and private
+     flag; the direct-chat, Matt-target, Matt-consent, Matt-reply and weekly-ideas lists). The browser cannot import the
+     registry module, so `scripts/browser-director-registry.cjs` generates `js/director-registry.js`
+     (`window.PaperworldDirectorRegistry`), loaded before every consumer; a test keeps it identical to the registry. It
+     carries no capability, engine project, repository, path, contract, Matt profile, route line, alias, Worker or
+     consent wording, and grants nothing: the server and RLS stay the authority.
+   - **Lists:** the A1.R3 chat surfaces give direct chat, Matt targets, the wellbeing consent rule and the relayed Matt
+     replies; the weekly-ideas list is a new opt-in (`browser:{proposals:true}`) on the five Directors that had it.
+     Registration alone adds a Director to the Director roster only, never to a surface.
+   - **Consumers migrated:** `js/cloud.js` (weekly ideas, direct chat, Matt targets and consent), `js/agents.js` (Matt's
+     delegation list), `js/agent-conversation-store.js`, `js/matt-history.js`, `js/skill-week.js`, `js/app.js` (chat
+     peers, Matt's journey) and `js/world-dialogue.js` (direct chat, Matt's relayed replies). Not migrated on purpose:
+     character, artwork and workshop configuration (portraits, sprites, positions, room maps, greetings) and
+     single-Director features (Crow's studio, Luna's and Dave's dashboards).
+   - **Fail closed:** without the browser view, or with a malformed one, every Director list is empty: direct chat,
+     Matt delegation, Director threads, relayed replies and skills-week candidates are refused; Matt keeps his own thread.
+   - **Tests:** `tests/a1-r4-browser-registry.test.cjs` (behaviour parity with the code of main 8654843, saved in
+     `tests/fixtures/a1-r4-legacy/` and `tests/fixtures/a1-r4-browser-lists.json`, through Node and through the browser
+     script path; privacy; fail closed; malformed opt-ins; Alex-lite through `deriveBrowserViews()` without
+     registering). Literal ratchet 770 → 703.
+   - **Deploy (owner, when chosen):** the page picks it up with the merged `index.html`; the Render server (which reads
+     `js/agents.js` and `js/matt-history.js`) on its next normal deploy. No SQL, settings, secrets or function deploy.
 5. **R5+ — SQL `CHECK (director_id in …)` constraints:** one table per PR, each replaced by a foreign key to
    `paperworld_directors_v1`, with a migration test on a copy of the current data.
 
