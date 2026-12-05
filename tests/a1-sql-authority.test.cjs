@@ -148,14 +148,16 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  assert.match(V2_SQL,/errcode='23514'/);
 });
 
-test('A1.4 scope: only owner-message writers write a contract (via server/authority/); retries, redo, routines, CI and the SQL stay as they were',()=>{
- // Retry and redo (A1.5), routines (A1.6), CI initiatives and findings (A1.7) are not migrated yet: they never build a
- // contract. The intake builds one only through server/authority/a1-contracts.cjs.
- const sources=['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-autonomous-mission-api.cjs',
-  'supabase/functions/paperworld-task-dispatch/luna-mode.mjs'];
- for(const f of sources){
+test('A1.4/A1.5 scope: only owner-message writers build a contract; retries and redo only inherit it; routines, CI and the SQL stay as they were',()=>{
+ // Routines (A1.6), CI initiatives and findings (A1.7) are not migrated yet: they never build a contract. The intake
+ // builds one only through server/authority/a1-contracts.cjs. Retry and redo (A1.5) carry the parent's verbatim
+ // through inheritPolicy and never build, change or name a contract themselves.
+ for(const f of ['supabase/functions/paperworld-task-dispatch/luna-mode.mjs'])
+  assert.doesNotMatch(read(f),/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\.|authority\/a1-contracts/,f);
+ for(const f of ['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-autonomous-mission-api.cjs']){
   const s=read(f);
-  assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\.|authority\/a1-contracts/,f);
+  assert.match(s,/inheritPolicy\(/,f);
+  assert.doesNotMatch(s,/dualWrite|buildContract|inheritContract|policy\.contract|contract:|confirmation:|authority:|authority\/a1-contracts/,f);
  }
  assert.doesNotMatch(read('server/v5-matt-task-intake.cjs'),/authority-contract\.mjs|dualWrite|buildContract/,'intake uses the A1.4 module only');
  assert.match(read('server/v5-matt-task-intake.cjs'),/require\('\.\/authority\/a1-contracts\.cjs'\)/);

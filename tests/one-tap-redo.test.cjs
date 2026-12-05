@@ -44,8 +44,14 @@ test('redo: only the owner\'s stopped coding tasks; never twice',async()=>{
  assert.equal((await fake({project:'wellbeing'}).call({})).body.error,'mission_not_redoable');
  assert.equal((await fake({owner:'99999999-9999-4999-8999-999999999999'}).call({})).body.error,'mission_not_redoable');
  assert.equal((await fake().call({extra:1})).body.error,'invalid_mission');
- const started=fake({prior:{id:'x',status:'working'}});const r=await started.call({});
+ // the exact redo row, already running: reported as already started, never queued again
+ const first=fake();await first.call({});
+ const written=first.calls.find(([m,u])=>m==='POST'&&u.includes('paperworld_autonomous_missions_v5'))[2];
+ const started=fake({prior:{...written,status:'working',engine:'v1',spec}});const r=await started.call({});
  assert.equal(r.body.already,true);assert.ok(!started.calls.some(([,u])=>u.includes('/rpc/')),'an already started redo is not queued again');
+ // A1.5: a running row at the redo id that is NOT this redo is never reported as it
+ const foreign=fake({prior:{id:'x',status:'working'}});const c=await foreign.call({});
+ assert.equal(c.status,409);assert.equal(c.body.error,'redo_conflict');assert.ok(!foreign.calls.some(([,u])=>u.includes('/rpc/')));
 });
 test('the button is where "needs you" is: the chat note and the Work card',()=>{
  const chat=fs.readFileSync('js/world-dialogue.js','utf8'),work=fs.readFileSync('js/workspace.js','utf8');

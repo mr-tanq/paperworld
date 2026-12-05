@@ -204,6 +204,51 @@ export function inheritContract(parent){
  return deepFreeze(structuredClone(parent));
 }
 export function sameContract(a,b){return canonical(a)===canonical(b)}
+// A1.5: the policy of a retry or redo, built from the STORED parent row only. What the parent was authorized with is
+// carried verbatim and never rebuilt: policy.authority (v1, still enforced), policy.contract (v2, through
+// inheritContract: validated, copied, never widened) and policy.confirmation (A1.4). `drop` removes the parent's own
+// lineage keys, `lineage` adds the child's; neither may name one of those keys. Throws when the parent's contract is
+// invalid or its v1 view disagrees with it: no retry is better than a reconstructed one. The database checks the same
+// (exact inheritance, inherited attestation, confirmation of the parent).
+const INHERITED=Object.freeze(['authority','contract','confirmation']);
+export function inheritPolicy(parentPolicy,{drop=[],lineage={}}={}){
+ if(parentPolicy!=null&&!isObject(parentPolicy))fail('policy_invalid');
+ if(!Array.isArray(drop)||!isObject(lineage))fail('inheritance_invalid');
+ const parent=parentPolicy||{};
+ if([...drop,...Object.keys(lineage)].some(k=>INHERITED.includes(k)))fail('inheritance_widening');
+ const out={};
+ for(const [k,v] of Object.entries(parent))if(!drop.includes(k)&&!INHERITED.includes(k))out[k]=structuredClone(v);
+ for(const [k,v] of Object.entries(lineage))if(v!==undefined)out[k]=structuredClone(v);
+ if(Object.hasOwn(parent,'contract')){
+  out.contract=structuredClone(inheritContract(parent.contract));
+  const v1=toV1(parent.contract);
+  if(v1&&canonical(v1)!==canonical(parent.authority))fail('inheritance_v1_mismatch');
+ }
+ if(Object.hasOwn(parent,'authority'))out.authority=structuredClone(parent.authority);
+ if(Object.hasOwn(parent,'confirmation'))out.confirmation=structuredClone(parent.confirmation);
+ if(!sameInheritance(parent,out))fail('inheritance_mismatch');
+ return out;
+}
+// The child carries exactly the parent's authority, contract and confirmation (each present in both or in neither).
+export function sameInheritance(parentPolicy,childPolicy){
+ const p=isObject(parentPolicy)?parentPolicy:{},c=isObject(childPolicy)?childPolicy:{};
+ return INHERITED.every(k=>Object.hasOwn(p,k)===Object.hasOwn(c,k)&&canonical(p[k])===canonical(c[k]));
+}
+// An interrupted retry or redo resumes only on the row it would have written: same owner, thread, project, goal and an
+// identical policy. Anything else (a row written by another path, or changed) is never planned or queued.
+export function sameMissionRow(row,expected){
+ return isObject(row)&&isObject(expected)&&['owner_id','thread_id','project_id','goal'].every(k=>row[k]===expected[k])&&
+  canonical(row.policy)===canonical(expected.policy);
+}
+// Resuming an existing retry or redo also needs its execution scope to be exactly the expected one: a draft has none
+// yet (no engine, no spec); a planned row has exactly the expected engine and the exact bounded spec the writer plans.
+// Any other status is never resumed (the writer reports it only after sameMissionRow).
+export function resumableMission(row,expected,{engine,spec}={}){
+ if(!sameMissionRow(row,expected)||!isObject(spec)||typeof engine!=='string')return false;
+ if(row.status==='draft')return row.engine===null&&row.spec===null;
+ if(row.status==='planned')return row.engine===engine&&isObject(row.spec)&&canonical(row.spec)===canonical(spec);
+ return false;
+}
 
 // ---------------------------------------------------------------------------------------------------
 // Binding: a valid SHAPE is not trust. Before a stored contract may authorize anything (A1.4+), the reader checks it

@@ -2246,7 +2246,43 @@ Findings:
   2. SQL: sql/paperworld_owner_proposals_v1.sql, then sql/paperworld_diagnostic_capability_v1.sql (inert, flags off);
   3. deploy paperworld-watch and paperworld-luna-health (paperworld-task-dispatch optional: no behaviour change), then
      Render, all with flags off;
-  4. gate: every flag stays off until retry/redo compatibility for contract missions is verified (A1.5 review);
+  4. gate: every flag stays off until retry/redo compatibility for contract missions is verified (A1.5 merged and
+     deployed, plus the read-only post-deploy check);
   5. PAPERWORLD_A1_CONTRACTS=on on Render first, then on paperworld-luna-health (the reverse order breaks diagnostics
      with mission_required);
   6. PAPERWORLD_A1_CONFIRMATIONS=on on Render. Rollback: unset in reverse order.
+
+**Shared Autonomy A1.5: Retry and redo authority inheritance (implemented; nothing deployed, flags off).**
+- Status at start: A1.4 merged (PR #390); A1.3 and A1.3.1 SQL installed in production; A1.4 SQL not applied; all
+  flags off.
+- Audit: the automatic retry (`queueRetry` in paperworld-task-dispatch, from fail(), trusted verification, merge
+  conflicts, missing PRs and the sweep), the owner redo (`redo` in server/v5-autonomous-mission-api.cjs) and the CI
+  initiative (paperworld-watch, which copies the latest mission's policy). Nothing else copies lineage.
+- One shared helper, `inheritPolicy` (authority-contract.mjs): authority, contract (via `inheritContract`) and
+  confirmation carried verbatim, never rebuilt or widened; lineage can neither drop nor override them; a parent with
+  an invalid contract or a v1/v2 disagreement is not retried (`not_retried`) or redone (`redo_authority_invalid`).
+- Interrupted and concurrent requests: an existing row at the deterministic retry/redo id is planned or queued only if
+  it is exactly the row the writer would write (`sameMissionRow`), otherwise `retry_conflict` / `redo_conflict`; a lost
+  insert race re-reads and continues on the same row. One mission and one run per stop.
+- Final review of #391 (3053b45), fixed: sameMissionRow is checked before a row is reported as already started
+  (`already_queued`, `already:true`), also after the concurrent-insert recovery; an existing planned retry/redo is
+  resumed only with exactly the expected engine (`v1`) and bounded spec (`resumableMission`), and a draft only without
+  engine and spec; any mismatch is `retry_conflict` / `redo_conflict` and nothing is queued. Adversarial PostgreSQL
+  regression tests for both paths (they fail on 3053b45); a resume with a different deterministic spec text is now
+  refused instead of queued (the owner can redo).
+- A1.4 activation blocker resolved: paperworld-watch copied `redoOf` into a CI initiative; from a redo of a contract
+  mission the v2 guard refused it. It now drops `redoOf` like `retryOf`, contract and confirmation.
+- Unchanged: two retries per original (the last narrowed to three files), budgets, protected paths, the Luna-finding
+  refusal, the `ci_repair` mapping, trusted verification; a redo keeps the original's retryDepth. v1 and legacy rows
+  keep their exact previous policy shapes. Known for A1.7: a CI initiative still copies other policy keys of the
+  latest mission (e.g. a v1 authority, retryDepth).
+- Production schema (read-only, 2026-12-05): the bodies of A0, guard v2, inheritance, attestation, plan_task,
+  queue_task and both Luna guards are byte-identical to the repository; the five mission triggers match; 67 missions,
+  none with a contract, confirmation, authority or attestation; 7 legacy retries and 1 legacy redo.
+- Tests: tests/a1-retry-redo.test.cjs (7, offline); tests/integration/retry-redo-postgres.cjs (10, PostgreSQL with the
+  production trigger set via tests/sql/paperworld-a1-5-retry-redo.sql): multi-generation retries and the limit,
+  redo after needs_you, confirmed missions, v1/legacy shapes, tampering, duplicate execution, interrupted requests,
+  the real paperworld-watch. Writer mutations all caught.
+- Runbook (docs/SHARED_AUTONOMY_A1_PLAN.md, "A1.4 deployment and activation runbook") updated: deploy
+  paperworld-task-dispatch, paperworld-watch and Render with the A1.5 code (flags off), run the read-only post-deploy
+  check; only then the A1.4 flags (contracts, then confirmations).

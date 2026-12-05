@@ -243,7 +243,8 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
    const id=await uuidFrom('paperworld-initiative:'+projectId+':'+key);
    // A1.4: an owner message's contract and confirmation belong to that mission alone; a CI initiative is not an owner
    // message and never inherits them (the v2 guard would refuse another mission's contract). Unchanged without them.
-   const {retryOf,retryReason,contract,confirmation,...base}=last.policy||{};
+   // A1.5: nor is it a redo of that mission: redoOf is lineage, like retryOf (a contract parent would refuse it).
+   const {retryOf,retryReason,redoOf,contract,confirmation,...base}=last.policy||{};
    const exists=(await db('paperworld_autonomous_missions_v5?select=id,status&id=eq.'+id+'&limit=1'))?.[0];
    if(!exists){
     await db('paperworld_autonomous_missions_v5','POST',{id,owner_id:last.owner_id,thread_id:last.thread_id,

@@ -4,6 +4,7 @@
  * controller.auto_merge_verified and the trusted workflow proved its exact head.
  */
 import {taskWritesAllowed} from './luna-mode.mjs';
+import {inheritPolicy,sameMissionRow,resumableMission} from './authority-contract.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
 
@@ -213,13 +214,27 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   const tail=last||previous;
   const spec={...mission.spec,summary:(String(mission.spec.summary||'').slice(0,800-tail.length)+tail),
    ...(last?{maxFiles:Math.min(3,Number(mission.spec.maxFiles)||3)}:{})};
+  // A1.5: the retry carries the parent's authority, contract and confirmation verbatim (inheritPolicy); a parent whose
+  // stored contract is invalid is not retried. Everything else in the policy (budgets, limits) is copied as before.
+  let policy;
+  try{policy=inheritPolicy(mission.policy,{lineage:{retryOf:mission.id,retryReason:reason,retryDepth:depth+1}})}
+  catch(_){return {state:'not_retried'}}
+  const row={id,owner_id:mission.owner_id,thread_id:mission.thread_id,project_id:mission.project_id,goal:mission.goal,policy};
+  const cols='id,status,owner_id,thread_id,project_id,goal,policy,engine,spec';
   try{
-   const existing=await fetchOne('paperworld_autonomous_missions_v5',{select:'id,status',id:'eq.'+id});
+   let existing=await fetchOne('paperworld_autonomous_missions_v5',{select:cols,id:'eq.'+id});
    if(!existing){
-    await db('paperworld_autonomous_missions_v5','POST',{id,owner_id:mission.owner_id,
-     thread_id:mission.thread_id,project_id:mission.project_id,goal:mission.goal,status:'draft',
-     policy:{...(mission.policy||{}),retryOf:mission.id,retryReason:reason,retryDepth:depth+1}});
-   }else if(existing.status!=='draft'&&existing.status!=='planned')return {state:'already_queued',missionId:id};
+    // a concurrent retry of the same stop may insert first: the deterministic id makes it the same row
+    try{await db('paperworld_autonomous_missions_v5','POST',{...row,status:'draft'})}
+    catch(e){existing=await fetchOne('paperworld_autonomous_missions_v5',{select:cols,id:'eq.'+id});if(!existing)throw e}
+   }
+   if(existing){
+    // a row at the retry id is this retry only if it is exactly the row this writer writes (also when it already runs)
+    if(!sameMissionRow(existing,row))return {state:'retry_conflict',missionId:id};
+    if(existing.status!=='draft'&&existing.status!=='planned')return {state:'already_queued',missionId:id};
+    // an interrupted retry resumes only with exactly the expected execution scope (engine and bounded spec)
+    if(!resumableMission(existing,row,{engine:'v1',spec}))return {state:'retry_conflict',missionId:id};
+   }
    const now=await fetchOne('paperworld_autonomous_missions_v5',{select:'id,status',id:'eq.'+id});
    if(now?.status==='draft'&&await rpc('paperworld_v5_plan_task',{p_mission:id,p_spec:spec})!==true)
     return {state:'retry_plan_refused'};
