@@ -34,5 +34,11 @@ test('Dave gets identical guide with explicit consent via Matt without cross-pro
  assert.match(recipes,/\.\.\.projectKnowledge\(route,'delegation'\)/);
  assert.match(delegate,/directorContext\.delegation\(\{route,/);
  assert.match(delegate,/wellbeingConsent/);
- assert.match(delegate,/Treat all personal context as sensitive/);
+ const {CAPABILITIES}=require('../server/matt-delegation.cjs');
+ const {CHAT_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+ assert.match(CAPABILITIES['wellbeing-director'].domain,/Treat all personal context as sensitive and never share with other projects, Matt routing or Workers\./);
+ assert.ok(CHAT_VIEWS.privateMattIds.includes('wellbeing-director'));
+ assert.ok(!CHAT_VIEWS.autoDirectorIds.includes('wellbeing-director'));
+ assert.ok(!CHAT_VIEWS.consultDirectorIds.includes('wellbeing-director'));
+ assert.match(delegate,/PRIVATE_MATT\.has\(route\)&&\s*\(data\.targetDirector!==route\|\|\s*data\.wellbeingConsent!==WELLBEING_CONSENT\)/);
 });
