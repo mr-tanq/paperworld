@@ -351,8 +351,8 @@ test('the function contains no AI, notification, Developer assignment, schedule 
  assert.doesNotMatch(src,/anthropic|openai|push_subscriptions|webpush|assignee|pg_cron|cron\.schedule|method:'(PUT|PATCH|DELETE)'/i);
  assert.equal([...src.matchAll(/method:'POST'/g)].length,2,'only database RPCs and the fixed workflow dispatch');
  assert.deepEqual([...src.matchAll(/rpc\((?:b|budget\(LIMITS\.finishMs\)),\s*'([a-z0-9_]+)'/g)].map(m=>m[1]).sort(),['paperworld_luna_begin_ingest_v1',
-  'paperworld_luna_diagnostic_claim_v1','paperworld_luna_diagnostic_report_v1','paperworld_luna_ingest_v1','paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1','paperworld_luna_reconcile_diagnostics_v1']);
- assert.equal([...src.matchAll(/rpc\(/g)].length,10,'the helper and nine allowlisted RPC calls');
+  'paperworld_luna_diagnostic_claim_v1','paperworld_luna_diagnostic_claim_v2','paperworld_luna_diagnostic_permission_v1','paperworld_luna_diagnostic_report_v1','paperworld_luna_ingest_v1','paperworld_luna_pipeline_active_v1','paperworld_luna_pipeline_begin_v1','paperworld_luna_pipeline_finish_v1','paperworld_luna_pipeline_stored_v1','paperworld_luna_reconcile_diagnostics_v1']);
+ assert.equal([...src.matchAll(/rpc\(/g)].length,12,'the helper and eleven allowlisted RPC calls');
  assert.doesNotMatch(src,/Deno\.env\.get\('(?!.)/);
  const sql=fs.readFileSync(path.join(__dirname,'..','sql','paperworld_luna_health_v1.sql'),'utf8');
  assert.doesNotMatch(sql,/\b(drop table|drop function|alter table public\.(?!paperworld_luna_)|cron\.|pg_cron|net\.http|truncate)\b/i,'additive only, no cron, no network');

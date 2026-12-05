@@ -14,6 +14,7 @@
  * Pure helpers plus one RPC; no model call, no new paid call.
  */
 'use strict';
+const crypto=require('node:crypto');
 const {ownerAuthority}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
 const {readIntent,narrowDecision,narrowToInvestigation,confirmationIntent}=
  require('../../supabase/functions/paperworld-task-dispatch/intent.mjs');
@@ -66,12 +67,35 @@ function bindingFor(row,{ownerId,directorId,requestId,projectId}){
  return {mission:{id:row?.id,owner:row?.owner_id,root:row?.id,director:directorId,project:projectId},
   source:{kind:'owner_request',requestId,owner:ownerId,director:directorId,authenticated:true}};
 }
+// The exact stored authorization of a row: with contracts, the stored v1 decision (its finding is a description of the
+// reported fault, never a permission), the v2 contract and the confirmation record must equal what this request
+// computes; without contracts, a row must carry none of them.
+function sameStoredContract(policy,expected){
+ if(!expected)return !policy?.contract&&!policy?.confirmation;
+ const strip=a=>{if(!a||typeof a!=='object')return a;const {finding,...rest}=a;return rest};
+ const eq=(a,b)=>JSON.stringify(canonical(a??null))===JSON.stringify(canonical(b??null));
+ return !!policy?.contract&&eq(policy.contract,expected.contract)&&eq(strip(policy.authority),strip(expected.authority))&&
+  (!('confirmation' in expected)||eq(policy.confirmation,expected.confirmation));
+}
 // Steps 2 and 3 of the flow. Throws on any refusal: the mission then stays an inert draft.
 async function authorize({query,row,contract,ownerId,directorId,requestId,projectId}){
  if(row?.id!==requestId||row.owner_id!==ownerId||row.project_id!==projectId)throw code('contract_row_mismatch');
  const stored=row.policy?.contract;
  if(!stored)throw code('contract_missing');
  if(contract&&JSON.stringify(canonical(stored))!==JSON.stringify(canonical(contract)))throw code('contract_row_mismatch');
+ // A confirmed mission is the consumed proposal, read back by the server: this request consumed it, and the goal and
+ // decision are the proposal's own (the database trigger enforces the same independently).
+ const confirmation=row.policy?.confirmation;
+ if(confirmation){
+  const rows=await query('paperworld_owner_proposals_v1?id=eq.'+confirmation.proposalId+'&owner_id=eq.'+ownerId+
+   '&status=eq.consumed&consumed_request_id=eq.'+requestId+'&select=id,source_request_id,director_id,decision,goal&limit=1');
+  const p=Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  const {finding,...decision}=row.policy.authority||{};
+  if(!p||p.source_request_id!==confirmation.sourceRequestId||p.director_id!==directorId||p.goal!==row.goal||
+   JSON.stringify(canonical(p.decision))!==JSON.stringify(canonical(decision))||
+   confirmation.goalSha256!==crypto.createHash('sha256').update(p.goal,'utf8').digest('hex'))
+   throw code('contract_confirmation_mismatch');
+ }
  const bound=verifyBinding(stored,bindingFor(row,{ownerId,directorId,requestId,projectId}));
  if(!bound.bound)throw code('contract_'+bound.reason);
  const verdict=await query('rpc/paperworld_execution_contract_attest_v2','POST',{p_mission:requestId,p_owner:ownerId});
@@ -84,4 +108,4 @@ function canonical(v){
  return v;
 }
 module.exports=Object.freeze({contractsEnabled,confirmationsEnabled,SEMANTIC_ACTIVATION,ownerDecision,effectiveMode,
- ownerContract,investigationDecision,bindingFor,authorize});
+ ownerContract,investigationDecision,bindingFor,authorize,sameStoredContract});

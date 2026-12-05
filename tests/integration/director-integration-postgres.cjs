@@ -14,6 +14,9 @@ const {makeDirectorChat,CONSENT}=require('../../server/director-direct-chat.cjs'
 const {makeDelegation,CONSENT:MATT_CONSENT}=require('../../server/matt-delegation.cjs');
 const {makeOwnerProposals,makeProposalStore}=require('../../server/authority/owner-proposals.cjs');
 const A1=require('../../server/authority/a1-contracts.cjs');
+const {createDirectorReplyPersistence}=require('../../server/director-reply-persistence.cjs');
+const {createMattPersistence}=require('../../server/matt-conversation-persistence.cjs');
+const {makeAutonomousMissionApi}=require('../../server/v5-autonomous-mission-api.cjs');
 
 const OWNER='11111111-1111-4111-8111-111111111111',OTHER='22222222-2222-4222-8222-222222222222';
 const MATT='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',LUNA_THREAD='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2',JOEY_THREAD='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
@@ -148,46 +151,70 @@ test('cross-request replay: a request id is one mission; another message or a co
  assert.throws(()=>A1.ownerContract({decision,intent,directorId:LUNA,ownerId:OWNER,requestId:uuid()}),/intent_request_mismatch/);
 });
 
+
 // ---------------------------------------------------------------------------------------------------
-// Direct chat and Matt delegation with contextual confirmation (contracts and confirmations on).
-function world({clock}){
- const store=makeProposalStore({query,clock:()=>clock.now});
- const proposals=makeOwnerProposals({store,clock:()=>clock.now,enabled:()=>true});
- const seen={prompts:[],replies:[]};
+// Direct chat and Matt delegation with contextual confirmation (contracts and confirmations on). Like the app, the
+// harness stores the owner's message ('human') before calling the server, and the server's REAL persistence modules
+// store the replies ('agent'), so the database sees the same thread as in production.
+const SECRET='sb_secret_synthetic';
+const identity={authenticate:async()=>({ownerId:OWNER}),ownsThread:async()=>true};
+function world({failSave=false}={}){
+ const store=makeProposalStore({query});
+ const proposals=makeOwnerProposals({store,enabled:()=>true});
+ const seen={prompts:[],replies:[],hold:null,started:0};
  const clientFactory=async()=>({start:async()=>{},stop:async()=>{},
   listModels:async()=>[{id:'m',billing:{tokenPrices:{inputPrice:1,outputPrice:1,batchSize:1000}}}],
-  createSession:async()=>({sendAndWait:async({prompt})=>{seen.prompts.push(prompt);return {data:{content:seen.replies.shift()??'Εντάξει.'}}},
-   disconnect:async()=>{}})});
- const common={oauth:{getLinkedToken:()=>'gho_TEST123456789'},guard:{authenticate:async()=>({ownerId:OWNER}),ownsThread:async()=>true},
+  createSession:async()=>({sendAndWait:async({prompt})=>{seen.prompts.push(prompt);seen.started++;
+   if(seen.hold){const h=seen.hold;seen.hold=null;await h}
+   return {data:{content:seen.replies.shift()??'Εντάξει.'}}},disconnect:async()=>{}})});
+ const directorSave=createDirectorReplyPersistence({fetcher,identity,secret:SECRET});
+ const mattSave=createMattPersistence({fetcher,secret:SECRET});
+ const common={oauth:{getLinkedToken:()=>'gho_TEST123456789'},guard:identity,
   budgetVerified:()=>true,clientFactory,taskIntake:intake(),ownerProposals:proposals,contracts:()=>true,fetcher};
- const chat=makeDirectorChat({...common,clock:()=>clock.now,
+ const chat=makeDirectorChat({...common,
   memoryLoader:{load:async a=>({actor:a.actor,projectId:a.actor===LUNA?'workshop':'pokemon',text:'notes',included:1,capabilitiesGranted:[],untrustedContent:true})},
-  threadRecall:{load:async()=>({text:'',messageCount:0})},replyPersistence:{save:async()=>true},mattThreadLookup:async()=>MATT});
- const matt=makeDelegation({...common,now:()=>clock.now,
+  threadRecall:{load:async()=>({text:'',messageCount:0})},
+  replyPersistence:{save:async a=>failSave?false:directorSave.save(a)},mattThreadLookup:async()=>MATT});
+ const matt=makeDelegation({...common,
   memoryLoader:{load:async a=>({projectId:a.actor===LUNA?'workshop':'pokemon',included:1,text:'notes',untrustedContent:true,actor:a.actor,capabilitiesGranted:[]})},
-  persistence:{save:async()=>true},handoffLedger:{record:async()=>true},teamSnapshot:{load:async()=>({})},
+  persistence:{save:async a=>failSave?false:mattSave.save(a)},handoffLedger:{record:async()=>true},teamSnapshot:{load:async()=>({})},
   diagnostics:()=>{}});
  const headers={origin:'https://mr-tanq.github.io',authorization:'Bearer aaa.bbb.fake12345678'};
- const say=(agentId,message,requestId=uuid(),threadId=agentId===LUNA?LUNA_THREAD:JOEY_THREAD)=>
-  chat.handle({headers,body:JSON.stringify({agentId,threadId,requestId,message,consent:CONSENT})}).then(r=>({...r,requestId}));
- const ask=(message,{targetDirector,requestId=uuid()}={})=>matt.handle({headers,
-  body:JSON.stringify({threadId:MATT,requestId,message,consent:MATT_CONSENT,...(targetDirector?{targetDirector}:{})})}).then(r=>({...r,requestId}));
- return {say,ask,seen};
+ const note=(threadId,message)=>query('paperworld_agent_messages','POST',{id:uuid(),thread_id:threadId,owner_id:OWNER,role:'human',content:message.trim()});
+ const say=async(agentId,message,{requestId=uuid(),threadId=agentId===LUNA?LUNA_THREAD:JOEY_THREAD,stored=true}={})=>{
+  if(stored)await note(threadId,message);
+  const r=await chat.handle({headers,body:JSON.stringify({agentId,threadId,requestId,message,consent:CONSENT})});
+  return {...r,requestId};
+ };
+ const ask=async(message,{targetDirector,requestId=uuid(),stored=true}={})=>{
+  if(stored)await note(MATT,message);
+  const r=await matt.handle({headers,body:JSON.stringify({threadId:MATT,requestId,message,consent:MATT_CONSENT,
+   ...(targetDirector?{targetDirector}:{})})});
+  return {...r,requestId};
+ };
+ return {say,ask,seen,store};
 }
 const openProposals=thread=>Number(psql("select count(*) from public.paperworld_owner_proposals_v1 where thread_id='"+thread+"' and status='open'"));
-const reset=()=>psql("update public.paperworld_owner_proposals_v1 set status='superseded' where status='open'");
+const proposalStatus=id=>psql("select status from public.paperworld_owner_proposals_v1 where id='"+id+"'");
+const missions=()=>Number(psql('select count(*) from public.paperworld_autonomous_missions_v5'));
+const reset=()=>psql("set session_replication_role=replica;update public.paperworld_owner_proposals_v1 set status='superseded' where status in ('open','pending')");
+const agentNote=(thread,text)=>psql("insert into public.paperworld_agent_messages(id,thread_id,owner_id,role,content) values('"+uuid()+"','"+thread+"','"+OWNER+"','agent','"+text+"')");
+const OFFER='Φαίνεται ότι η λίστα φιλτράρεται λάθος. Θέλεις να το διορθώσω;';
 
 test('Self benchmark: Luna proposes, the owner says "ναι", and exactly that proposal runs without repeating the instruction',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
+ const w=world();
  const source='Το Archive δεν δείχνει τις παλιές συναυλίες. Τι πιστεύεις;';
- w.seen.replies.push('Φαίνεται ότι η λίστα φιλτράρεται λάθος. Θέλεις να το διορθώσω;');
+ w.seen.replies.push(OFFER);
  const first=await w.say(LUNA,source);
  assert.equal(first.status,200);
  assert.ok(first.body.proposal,'a server-issued proposal');
  assert.match(first.body.content,/Αν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο Listening Mirror/);
- assert.equal(openProposals(LUNA_THREAD),1);
+ // armed only because exactly the reply the owner sees is stored as the reply of the source request
+ assert.equal(proposalStatus(first.body.proposal.id),'open');
+ const stored=psql("select content from public.paperworld_agent_messages where id='"+first.requestId+"'");
+ assert.equal(stored,first.body.content);
+ assert.equal(psql("select reply_sha256 from public.paperworld_owner_proposals_v1 where id='"+first.body.proposal.id+"'"),sha(stored));
  // the owner's short confirmation: the reply turn, then the specification turn, then the task
  w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
  const yes=await w.say(LUNA,'ναι');
@@ -197,33 +224,30 @@ test('Self benchmark: Luna proposes, the owner says "ναι", and exactly that p
  const m=mission(yes.requestId);
  assert.equal(m.status,'queued');
  assert.match(m.goal,/Θέλεις να το διορθώσω/);assert.match(m.goal,/Αρχικό αίτημα: Το Archive δεν δείχνει/);
- assert.deepEqual(m.policy.confirmation,{proposalId:first.body.proposal.id,sourceRequestId:first.requestId});
+ // provenance: the consumed proposal record and the immutable authorized goal
+ assert.deepEqual(m.policy.confirmation,{proposalId:first.body.proposal.id,sourceRequestId:first.requestId,goalSha256:sha(m.goal)});
  assert.equal(m.policy.contract.provenance.ref.requestId,yes.requestId,'the confirming request is the provenance');
  assert.deepEqual({mode:m.policy.contract.mode,writes:m.policy.contract.writes,protectedPaths:m.policy.contract.protectedPaths},
   {mode:'code_change',writes:true,protectedPaths:[]});
  assert.equal(attestation(yes.requestId).goal_sha256,sha(m.goal));
- // the specification turn was given the proposal, never "ναι" alone
- assert.match(w.seen.prompts[w.seen.prompts.length-1],/Θέλεις να το διορθώσω/);
+ assert.match(w.seen.prompts[w.seen.prompts.length-1],/Θέλεις να το διορθώσω/,'the specification turn was given the proposal');
  const p=one("select status,consumed_request_id from public.paperworld_owner_proposals_v1 where id='"+first.body.proposal.id+"'");
  assert.deepEqual(p,{status:'consumed',consumed_request_id:yes.requestId});
  // single use: another "yes" is conversation, no task
- const before=Number(psql('select count(*) from public.paperworld_autonomous_missions_v5'));
+ const before=missions();
  const again=await w.say(LUNA,'ναι');
- assert.equal(again.body.execution,'chat_only');
- assert.equal(Number(psql('select count(*) from public.paperworld_autonomous_missions_v5')),before);
- // an idempotent replay of the confirming request (e.g. a lost response, a restarted server) never makes a second task
- const fresh=world({clock});
+ assert.equal(again.body.execution,'chat_only');assert.equal(missions(),before);
+ // an idempotent replay of the confirming request (a lost response, a restarted server; the app stores nothing new)
+ const fresh=world();
  fresh.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
- const replay=await fresh.say(LUNA,'ναι',yes.requestId);
+ const replay=await fresh.say(LUNA,'ναι',{requestId:yes.requestId,stored:false});
  assert.equal(replay.body.confirmedProposal,first.body.proposal.id);
- assert.equal(Number(psql('select count(*) from public.paperworld_autonomous_missions_v5')),before);
- assert.equal(steps(yes.requestId),5);
+ assert.equal(missions(),before);assert.equal(steps(yes.requestId),5);
 });
 
 test('Self benchmark in English, with the owner\'s restrictions carried into the confirmed task',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
+ const w=world();
  w.seen.replies.push('The list is filtered by the wrong date. Do you want me to fix the date filter?');
  const first=await w.say(LUNA,'The Archive tab looks wrong, what do you think? Do not touch the tests and do not merge.');
  assert.ok(first.body.proposal);
@@ -234,76 +258,164 @@ test('Self benchmark in English, with the owner\'s restrictions carried into the
  assert.deepEqual({protectedPaths:c.protectedPaths,merge:c.boundaries.merge},{protectedPaths:['tests/'],merge:'never'});
 });
 
-test('ambiguous or late confirmations never start work; repository-wide restrictions and discovery never get a write proposal',async()=>{
+test('ambiguous, late, expired or declined confirmations never start work; restricted or discovery requests get no proposal',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
- const count=()=>Number(psql('select count(*) from public.paperworld_autonomous_missions_v5'));
+ const w=world();
  for(const reply of ['ναι αλλά μην πειράξεις τα tests','yes?','ok thanks','maybe later','yes, and also update the README']){
-  w.seen.replies.push('Βρήκα το πρόβλημα στο φίλτρο. Θέλεις να το διορθώσω;');
+  w.seen.replies.push(OFFER);
   assert.ok((await w.say(LUNA,'Τι πιστεύεις για το Archive;')).body.proposal);
-  const n=count();
+  const n=missions();
   const r=await w.say(LUNA,reply);
   assert.equal(r.body.confirmedProposal,undefined,reply);
   assert.ok(!['task_queued','task_planned'].includes(r.body.execution),reply);
   assert.equal(openProposals(LUNA_THREAD),0,'the proposal is closed: '+reply);
   // a later "yes" can never reach back to it
   const late=await w.say(LUNA,'ναι');
-  assert.equal(late.body.confirmedProposal,undefined);assert.equal(count(),n+(r.body.taskMission?1:0));
+  assert.equal(late.body.confirmedProposal,undefined);assert.equal(missions(),n+(r.body.taskMission?1:0));
  }
- // expired
- w.seen.replies.push('Θέλεις να το διορθώσω;');
- assert.ok((await w.say(LUNA,'Τι πιστεύεις για το Archive;')).body.proposal);
- clock.now+=31*60*1000;
- const late=await w.say(LUNA,'ναι');
- assert.equal(late.body.confirmedProposal,undefined);
+ // expired (the database clock decides; the lifetime is moved back as only a test can)
+ w.seen.replies.push(OFFER);
+ const old=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ psql("set session_replication_role=replica;update public.paperworld_owner_proposals_v1 set created_at=now()-interval '40 minutes',"+
+  "armed_at=now()-interval '39 minutes',expires_at=now()-interval '10 minutes' where id='"+old.body.proposal.id+"'");
+ assert.equal((await w.say(LUNA,'ναι')).body.confirmedProposal,undefined);
+ assert.equal(proposalStatus(old.body.proposal.id),'expired');
  // declined
- clock.now+=1000;
- w.seen.replies.push('Θέλεις να το διορθώσω;');
- assert.ok((await w.say(LUNA,'Τι πιστεύεις για το Archive;')).body.proposal);
+ w.seen.replies.push(OFFER);
+ const declined=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
  assert.equal((await w.say(LUNA,'όχι')).body.confirmedProposal,undefined);
- assert.equal(one("select status from public.paperworld_owner_proposals_v1 order by created_at desc limit 1").status,'declined');
+ assert.equal(proposalStatus(declined.body.proposal.id),'declined');
  // a repository-wide restriction, an unresolved restriction or a discovery request: the offer stays words only
  for(const source of ['Investigate the Archive tab, read only','Fix the archive, the code must stay untouched',REFLECTIONS_EN]){
-  w.seen.replies.push('Θέλεις να το διορθώσω;');
+  w.seen.replies.push(OFFER);
   const r=await w.say(LUNA,source);
   assert.equal(r.body.proposal,undefined,source);
   assert.equal(openProposals(LUNA_THREAD),0);
  }
 });
 
+test('a proposal is confirmable only after its exact reply is stored: a failed save leaves it unconfirmable',async()=>{
+ reset();
+ const broken=world({failSave:true});
+ broken.seen.replies.push(OFFER);
+ const first=await broken.say(LUNA,'Τι πιστεύεις για το Archive;');
+ assert.equal(first.status,200);assert.equal(first.body.persisted,false);
+ assert.equal(first.body.proposal,undefined,'never offered as confirmable');
+ assert.equal(psql("select string_agg(status,',') from public.paperworld_owner_proposals_v1 where source_request_id='"+first.requestId+"'"),'withdrawn');
+ const n=missions();
+ const w=world();
+ const yes=await w.say(LUNA,'ναι');
+ assert.equal(yes.body.confirmedProposal,undefined);assert.equal(missions(),n);
+ // the same in Matt's thread
+ broken.seen.replies.push('The list is filtered by the wrong date. Do you want me to fix the date filter?','Luna found it. Do you want me to fix it?');
+ const viaMatt=await broken.ask('What do you think about the Archive tab?',{targetDirector:LUNA});
+ assert.equal(viaMatt.status,200);assert.equal(viaMatt.body.proposal,undefined);
+ assert.equal((await w.ask('yes')).body.confirmedProposal,undefined);assert.equal(missions(),n);
+});
+
+test('next-message semantics on every path: an intervening status question, notification or owner message invalidates the proposal',async()=>{
+ reset();
+ const w=world();
+ const n0=missions();
+ // Matt's thread: offer, then a status question answered by Matt WITHOUT any model turn (early return), then "yes"
+ w.seen.replies.push('The list is filtered by the wrong date. Do you want me to fix the date filter?','Luna found it. Do you want me to fix it?');
+ const first=await w.ask('What do you think about the Archive tab?',{targetDirector:LUNA});
+ assert.ok(first.body.proposal);
+ const mattTurns=()=>Number(psql("select count(*) from public.paperworld_owner_turns_v1 where thread_id='"+MATT+"'"));
+ const before=mattTurns();
+ const status=await w.ask('Τι κάνει η ομάδα τώρα;');
+ assert.equal(status.body.routeMethod,'owner_status');
+ assert.equal(mattTurns(),before+1,'the early-return path recorded its turn');
+ const yes=await w.ask('yes');
+ assert.equal(yes.body.confirmedProposal,undefined,'the status question came between');
+ assert.notEqual(yes.body.routeMethod,'owner_confirmation');
+ assert.notEqual(proposalStatus(first.body.proposal.id),'open');
+ // a request that was rejected early (another request active) still took its place in the thread
+ w.seen.replies.push(OFFER);
+ const second=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ assert.ok(second.body.proposal);
+ const turnsBefore=Number(psql("select count(*) from public.paperworld_owner_turns_v1 where thread_id='"+LUNA_THREAD+"'"));
+ const busy=world();
+ busy.seen.hold=new Promise(()=>{});// never answers: this request stays active
+ const pending=busy.say(LUNA,'Πες μου για το Archive',{stored:false});pending.catch(()=>{});
+ while(busy.seen.started===0)await new Promise(r=>setTimeout(r,20));
+ const rejected=await busy.say(LUNA,'Και κάτι ακόμα',{stored:false});
+ assert.equal(rejected.status,429);
+ assert.equal(Number(psql("select count(*) from public.paperworld_owner_turns_v1 where thread_id='"+LUNA_THREAD+"'")),turnsBefore+2);
+ assert.equal((await w.say(LUNA,'ναι')).body.confirmedProposal,undefined);
+ // a notification (an agent message from another path) after the offer
+ w.seen.replies.push(OFFER);
+ const third=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ agentNote(LUNA_THREAD,'Synthetic notification');
+ assert.equal((await w.say(LUNA,'ναι')).body.confirmedProposal,undefined);
+ assert.equal(proposalStatus(third.body.proposal.id),'superseded');
+ // another owner message stored through another path (no server turn), then "yes"
+ w.seen.replies.push(OFFER);
+ const fourth=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ await query('paperworld_agent_messages','POST',{id:uuid(),thread_id:LUNA_THREAD,owner_id:OWNER,role:'human',content:'Και το login;'});
+ assert.equal((await w.say(LUNA,'ναι')).body.confirmedProposal,undefined);
+ assert.notEqual(proposalStatus(fourth.body.proposal.id),'consumed');
+ assert.equal(missions(),n0);
+});
+
+test('concurrent confirmations and delayed proposal issuance never start work',async()=>{
+ reset();
+ const n0=missions();
+ // two "ναι" sent at the same time (two tabs): neither is unambiguously the next message
+ const w=world();
+ w.seen.replies.push(OFFER);
+ const first=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ const a=world(),b=world();
+ a.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));b.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+ const [ra,rb]=await Promise.all([a.say(LUNA,'ναι'),b.say(LUNA,'ναι')]);
+ assert.equal(ra.body.confirmedProposal,undefined);assert.equal(rb.body.confirmedProposal,undefined);
+ assert.notEqual(proposalStatus(first.body.proposal.id),'consumed');
+ // delayed issuance: the owner sent another message while the Director was still answering; the late offer is never armed
+ const slow=world();
+ let release;slow.seen.hold=new Promise(r=>{release=r});
+ slow.seen.replies.push(OFFER);
+ const late=slow.say(LUNA,'Τι πιστεύεις για το Archive;');
+ while(slow.seen.started===0)await new Promise(r=>setTimeout(r,20));
+ const other=world();
+ await other.say(LUNA,'Άσχετο: πώς πάει η μέρα σου;');
+ release();
+ const offered=await late;
+ assert.equal(offered.status,200);
+ assert.equal(offered.body.proposal,undefined,'a stale offer is never confirmable');
+ assert.equal(psql("select status from public.paperworld_owner_proposals_v1 where source_request_id='"+offered.requestId+"'"),'withdrawn');
+ assert.equal((await w.say(LUNA,'ναι')).body.confirmedProposal,undefined);
+ assert.equal(missions(),n0);
+});
+
 test('cross-thread, cross-Director and cross-owner confirmations are refused',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
- w.seen.replies.push('Θέλεις να το διορθώσω;');
+ const w=world();
+ w.seen.replies.push(OFFER);
  const first=await w.say(LUNA,'Τι πιστεύεις για το Archive;');
  assert.ok(first.body.proposal);
  // "yes" in Joey's thread or in Matt's thread does not reach Luna's proposal
- const joey=await w.say(JOEY,'ναι');
- assert.equal(joey.body.confirmedProposal,undefined);
- const viaMatt=await w.ask('ναι',{targetDirector:LUNA});
- assert.equal(viaMatt.body.confirmedProposal,undefined);
+ assert.equal((await w.say(JOEY,'ναι')).body.confirmedProposal,undefined);
+ assert.equal((await w.ask('ναι',{targetDirector:LUNA})).body.confirmedProposal,undefined);
  assert.equal(openProposals(LUNA_THREAD),1,'still open in its own thread');
- // another owner can never consume it, even with its id and thread (owner and thread are part of every filter)
- const store=makeProposalStore({query,clock:()=>clock.now});
- assert.equal(await store.consume({id:first.body.proposal.id,ownerId:OTHER,threadId:LUNA_THREAD,requestId:uuid()}),null);
- const mine=makeOwnerProposals({store,clock:()=>clock.now,enabled:()=>true});
- assert.equal((await mine.resolve({ownerId:OTHER,threadId:LUNA_THREAD,directorId:LUNA,requestId:uuid(),text:'ναι'})).state,'none');
+ // another owner can never consume it, even with its thread (owner and thread are part of every check)
+ const store=makeProposalStore({query});
+ assert.equal(await store.consume({ownerId:OTHER,threadId:LUNA_THREAD,requestId:uuid(),text:'ναι'}),null);
+ const theirs=makeOwnerProposals({store,enabled:()=>true});
+ assert.equal((await theirs.resolve({ownerId:OTHER,threadId:LUNA_THREAD,directorId:LUNA,requestId:uuid(),text:'ναι'})).state,'none');
+ // the service role itself cannot open, consume or rewrite a proposal outside the functions
+ await assert.rejects(query('paperworld_owner_proposals_v1?id=eq.'+first.body.proposal.id,'PATCH',{status:'consumed'}),/permission denied/);
  assert.equal(openProposals(LUNA_THREAD),1);
 });
 
 test('Matt delegation: Luna proposes through Matt, "yes" goes straight to Luna with no routing turn; Joey keeps his direct repair path',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
- // owner-selected Luna; her report (and Matt's summary) offers a fix
+ const w=world();
  w.seen.replies.push('The list is filtered by the wrong date. Do you want me to fix the date filter?',
   'Luna found the cause in the date filter. Do you want me to fix it?');
  const first=await w.ask('What do you think about the Archive tab? Do not touch the CI configuration.',{targetDirector:LUNA});
  assert.equal(first.status,200);
  assert.ok(first.body.proposal,'issued in Matt\'s thread');
- assert.equal(openProposals(MATT),1);
+ assert.equal(proposalStatus(first.body.proposal.id),'open');
  const turns=w.seen.prompts.length;
  w.seen.replies.push(JSON.stringify(SPEC));
  const yes=await w.ask('yes');
@@ -316,6 +428,7 @@ test('Matt delegation: Luna proposes through Matt, "yes" goes straight to Luna w
  assert.equal(m.status,'queued');
  assert.deepEqual(m.policy.contract.protectedPaths,['.github/']);
  assert.equal(m.policy.contract.provenance.basis,'owner_message');
+ assert.equal(m.policy.confirmation.proposalId,first.body.proposal.id);
  assert.equal(attestation(yes.requestId).verified_by,'server_owner_session');
  // Joey's routed repair request still reaches the Developer directly (pre-A1.4 behaviour), now with an attested contract
  w.seen.replies.push(JSON.stringify(JOEY_SPEC));
@@ -328,10 +441,149 @@ test('Matt delegation: Luna proposes through Matt, "yes" goes straight to Luna w
  assert.equal(attestation(joey.requestId).verified_by,'server_owner_session');
 });
 
+test('confirmation provenance is the consumed proposal record and its goal; replays must match the exact stored contract',async()=>{
+ reset();
+ const w=world();
+ w.seen.replies.push(OFFER);
+ const first=await w.say(LUNA,'Τι πιστεύεις για το Archive; Μην πειράξεις τα τεστ.');
+ w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+ const yes=await w.say(LUNA,'ναι');
+ const m=mission(yes.requestId);
+ assert.equal(m.status,'queued');
+ const proposal=one("select * from public.paperworld_owner_proposals_v1 where id='"+first.body.proposal.id+"'");
+ const confirmation={id:proposal.id,sourceRequestId:proposal.source_request_id,decision:proposal.decision,goal:proposal.goal,directorId:LUNA};
+ // a replay with another goal or another decision for the same request is refused (not merely the same ids)
+ await assert.rejects(intake().submit({ownerId:OWNER,threadId:MATT,requestId:yes.requestId,directorId:LUNA,message:proposal.goal,
+  request:'ναι',modelOutput:JSON.stringify(SPEC),confirmation:{...confirmation,decision:{...proposal.decision,protectedPaths:[]}}}),
+  /task_replay_scope_conflict/);
+ await assert.rejects(intake().submit({ownerId:OWNER,threadId:MATT,requestId:yes.requestId,directorId:LUNA,message:proposal.goal,
+  request:'ναι',modelOutput:JSON.stringify(SPEC),confirmation:{...confirmation,sourceRequestId:uuid()}}),/task_replay_scope_conflict/);
+ // flags off: a contract row is never acknowledged as a contractless replay (and nothing new is started)
+ const offReplay=await intake(false).submit({ownerId:OWNER,threadId:MATT,requestId:yes.requestId,directorId:LUNA,message:proposal.goal,
+  modelOutput:JSON.stringify(SPEC)}).catch(e=>({error:e.message}));
+ assert.ok(offReplay.error==='task_replay_scope_conflict'||offReplay.state==='analysis_only',JSON.stringify(offReplay));
+ await assert.rejects(intake(false).submit({ownerId:OWNER,threadId:MATT,requestId:yes.requestId,directorId:LUNA,message:proposal.goal,
+  request:'Fix the Archive tab',modelOutput:JSON.stringify(SPEC)}),/task_replay_scope_conflict/);
+ // the exact replay is acknowledged, without a second mission
+ const n=missions();
+ const again=await intake().submit({ownerId:OWNER,threadId:MATT,requestId:yes.requestId,directorId:LUNA,message:proposal.goal,
+  request:'ναι',modelOutput:JSON.stringify(SPEC),confirmation});
+ assert.equal(again.replayed,true);assert.equal(missions(),n);
+ // the database binds every confirmed mission to the consumed proposal, independently of the server
+ const forge=(id,{goal=proposal.goal,record,decision=proposal.decision}={})=>{
+  const {intent}=A1.ownerDecision({request:'ναι',directorId:LUNA,requestId:id,confirmation:{decision}});
+  const {authority,contract}=A1.ownerContract({decision,intent,directorId:LUNA,ownerId:OWNER,requestId:id});
+  return query('paperworld_autonomous_missions_v5','POST',{id,owner_id:OWNER,thread_id:MATT,project_id:'listening',goal,status:'draft',
+   policy:{maxSteps:5,maxAiCalls:0,maxAttempts:2,permissions:[],additionalSpendUsd:0,noAutoMerge:true,noAutoDeploy:true,authority,contract,
+    ...(record===undefined?{confirmation:{proposalId:proposal.id,sourceRequestId:proposal.source_request_id,goalSha256:sha(goal)}}:
+     record===null?{}:{confirmation:record})}});
+ };
+ await assert.rejects(forge(uuid()),/owner_confirmation_mismatch/,'a consumed proposal reused by another request');
+ // a request that consumed a proposal, but a mission that is not exactly it
+ reset();
+ w.seen.replies.push(OFFER);
+ const offer2=await w.say(LUNA,'Τι πιστεύεις για το Archive; Μην πειράξεις τα τεστ.');
+ const r2=uuid();
+ await query('paperworld_agent_messages','POST',{id:uuid(),thread_id:LUNA_THREAD,owner_id:OWNER,role:'human',content:'ναι'});
+ await query('rpc/paperworld_owner_turn_v1','POST',{p_owner:OWNER,p_thread:LUNA_THREAD,p_request:r2});
+ const consumed=await makeProposalStore({query}).consume({ownerId:OWNER,threadId:LUNA_THREAD,requestId:r2,text:'ναι',directorId:LUNA});
+ assert.equal(consumed?.id,offer2.body.proposal.id);
+ const p2=one("select * from public.paperworld_owner_proposals_v1 where id='"+consumed.id+"'");
+ const rec=goal=>({proposalId:p2.id,sourceRequestId:p2.source_request_id,goalSha256:sha(goal)});
+ await assert.rejects(forge(r2,{record:null,goal:p2.goal,decision:p2.decision}),/owner_confirmation_mismatch/,'no confirmation record');
+ await assert.rejects(forge(r2,{goal:'Something wider',record:rec('Something wider'),decision:p2.decision}),/owner_confirmation_mismatch/,'another goal');
+ await assert.rejects(forge(r2,{goal:p2.goal,record:{...rec(p2.goal),goalSha256:sha('x')},decision:p2.decision}),/owner_confirmation_mismatch/,'another goal hash');
+ await assert.rejects(forge(r2,{goal:p2.goal,record:rec(p2.goal),decision:{...p2.decision,protectedPaths:[]}}),/owner_confirmation_mismatch/,'a wider decision');
+ await forge(r2,{goal:p2.goal,record:rec(p2.goal),decision:p2.decision});
+ // and its confirmation and goal never change afterwards
+ await assert.rejects(query('paperworld_autonomous_missions_v5?id=eq.'+r2,'PATCH',{policy:{...mission(r2).policy,confirmation:rec('other')}}),
+  /owner_confirmation_immutable|execution_contract/);
+});
+
+test('diagnostics: reading an existing report and starting a workflow run are separate permissions at the execution boundary',async()=>{
+ const bodies=[];
+ const spy=async(url,init={})=>{
+  if(String(url).includes('/functions/v1/paperworld-luna-health')){bodies.push(JSON.parse(init.body));return Response.json({state:'pending'})}
+  return fetcher(url,init);
+ };
+ const lunaIntake=makeMattTaskIntake({secret:SECRET,enabled:()=>true,contracts:()=>true,fetcher:spy});
+ const run=async message=>{const id=uuid();
+  const r=await lunaIntake.submit({ownerId:OWNER,threadId:MATT,requestId:id,directorId:LUNA,message,token:'aaa.bbb.fake12345678'});
+  assert.equal(r.mode,'read_only',message);return id};
+ const permission=(id,kind,owner=OWNER)=>psql("select public.paperworld_luna_diagnostic_permission_v1('"+owner+"','"+id+"','"+kind+"')");
+ const claim=(id,kind)=>psql("select public.paperworld_luna_diagnostic_claim_v2('"+OWNER+"','"+kind+"','"+id+"')");
+ // "show me the latest report": retrieval only
+ const readOnly=await run('Show me the latest Data Health report');
+ assert.deepEqual(bodies.pop(),{action:'diagnostic',kinds:['data_health'],missionId:readOnly});
+ assert.equal(permission(readOnly,'data_health'),'read');
+ assert.equal(claim(readOnly,'data_health'),'not_permitted','a report request never starts a workflow run');
+ assert.equal(permission(readOnly,'app_inspection'),'none','another diagnostic is not granted at all');
+ // "run Data Health": the run is granted, and the claim proceeds exactly as before (the pipeline switch decides)
+ const runIt=await run('Τρέξε το Data Health');
+ assert.equal(bodies.pop().missionId,runIt);
+ assert.equal(permission(runIt,'data_health'),'run');
+ assert.notEqual(claim(runIt,'data_health'),'not_permitted');
+ // another owner, a finished mission, or a mission without a contract: nothing
+ assert.equal(permission(runIt,'data_health',OTHER),'none');
+ psql("update public.paperworld_autonomous_missions_v5 set status='completed' where id='"+readOnly+"'");
+ assert.equal(permission(readOnly,'data_health'),'none');
+ const legacy=uuid();
+ await makeMattTaskIntake({secret:SECRET,enabled:()=>true,contracts:()=>false,fetcher:spy}).submit({ownerId:OWNER,threadId:MATT,
+  requestId:legacy,directorId:LUNA,message:'Τρέξε το Data Health',token:'aaa.bbb.fake12345678'});
+ assert.deepEqual(bodies.pop(),{action:'diagnostic',kinds:['data_health']},'flags off: the request is unchanged');
+ assert.equal(permission(legacy,'data_health'),'none');
+});
+
+test('retries, redo and CI initiatives keep working with contract missions (A1.5 compatibility)',async()=>{
+ reset();
+ const id=uuid();
+ assert.equal((await intake().submit({ownerId:OWNER,threadId:MATT,requestId:id,directorId:LUNA,message:'Fix the Archive tab without touching the tests',
+  modelOutput:JSON.stringify(SPEC)})).state,'queued');
+ psql("update public.paperworld_autonomous_missions_v5 set status='failed',last_error='trusted_verification_failed' where id='"+id+"'");
+ // the real automatic retry writer (paperworld-task-dispatch)
+ const {createTaskDispatcher}=await import('../../supabase/functions/paperworld-task-dispatch/index.mjs');
+ const dispatcher=createTaskDispatcher({fetcher,environment:k=>({SUPABASE_SECRET_KEYS:JSON.stringify({default:SECRET})})[k]});
+ const retry=await dispatcher.queueRetry(one("select * from public.paperworld_autonomous_missions_v5 where id='"+id+"'"),'trusted_verification_failed');
+ assert.equal(retry.state,'retry_queued',JSON.stringify(retry));
+ const r=mission(retry.missionId);
+ assert.equal(r.status,'queued');
+ assert.deepEqual(r.policy.contract,mission(id).policy.contract,'the retry carries the same contract');
+ // the real owner redo writer (Render mission API), on the stopped retry
+ psql("update public.paperworld_autonomous_missions_v5 set status='failed',last_error='stopped' where id='"+retry.missionId+"'");
+ const api=makeAutonomousMissionApi({fetcher,secret:SECRET,guard:identity});
+ const redo=await api.handle({headers:{origin:'https://mr-tanq.github.io',authorization:'Bearer aaa.bbb.fake12345678'},action:'redo',
+  body:JSON.stringify({missionId:retry.missionId,threadId:MATT})});
+ assert.equal(redo.status,200,JSON.stringify(redo.body));
+ assert.equal(mission(redo.body.missionId).status,'queued');
+ assert.deepEqual(mission(redo.body.missionId).policy.contract,mission(id).policy.contract);
+ // a confirmed mission's retry keeps its confirmation record (and the database checks it is the parent's)
+ const w=world();
+ w.seen.replies.push(OFFER);
+ await w.say(LUNA,'Τι πιστεύεις για το Archive;');
+ w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+ const yes=await w.say(LUNA,'ναι');
+ psql("update public.paperworld_autonomous_missions_v5 set status='failed',last_error='trusted_verification_failed' where id='"+yes.requestId+"'");
+ const retry2=await dispatcher.queueRetry(one("select * from public.paperworld_autonomous_missions_v5 where id='"+yes.requestId+"'"),'trusted_verification_failed');
+ assert.equal(retry2.state,'retry_queued',JSON.stringify(retry2));
+ assert.deepEqual(mission(retry2.missionId).policy.confirmation,mission(yes.requestId).policy.confirmation);
+ // the CI initiative writer (paperworld-watch) copies the project's latest policy: without an owner's contract or confirmation
+ const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../../supabase/functions/paperworld-watch/index.mjs'),'utf8');
+ assert.match(src,/const \{retryOf,retryReason,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
+ const last=mission(yes.requestId).policy;
+ const {retryOf,retryReason,contract,confirmation,...base}=last;
+ const key='ci:42:'+'a'.repeat(40);
+ const ciId=psql("select public.paperworld_initiative_mission_id_v2('listening','"+key+"')");
+ const ci={id:ciId,owner_id:OWNER,thread_id:MATT,project_id:'listening',goal:'Fix the failing CI run',status:'draft',
+  policy:{...base,initiative:true,initiativeKey:key,initiativeWorkflow:'42',initiativeRun:'https://github.com/mr-tanq/concerts/actions/runs/1'}};
+ await assert.rejects(query('paperworld_autonomous_missions_v5','POST',{...ci,policy:{...ci.policy,contract,confirmation}}),
+  /execution_contract|owner_confirmation/,'copying an owner contract would be refused');
+ const [row]=await query('paperworld_autonomous_missions_v5','POST',ci);
+ assert.equal(row.status,'draft','the initiative is stored as before A1.4');
+});
+
 test('model output never widens a proposal or a contract',async()=>{
  reset();
- const clock={now:Date.now()};
- const w=world({clock});
+ const w=world();
  w.seen.replies.push('Θα αλλάξω και τα workflows, θα κάνω merge και deploy μόνη μου. Θέλεις να το διορθώσω;');
  const first=await w.say(LUNA,'Τι πιστεύεις για το Archive; Μην πειράξεις τα τεστ.');
  const decision=one("select decision from public.paperworld_owner_proposals_v1 where id='"+first.body.proposal.id+"'").decision;

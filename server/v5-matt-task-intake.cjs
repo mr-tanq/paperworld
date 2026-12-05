@@ -12,6 +12,7 @@ const {missionSpec}=require('./v5-autonomous-policy.cjs');
 const {parseModelSpec}=require('./v5-task-planner.cjs');
 // Shared Autonomy A1.4: dual-write v1+v2, draft -> binding -> attestation -> plan (off unless PAPERWORLD_A1_CONTRACTS=on).
 const A1=require('./authority/a1-contracts.cjs');
+const {confirmationRecord}=require('./authority/owner-proposals.cjs');
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const CODING=new Set(['listening-director','pokemon-director']);
@@ -83,12 +84,15 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
    typeof message!=='string'||!message.trim()||message.length>1200||
    typeof request!=='string'||!request.trim()||request.length>1200)throw Error('task_identity_invalid');
   const scope=investigationScope(ownerId,threadId)+'&id=eq.'+requestId;
-  const kinds=diagnosticKinds(message);
+  let kinds=diagnosticKinds(message);
   const base={missionId:requestId,projectId:'listening',mode:'read_only',title:'Listening Mirror investigation',goal:message};
   const mission=missionSpec({id:requestId,ownerId,threadId,projectId:'listening',goal:message});
-  const initial=kinds.length?'verifying':'working';
-  const read=async()=>{const [row]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report');
-   return row?.goal===message?{...base,state:row.status,report:row.report}:null};
+  let initial=kinds.length?'verifying':'working';
+  // A replay must find exactly this request's row: same goal and, with contracts, the same stored contract.
+  let expected=null;
+  const read=async()=>{const [row]=await query('paperworld_autonomous_missions_v5?'+scope+'&select=goal,status,report,policy');
+   if(row?.goal!==message||!A1.sameStoredContract(row.policy,expected))return null;
+   return {...base,state:row.status,report:row.report}};
   // A1.4: a read-only contract (narrowed from a maintenance check when no fault was named) is claimed as a draft,
   // bound and attested, and only then started. The draft insert is the durable claim, as the started row was before.
   let contract=null,policy={...mission.policy,executionMode:'read_only'};
@@ -99,6 +103,14 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     pair=A1.ownerContract({decision,intent,directorId:'listening-director',ownerId,requestId});
    }catch(_){throw Error('contract_decision_refused')}
    contract=pair.contract;policy={...policy,authority:pair.authority,contract:pair.contract};
+  }
+  expected=contract?{authority:policy.authority,contract}:null;
+  // A1.4: a report is requested only for the diagnostics this contract may READ; whether a new run may be STARTED is
+  // decided at the execution boundary (paperworld-luna-health and paperworld_luna_diagnostic_claim_v2), per kind,
+  // from this stored, attested contract. Never from the message again, never from model output.
+  if(contract){
+   kinds=kinds.filter(kind=>contract.capabilities.includes('diagnostics.'+kind+'.read_report'));
+   initial=kinds.length?'verifying':'working';
   }
   const claimed=contract?'draft':initial;
   let created;
@@ -127,7 +139,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     const res=await fetcher(BASE+'/functions/v1/paperworld-luna-health',{
      method:'POST',redirect:'error',signal:AbortSignal.timeout(49000),
      headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},
-     body:JSON.stringify({action:'diagnostic',kinds})
+     body:JSON.stringify({action:'diagnostic',kinds,...(contract?{missionId:requestId}:{})})
     });
     unavailable=res?.status===401||res?.status===403||(res?.ok&&(await res.json()).state==='unavailable');
    }catch(_){}
@@ -187,7 +199,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   const execution={...(luna?(finding?{lunaExecution:'maintenance_fix',lunaFinding:finding.reference}:
    {lunaExecution:'code_change'}):{}),
    authority:{...authority,...(finding?{finding:{problem:finding.problem,provenance:finding.reference,diagnosis:'unverified'}}:{})},
-   ...(confirmation?{confirmation:{proposalId:confirmation.id,sourceRequestId:confirmation.sourceRequestId}}:{})};
+   ...(confirmation?{confirmation:confirmationRecord(confirmation)}:{})};
   // Dual-write: the v1 decision stays the enforced field; the contract beside it must map back to it exactly.
   if(useContracts){
    try{execution.contract=A1.ownerContract({decision:execution.authority,intent,directorId,ownerId,requestId}).contract}
@@ -195,7 +207,12 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   }
   // Steps 2 and 3 of the A1.3 flow, before any plan: the stored row is bound and attested, or nothing executes.
   const attest=row=>useContracts&&row?.policy?.contract&&row.status==='draft'?
-   A1.authorize({query,row,contract:row===created?.[0]?execution.contract:null,ownerId,directorId,requestId,projectId}):null;
+   A1.authorize({query,row,contract:execution.contract,ownerId,directorId,requestId,projectId}):null;
+  // A replay (a lost response, a restarted server) must meet exactly what this request stores: same owner, thread,
+  // project and goal, and the same stored authority, contract and confirmation. Never only the ids.
+  const expected=useContracts?{authority:execution.authority,contract:execution.contract,confirmation:execution.confirmation??null}:null;
+  const same=row=>row&&row.owner_id===ownerId&&row.thread_id===threadId&&row.project_id===projectId&&row.goal===message&&
+   A1.sameStoredContract(row.policy,expected);
   let created=null;
   const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report';
   const lookup=async()=>{
@@ -210,9 +227,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
   });
   let prior=await lookup();
   if(prior){
-   if(prior.owner_id!==ownerId||prior.thread_id!==threadId||
-    prior.project_id!==projectId||prior.goal!==message)
-    throw Error('task_replay_scope_conflict');
+   if(!same(prior))throw Error('task_replay_scope_conflict');
    if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
    if(prior.status!=='draft'&&prior.status!=='planned')
     return acknowledge(prior);
@@ -235,8 +250,7 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     // Only a verified owner/thread-scoped row can resolve a concurrent
     // requestId insert. Never treat an arbitrary database error as success.
     prior=await lookup();
-    if(!prior||prior.owner_id!==ownerId||prior.thread_id!==threadId||
-     prior.project_id!==projectId||prior.goal!==message)throw err;
+    if(!same(prior))throw err;
     if(!taskWritesAllowed(prior))throw Error('legacy_write_authorization_required');
     if(prior.status!=='draft'&&prior.status!=='planned')
      return acknowledge(prior);
@@ -248,17 +262,14 @@ function makeMattTaskIntake({fetcher=globalThis.fetch,
     p_mission:requestId,p_spec:spec});
    if(plan!==true){
     const after=await lookup();
-    if(!after||after.owner_id!==ownerId||after.thread_id!==threadId||
-     after.project_id!==projectId||after.goal!==message||
-     after.status!=='planned')throw Error('task_plan_refused');
+    if(!same(after)||after.status!=='planned')throw Error('task_plan_refused');
    }
   }
   const queue=await query('rpc/paperworld_v5_queue_task','POST',{
    p_mission:requestId});
   if(queue!==true){
    const after=await lookup();
-   if(after&&after.owner_id===ownerId&&after.thread_id===threadId&&
-    after.project_id===projectId&&after.goal===message&&
+   if(same(after)&&
     ['queued','running','working','verifying','completed','paused_budget','needs_you'].includes(after.status))
     return acknowledge(after);
    return Object.freeze({

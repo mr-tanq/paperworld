@@ -141,50 +141,96 @@ test('authorize refuses a row of another mission, owner or project, a missing or
  await assert.rejects(A1.authorize({...base,row,query:async()=>'refused'}),/contract_attestation_refused/);
 });
 
-test('the proposals store resolves only a pure confirmation, once, for the same owner and thread',async()=>{
- const clock={now:Date.parse('2026-12-04T10:00:00Z')};
- const rows=[];
+test('proposal lifecycle: confirm only through the database, bound to the exact stored reply, armed only after a save',async()=>{
+ const calls=[];
+ let consumed=null,closed=1,armed=true;
  const store={
-  open:async({ownerId,threadId})=>rows.filter(r=>r.owner_id===ownerId&&r.thread_id===threadId&&r.status==='open'),
-  consumedBy:async({ownerId,requestId})=>rows.find(r=>r.owner_id===ownerId&&r.consumed_request_id===requestId)||null,
-  close:async({ownerId,threadId,status})=>{for(const r of rows)if(r.owner_id===ownerId&&r.thread_id===threadId&&r.status==='open')r.status=status},
-  issue:async row=>{for(const r of rows)if(r.owner_id===row.owner_id&&r.thread_id===row.thread_id&&r.status==='open')r.status='superseded';rows.push({...row});return row},
-  consume:async({id,ownerId,threadId,requestId})=>{const r=rows.find(x=>x.id===id&&x.owner_id===ownerId&&x.thread_id===threadId&&x.status==='open');
-   if(!r||Date.parse(r.expires_at)<=clock.now)return null;r.status='consumed';r.consumed_request_id=requestId;return r},
-  decline:async({id})=>{const r=rows.find(x=>x.id===id);if(r)r.status='declined'}};
- let available=true;
- const p=P.makeOwnerProposals({store,clock:()=>clock.now,enabled:()=>true});
- const T='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3';
- const offer=()=>p.offer({ownerId:OWNER,threadId:T,directorId:LUNA,sourceRequestId:crypto.randomUUID(),
-  source:'Το Archive δεν δείχνει τις παλιές συναυλίες',reply:'Θέλεις να το διορθώσω;',available:async()=>available});
- const crypto=require('node:crypto');
- const first=await offer();
- assert.ok(first?.id);
- const yesId=crypto.randomUUID();
- const ok=await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:yesId,text:'ναι'});
- assert.equal(ok.state,'confirmed');assert.equal(ok.proposal.id,first.id);
- // replay of the same confirming request: the same proposal, marked as a replay
- const again=await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:yesId,text:'ναι'});
- assert.equal(again.state,'confirmed');assert.equal(again.replayed,true);assert.equal(again.proposal.id,first.id);
- // a second "yes" is just conversation
- assert.notEqual((await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:crypto.randomUUID(),text:'ναι'})).state,'confirmed');
- // another Director's thread or another owner never resolves it
- await offer();
- assert.notEqual((await p.resolve({ownerId:OWNER,threadId:T,directorId:JOEY,requestId:crypto.randomUUID(),text:'ναι'})).state,'confirmed');
- await offer();
- assert.equal((await p.resolve({ownerId:'22222222-2222-4222-8222-222222222222',threadId:T,directorId:LUNA,requestId:crypto.randomUUID(),text:'ναι'})).state,'none');
- // an ambiguous reply closes it
- assert.equal((await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:crypto.randomUUID(),text:'ναι αλλά όχι τα tests'})).state,'closed');
- assert.equal(rows.filter(r=>r.status==='open').length,0);
- // expired
- await offer();clock.now+=P.TTL_MS+1000;
- assert.notEqual((await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:crypto.randomUUID(),text:'ναι'})).state,'confirmed');
- // the developer unavailable: no proposal is offered at all
- available=false;
- assert.equal(await offer(),null);
- // off: nothing is ever resolved or offered
- const off=P.makeOwnerProposals({store,clock:()=>clock.now,enabled:()=>false});
- assert.equal((await off.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:crypto.randomUUID(),text:'ναι'})).state,'off');
+  turn:async a=>{calls.push(['turn',a]);return true},
+  insert:async row=>{calls.push(['insert',row]);return row},
+  arm:async a=>{calls.push(['arm',a]);return armed},
+  withdraw:async a=>{calls.push(['withdraw',a]);return true},
+  consume:async a=>{calls.push(['consume',a]);return consumed},
+  close:async a=>{calls.push(['close',a]);return closed}};
+ const p=P.makeOwnerProposals({store,enabled:()=>true});
+ const T='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3',R=crypto.randomUUID();
+ // a turn is recorded for every request; invalid ids record nothing
+ assert.equal(await p.turn({ownerId:OWNER,threadId:T,requestId:R}),true);
+ assert.equal(await p.turn({ownerId:OWNER,threadId:'x',requestId:R}),false);
+ // a pure confirmation asks the database to consume; the server never decides adjacency or expiry itself
+ assert.equal((await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:R,text:'ναι'})).state,'none');
+ assert.deepEqual(calls.at(-1),['consume',{ownerId:OWNER,threadId:T,requestId:R,text:'ναι',directorId:LUNA}]);
+ consumed={id:crypto.randomUUID(),owner_id:OWNER,thread_id:T,director_id:LUNA,source_request_id:RID,decision:{v:1},goal:'g',offer:'o',replayed:true};
+ const ok=await p.resolve({ownerId:OWNER,threadId:T,directorId:LUNA,requestId:R,text:'yes, go ahead'});
+ assert.equal(ok.state,'confirmed');assert.equal(ok.replayed,true);assert.equal(ok.proposal.goal,'g');
+ // a decline or any other message only closes
+ assert.equal((await p.resolve({ownerId:OWNER,threadId:T,requestId:R,text:'όχι'})).state,'declined');
+ assert.deepEqual(calls.at(-1),['close',{ownerId:OWNER,threadId:T,status:'declined'}]);
+ assert.equal((await p.resolve({ownerId:OWNER,threadId:T,requestId:R,text:'ναι αλλά όχι τα tests'})).state,'closed');
+ assert.deepEqual(calls.at(-1),['close',{ownerId:OWNER,threadId:T,status:'superseded'}]);
+ closed=0;assert.equal((await p.resolve({ownerId:OWNER,threadId:T,requestId:R,text:'ok thanks'})).state,'none');
+ // the draft carries nothing stored; publish binds it to the exact stored text, settle arms it only after a save
+ const args={ownerId:OWNER,threadId:T,directorId:LUNA,sourceRequestId:RID,source:'Το Archive δεν δουλεύει',reply:'Θέλεις να το διορθώσω;',available:async()=>true};
+ const draft=await p.prepare(args);
+ assert.ok(draft?.id);assert.equal(calls.filter(c=>c[0]==='insert').length,0);
+ assert.equal(await p.prepare({...args,available:async()=>false}),null,'no Developer: no proposal');
+ assert.equal(await p.prepare({...args,reply:'Το διόρθωσα.'}),null,'no offer: no proposal');
+ assert.equal(await p.prepare({...args,directorId:'studio-director'}),null);
+ const text='Θέλεις να το διορθώσω;\n\n'+P.proposalNotice(draft);
+ assert.equal(await p.publish(draft,text),true);
+ const row=calls.at(-1)[1];
+ assert.equal(row.status,'pending');assert.equal(row.reply_sha256,P.sha256(text));
+ assert.ok(!('expires_at' in row)&&!('created_at' in row),'the database sets the lifetime');
+ assert.equal(await p.settle(draft,false),false);assert.equal(calls.at(-1)[0],'withdraw','a failed save withdraws it');
+ assert.equal(await p.settle(draft,true),true);assert.equal(calls.at(-1)[0],'arm');
+ armed=false;assert.equal(await p.settle(draft,true),false);assert.equal(calls.at(-1)[0],'withdraw','a refused arm withdraws it');
+ // off: nothing is recorded, resolved or offered
+ const off=P.makeOwnerProposals({store,enabled:()=>false});
+ const before=calls.length;
+ assert.equal(await off.turn({ownerId:OWNER,threadId:T,requestId:R}),false);
+ assert.equal((await off.resolve({ownerId:OWNER,threadId:T,requestId:R,text:'ναι'})).state,'off');
+ assert.equal(await off.prepare(args),null);
+ assert.equal(calls.length,before);
+ // the confirmation record binds the proposal and its goal
+ assert.deepEqual({...P.confirmationRecord({id:'p',sourceRequestId:'s',goal:'g'})},{proposalId:'p',sourceRequestId:'s',goalSha256:P.sha256('g')});
+});
+
+test('luna-health: with a contract mission, a report request never dispatches a workflow; only a granted run does',async()=>{
+ const {createLunaHealth}=await import('../supabase/functions/paperworld-luna-health/index.mjs');
+ const owner=OWNER,token='synthetic.owner.token123';
+ const run=async({permission,missionId=RID,contracts='on',kinds=['data_health']})=>{
+  const seen={dispatch:0,claims:[]};
+  const json=v=>new Response(JSON.stringify(v),{status:200,headers:{'Content-Type':'application/json'}});
+  const fetcher=async(url,args={})=>{
+   const u=new URL(url);
+   if(u.hostname==='api.github.com'){if(/dispatches$/.test(u.pathname)){seen.dispatch++;return new Response(null,{status:204})}
+    return json(/runs/.test(u.pathname)?{workflow_runs:[]}:{id:1,path:'.github/workflows/'+u.pathname.split('/').pop(),state:'active'})}
+   if(u.pathname==='/auth/v1/user')return json({id:owner});
+   if(u.pathname==='/rest/v1/rpc/paperworld_luna_diagnostic_permission_v1')return json(permission);
+   if(u.pathname==='/rest/v1/rpc/paperworld_luna_diagnostic_report_v1')return json(null);
+   if(u.pathname==='/rest/v1/rpc/paperworld_luna_begin_ingest_v1')return json({state:'allowed',known:[]});
+   if(u.pathname==='/rest/v1/rpc/paperworld_luna_reconcile_diagnostics_v1')return json(kinds);
+   if(/paperworld_luna_diagnostic_claim_v[12]$/.test(u.pathname)){seen.claims.push(u.pathname.split('_').pop());return json('claimed')}
+   throw Error('unexpected '+u.pathname);
+  };
+  const health=createLunaHealth({fetcher,environment:k=>({PAPERWORLD_OWNER_ID:owner,PAPERWORLD_LUNA_DIAGNOSTICS:'on',
+   PAPERWORLD_A1_CONTRACTS:contracts,PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN:'synthetic_actions_token_12345678',
+   GITHUB_COPILOT_USER_TOKEN:'synthetic_read_token_123456789',SUPABASE_SERVICE_ROLE_KEY:'synthetic_service_key_123456789'})[k]});
+  const body={action:'diagnostic',kinds,...(missionId?{missionId}:{})};
+  const r=await health.handle(new Request('https://x.supabase.co/functions/v1/paperworld-luna-health',{method:'POST',
+   headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)}));
+  return {status:r.status,body:await r.json(),...seen};
+ };
+ const read=await run({permission:'read'});
+ assert.equal(read.status,200);assert.equal(read.dispatch,0);assert.deepEqual(read.claims,[]);
+ assert.equal(read.body.statuses.data_health,'not_permitted');
+ const none=await run({permission:'none'});
+ assert.equal(none.status,403);assert.equal(none.body.error,'capability_not_granted');assert.equal(none.dispatch,0);
+ const granted=await run({permission:'run'});
+ assert.equal(granted.status,200);assert.deepEqual(granted.claims,['v2'],'the database re-checks the run at the claim');assert.equal(granted.dispatch,1);
+ const missing=await run({permission:'run',missionId:null});
+ assert.equal(missing.status,400);assert.equal(missing.body.error,'mission_required');assert.equal(missing.dispatch,0);
+ const legacy=await run({permission:'run',missionId:null,contracts:'off'});
+ assert.deepEqual(legacy.claims,['v1'],'contracts off: the pre-A1.4 path is unchanged');
 });
 
 test('flags off: the writers keep the pre-A1.4 path (contract code only behind the flag)',()=>{

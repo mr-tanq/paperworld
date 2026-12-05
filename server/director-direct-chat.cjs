@@ -74,8 +74,8 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
  const intake=taskIntake||makeMattTaskIntake({fetcher});
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
  const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
- const proposals=ownerProposals||makeOwnerProposals({clock,enabled:()=>A1.confirmationsEnabled(),
-  store:makeProposalStore({query:serviceQuery({fetcher}),clock})});
+ const proposals=ownerProposals||makeOwnerProposals({enabled:()=>A1.confirmationsEnabled(),
+  store:makeProposalStore({query:serviceQuery({fetcher})})});
  // Completion news is delivered by Matt, so the mission lives in the owner's Matt thread.
  const findMattThread=mattThreadLookup||(async ownerId=>{
   const secret=process.env.PAPERWORLD_SUPABASE_SERVICE_ROLE_KEY||'';
@@ -106,6 +106,9 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    if(!await identity.ownsThread({ownerId,threadId:data.threadId,agentId,token}))
     return deny(404,'director_thread_not_found');
   }catch(_){return deny(401,'unauthorized')}
+  // A1.4: every accepted owner message of a Luna or Joey thread takes its place in the thread FIRST, before any early
+  // return, so a later short confirmation can only answer the reply that directly preceded it (database-enforced).
+  if(CODING.has(agentId))await proposals.turn({ownerId,threadId:data.threadId,requestId:data.requestId});
   if(typeof budgetVerified!=='function'||await budgetVerified({ownerId})!==true)
    return deny(403,'verify_github_zero_overage_budget');
   const githubToken=oauth.getLinkedToken({ownerId});
@@ -278,7 +281,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // with the exact decision it would create, and says so. Model text never sets that decision.
    let proposal=null;
    if(CODING.has(agentId)&&!confirmation&&!(taskMission&&taskMission.mode!=='read_only')){
-    try{proposal=await proposals.offer({ownerId,threadId:data.threadId,directorId:agentId,sourceRequestId:data.requestId,
+    try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:agentId,sourceRequestId:data.requestId,
      source:data.message,reply:content,available:()=>intake.available()})}catch(_){proposal=null}
     if(proposal)content+='\n\n'+proposalNotice(proposal);
    }
@@ -295,10 +298,13 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
    // technical success (a reply exists). finish() is never awaited here.
    if(run){await run.settle(session);run.finish('succeeded')}
    let persisted=false;
+   // A1.4: the proposal is bound to exactly this stored text and becomes confirmable only after it is saved.
+   if(proposal&&!await proposals.publish(proposal,content.trim()))proposal=null;
    try{
     persisted=await persistence.save({token,ownerId,agentId,
      threadId:data.threadId,requestId:data.requestId,content:content.trim()})===true;
    }catch(_){persisted=false}
+   if(proposal&&!await proposals.settle(proposal,persisted))proposal=null;
    // Ledger: link the run to the stored reply (its id is the request id), or record that nothing was stored.
    run?.link({messageId:data.requestId,persisted});
    lunaRun?.link({messageId:data.requestId,persisted,...(review?{reviewThread:'chat'}:{})});
@@ -315,7 +321,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
      (agentId==='studio-director'?6000:2000),
     execution:research||taskMission?.mode==='read_only'?'read_only':taskMission?'task_'+taskMission.status:actions.length?'owner_actions':'chat_only',aiTurns,
     ...(taskMission?{taskMission}:{}),...(actions.length?{actions}:{}),
-    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId,expiresAt:proposal.expiresAt}}:{}),
+    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId}}:{}),
     ...(confirmation?{confirmedProposal:confirmation.id}:{}),
     ...(tool.actionError?{actionError:tool.actionError}:{})}};
   }catch(error){

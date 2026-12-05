@@ -665,6 +665,13 @@ byte-identical, rows without a contract unchanged.
 - **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
   `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
 - **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.
+- **Review of #390.** A proposal is confirmable only after its exact reply is stored (SHA-256 bound, armed by the
+  database), and only by the very next owner turn of its thread: every Matt and Director path records its turn first,
+  and the database refuses a confirmation after any other turn, agent message or owner message (concurrency and
+  delayed issuance included). Confirmed missions are bound by a trigger to the consumed proposal and its goal; replays
+  must match the exact stored contract. Diagnostic report retrieval and workflow runs are separate permissions,
+  enforced in `paperworld-luna-health` and `sql/paperworld_diagnostic_capability_v1.sql`. Retries, redo and CI
+  initiatives are tested with contract missions.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

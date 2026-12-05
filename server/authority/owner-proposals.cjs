@@ -13,7 +13,10 @@
  *    request id, the confirmation's own; the proposal id is recorded beside it). A decline closes it. Anything else
  *    (a question, "yes but…", "maybe", "ok thanks", a new topic) closes it and stays conversation;
  *  - it is refused after expiry, after a newer proposal, for another owner, thread or Director, and on a second use;
- *    replaying the same confirming request returns the same proposal (idempotent), never a second task.
+ *    replaying the same confirming request returns the same proposal (idempotent), never a second task;
+ *  - it is confirmable only once the EXACT reply the owner saw is stored (its SHA-256 is part of the proposal) and
+ *    only by the very next owner turn of the thread: every Matt and Director path records its turn first (turn()),
+ *    and the database refuses a confirmation after any other turn, agent message or owner message (review of #390).
  * Off unless PAPERWORLD_A1_CONTRACTS=on and PAPERWORLD_A1_CONFIRMATIONS=on, and the table
  * sql/paperworld_owner_proposals_v1.sql exists (owner-applied). With the store unavailable, "yes" stays conversation.
  */
@@ -102,90 +105,96 @@ function proposalGoal({source,offer,directorId}){
 }
 
 // ---------------------------------------------------------------------------------------------------
-// The store: service-role REST on paperworld_owner_proposals_v1. Every state change is a conditional PATCH, so a
-// proposal is consumed at most once even under concurrent requests.
-function makeProposalStore({query,clock=Date.now}){
+// The store: service-role REST on paperworld_owner_proposals_v1. The service role can only read and insert; every
+// state change is one of the database functions of sql/paperworld_owner_proposals_v1.sql, which serialize per thread
+// and enforce next-message semantics, the stored reply and expiry themselves.
+function makeProposalStore({query}){
  const T='paperworld_owner_proposals_v1';
- const scope=({ownerId,threadId})=>'owner_id=eq.'+ownerId+'&thread_id=eq.'+threadId;
+ const rpc=(name,args)=>query('rpc/'+name,'POST',args);
  return Object.freeze({
-  async open({ownerId,threadId}){
-   const rows=await query(T+'?'+scope({ownerId,threadId})+'&status=eq.open&select=*&order=created_at.desc&limit=2');
-   return Array.isArray(rows)?rows:[];
+  async turn({ownerId,threadId,requestId}){
+   return await rpc('paperworld_owner_turn_v1',{p_owner:ownerId,p_thread:threadId,p_request:requestId})===true;
   },
-  async consumedBy({ownerId,threadId,requestId}){
-   const rows=await query(T+'?'+scope({ownerId,threadId})+'&status=eq.consumed&consumed_request_id=eq.'+requestId+'&select=*&limit=1');
-   return Array.isArray(rows)&&rows.length===1?rows[0]:null;
+  async insert(row){
+   const created=await query(T,'POST',row);
+   return Array.isArray(created)&&created.length===1&&created[0].id===row.id&&created[0].status==='pending'?created[0]:null;
+  },
+  async arm({id,ownerId}){return await rpc('paperworld_owner_proposal_arm_v1',{p_proposal:id,p_owner:ownerId})===true},
+  async withdraw({id,ownerId}){return await rpc('paperworld_owner_proposal_withdraw_v1',{p_proposal:id,p_owner:ownerId})===true},
+  async consume({ownerId,threadId,requestId,text,directorId=null}){
+   const row=await rpc('paperworld_owner_proposal_consume_v1',{p_owner:ownerId,p_thread:threadId,p_request:requestId,
+    p_text:text,p_director:directorId});
+   return row&&typeof row==='object'&&row.status==='consumed'&&row.consumed_request_id===requestId&&row.owner_id===ownerId&&
+    row.thread_id===threadId?row:null;
   },
   async close({ownerId,threadId,status}){
-   await query(T+'?'+scope({ownerId,threadId})+'&status=eq.open','PATCH',{status});
+   const n=await rpc('paperworld_owner_proposal_close_v1',{p_owner:ownerId,p_thread:threadId,p_status:status});
+   return Number.isInteger(n)?n:0;
   },
-  async issue(row){
-   await query(T+'?'+scope({ownerId:row.owner_id,threadId:row.thread_id})+'&status=eq.open','PATCH',{status:'superseded'});
-   const created=await query(T,'POST',row);
-   return Array.isArray(created)&&created.length===1&&created[0].id===row.id?created[0]:null;
-  },
-  async consume({id,ownerId,threadId,requestId}){
-   const rows=await query(T+'?id=eq.'+id+'&'+scope({ownerId,threadId})+'&status=eq.open&expires_at=gt.'+
-    encodeURIComponent(new Date(clock()).toISOString()),'PATCH',
-    {status:'consumed',consumed_request_id:requestId,consumed_at:new Date(clock()).toISOString()});
-   return Array.isArray(rows)&&rows.length===1&&rows[0].consumed_request_id===requestId?rows[0]:null;
-  },
-  async decline({id,ownerId,threadId}){
-   await query(T+'?id=eq.'+id+'&'+scope({ownerId,threadId})+'&status=eq.open','PATCH',{status:'declined'});
+  // The consumed proposal of a request, read back for the mission binding (never a confirmation by itself).
+  async consumedBy({ownerId,requestId}){
+   const rows=await query(T+'?owner_id=eq.'+ownerId+'&status=eq.consumed&consumed_request_id=eq.'+requestId+'&select=*&limit=1');
+   return Array.isArray(rows)&&rows.length===1?rows[0]:null;
   }
  });
 }
 const asProposal=row=>Object.freeze({id:row.id,ownerId:row.owner_id,threadId:row.thread_id,directorId:row.director_id,
  sourceRequestId:row.source_request_id,decision:row.decision,goal:row.goal,offer:row.offer,expiresAt:row.expires_at});
+const sha256=text=>crypto.createHash('sha256').update(String(text),'utf8').digest('hex');
 
-function makeOwnerProposals({store,clock=Date.now,enabled=()=>false,random=()=>crypto.randomUUID()}={}){
+function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUID()}={}){
  const off=Object.freeze({state:'off'});
- // Called at the START of a turn, with the authenticated owner and thread, before any model turn.
+ const ids=(...xs)=>xs.every(x=>UUID.test(x||''));
+ // 1. At the START of every accepted owner request of a Matt or Director thread (early returns included): the
+ // request's place in the thread. Fails closed: without its turn a request can never confirm anything.
+ async function turn({ownerId,threadId,requestId}){
+  if(enabled()!==true||!store||!ids(ownerId,threadId,requestId))return false;
+  try{return await store.turn({ownerId,threadId,requestId})}catch(_){return false}
+ }
+ // 2. Before any model turn: a short confirmation consumes the proposal the owner just saw, only when this request
+ // directly follows its source request and nothing came between (the database decides). Anything else closes it.
  // directorId: the Director of a direct chat; null for Matt's thread (the proposal names its Director).
  async function resolve({ownerId,threadId,directorId=null,requestId,text}){
   if(enabled()!==true||!store)return off;
-  if(![ownerId,threadId,requestId].every(x=>UUID.test(x||'')))return Object.freeze({state:'none'});
-  // An idempotent replay of the request that already consumed a proposal.
-  const replay=await store.consumedBy({ownerId,threadId,requestId});
-  if(replay&&(!directorId||replay.director_id===directorId))return Object.freeze({state:'confirmed',proposal:asProposal(replay),replayed:true});
-  const open=await store.open({ownerId,threadId});
-  if(!open.length)return Object.freeze({state:'none'});
-  const latest=open[0];
+  if(!ids(ownerId,threadId,requestId))return Object.freeze({state:'none'});
   const kind=classifyReply(text);
-  const valid=latest.owner_id===ownerId&&latest.thread_id===threadId&&(!directorId||latest.director_id===directorId)&&
-   Date.parse(latest.expires_at)>clock()&&open.length===1;
-  if(kind==='confirm'&&valid){
-   const used=await store.consume({id:latest.id,ownerId,threadId,requestId});
-   if(used)return Object.freeze({state:'confirmed',proposal:asProposal(used)});
-   await store.close({ownerId,threadId,status:'superseded'});
-   return Object.freeze({state:'unavailable'});
+  if(kind==='confirm'){
+   const row=await store.consume({ownerId,threadId,requestId,text,directorId});
+   return row?Object.freeze({state:'confirmed',proposal:asProposal(row),replayed:row.replayed===true}):Object.freeze({state:'none'});
   }
-  if(kind==='decline'&&valid){
-   await store.decline({id:latest.id,ownerId,threadId});
-   return Object.freeze({state:'declined'});
-  }
-  // Anything else answers no proposal: it closes every open one in this thread (a later "yes" can never reach back
-  // to an older offer) and the message stays conversation.
-  await store.close({ownerId,threadId,status:Date.parse(latest.expires_at)>clock()?'superseded':'expired'});
-  return Object.freeze({state:kind==='confirm'?'expired_or_foreign':kind==='decline'?'expired_or_foreign':'closed'});
+  const closed=await store.close({ownerId,threadId,status:kind==='decline'?'declined':'superseded'});
+  return Object.freeze({state:closed?kind==='decline'?'declined':'closed':'none'});
  }
- // Called AFTER the reply, when no work started in this turn. `available` is the live intake check.
- async function offer({ownerId,threadId,directorId,sourceRequestId,source,reply,available}){
-  if(enabled()!==true||!store||!PROPOSING.has(directorId))return null;
-  if(![ownerId,threadId,sourceRequestId].every(x=>UUID.test(x||'')))return null;
+ // 3. After the reply, when no work started in this turn: the draft of a proposal (nothing stored yet).
+ async function prepare({ownerId,threadId,directorId,sourceRequestId,source,reply,available}){
+  if(enabled()!==true||!store||!PROPOSING.has(directorId)||!ids(ownerId,threadId,sourceRequestId))return null;
   const sentence=detectOffer(reply);
   if(!sentence)return null;
   const decision=proposalDecision({source,directorId,sourceRequestId});
   if(!decision)return null;
   try{if(await available()!==true)return null}catch(_){return null}
-  const row={id:random(),owner_id:ownerId,thread_id:threadId,director_id:directorId,source_request_id:sourceRequestId,
-   decision,goal:proposalGoal({source,offer:sentence,directorId}),offer:sentence,status:'open',
-   // issued and expiry times come from the same server clock, so the row's one-hour bound holds whatever the skew
-   created_at:new Date(clock()).toISOString(),expires_at:new Date(clock()+TTL_MS).toISOString()};
-  const stored=await store.issue(row);
-  return stored?asProposal(stored):null;
+  return Object.freeze({id:random(),ownerId,threadId,directorId,sourceRequestId,decision,
+   goal:proposalGoal({source,offer:sentence,directorId}),offer:sentence});
  }
- return Object.freeze({resolve,offer});
+ // 4. Bound to the EXACT text that will be stored as the reply of the source request, inserted as 'pending'. Only
+ // arm() after a successful save makes it confirmable; a failed save withdraws it.
+ async function publish(draft,storedReply){
+  if(!draft||typeof storedReply!=='string'||!storedReply)return false;
+  try{
+   return !!await store.insert({id:draft.id,owner_id:draft.ownerId,thread_id:draft.threadId,director_id:draft.directorId,
+    source_request_id:draft.sourceRequestId,decision:draft.decision,goal:draft.goal,offer:draft.offer,
+    reply_sha256:sha256(storedReply),status:'pending'});
+  }catch(_){return false}
+ }
+ async function settle(draft,persisted){
+  if(!draft)return false;
+  try{
+   if(persisted===true&&await store.arm({id:draft.id,ownerId:draft.ownerId}))return true;
+   await store.withdraw({id:draft.id,ownerId:draft.ownerId});
+  }catch(_){}
+  return false;
+ }
+ return Object.freeze({turn,resolve,prepare,publish,settle});
 }
 // The default service-role REST client (the same shape as the task intake's). Throws when unconfigured, so the
 // caller treats the store as unavailable and "yes" stays conversation.
@@ -205,10 +214,15 @@ function serviceQuery({fetcher=globalThis.fetch,secret=process.env.PAPERWORLD_SU
 // The server-authored line shown under a Director's offer when a proposal was issued (scope stated by the server).
 function proposalNotice(proposal){
  if(!proposal)return '';
+ // The server states the scope it computed; the database decides whether the proposal ever becomes confirmable.
  const project=proposal.directorId==='listening-director'?'Listening Mirror':'Pokémon Echoes';
  const limits=[proposal.decision.protectedPaths.length?'χωρίς αλλαγές σε: '+proposal.decision.protectedPaths.join(', '):'',
   proposal.decision.noMerge?'χωρίς merge':''].filter(Boolean).join(', ');
  return 'Αν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο '+project+(limits?' ('+limits+')':'')+
   '. Η πρόταση ισχύει 30 λεπτά και μόνο για την επόμενη απάντησή σου.';
 }
-module.exports=Object.freeze({serviceQuery,proposalNotice,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,TTL_MS});
+// The record a confirmed mission carries (policy.confirmation); the database checks it against the consumed proposal.
+const confirmationRecord=proposal=>Object.freeze({proposalId:proposal.id,sourceRequestId:proposal.sourceRequestId,
+ goalSha256:sha256(proposal.goal)});
+module.exports=Object.freeze({serviceQuery,proposalNotice,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
+ confirmationRecord,sha256,TTL_MS});

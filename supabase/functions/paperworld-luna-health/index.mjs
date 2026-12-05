@@ -332,7 +332,16 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   return kinds;
  }
  // One authenticated request and one ingest budget for both operations.
- async function diagnostic(owner,kinds,b){
+ // A1.4: with a contract mission, the database answers per kind from that mission's stored, attested contract:
+ // 'run' (read and start a new run), 'read' (an existing report only, never a new run) or 'none' (refused).
+ async function diagnostic(owner,kinds,b,missionId=null){
+  const permission={};
+  if(missionId){
+   for(const kind of kinds){
+    permission[kind]=await rpc(b,'paperworld_luna_diagnostic_permission_v1',{p_owner:owner,p_mission:missionId,p_kind:kind});
+    if(!['run','read'].includes(permission[kind]))throw Error('capability_not_granted');
+   }
+  }
   const read=kind=>rpc(b,'paperworld_luna_diagnostic_report_v1',{p_owner:owner,p_kind:kind});
   async function missing(){
    const out=[];
@@ -352,15 +361,17 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const statuses={};
   for(const kind of needed.filter(kind=>pending.includes(kind))){
    if(ingestBusy){statuses[kind]='pending';continue}
-   try{statuses[kind]=await requestDiagnostic(owner,kind,b)}
+   // retrieval only: an existing report is read when it arrives; this request never starts a workflow run
+   if(missionId&&permission[kind]!=='run'){statuses[kind]='not_permitted';continue}
+   try{statuses[kind]=await requestDiagnostic(owner,kind,b,missionId)}
    catch(_){statuses[kind]='pending'} // ambiguous transport, let the pipeline settle it
   }
   return {state:needed.length?'pending':'verified',statuses};
  }
  // No fallback to a credential that is authorized only for report ingestion.
- async function requestDiagnostic(owner,kind,b){
+ async function requestDiagnostic(owner,kind,b,missionId=null){
   const file=Object.keys(WORKFLOWS).find(file=>WORKFLOWS[file].kind===kind);
-  const args={p_owner:owner,p_kind:kind};
+  const args={p_owner:owner,p_kind:kind,...(missionId?{p_mission:missionId}:{})};
   const dispatchToken=env('PAPERWORLD_LUNA_DIAGNOSTIC_ACTIONS_TOKEN');
   if(typeof dispatchToken!=='string'||dispatchToken.length<20)return 'pending';
   const wf=await github(b,'/actions/workflows/'+file);
@@ -368,7 +379,9 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   const recent=await github(b,'/actions/workflows/'+file+'/runs?branch=main&per_page=10');
   if(!Array.isArray(recent?.workflow_runs))throw Error('workflow_runs_unavailable');
   if(recent.workflow_runs.some(run=>run?.status!=='completed'))return 'pending';
-  const claim=await rpc(b,'paperworld_luna_diagnostic_claim_v1',args);
+  // The claim immediately precedes the dispatch. For a contract mission it is v2: the database re-checks 'run'.
+  const claim=missionId?await rpc(b,'paperworld_luna_diagnostic_claim_v2',args):await rpc(b,'paperworld_luna_diagnostic_claim_v1',args);
+  if(claim==='not_permitted')return 'not_permitted';
   if(claim!=='claimed')return claim==='verified'?'verified':'pending';
   b.request();
   const response=await fetcher(API+'/repos/'+REPO+'/actions/workflows/'+file+'/dispatches',{
@@ -407,7 +420,11 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
    if(origin)return respond(403,{error:'origin_not_allowed'},origin);
    return handleScheduled(request,ownerId);
   }
-  const requestDiagnostic=body.action==='diagnostic'&&keys.length===2&&Array.isArray(body.kinds)&&
+  // A1.4: an optional missionId names the contract investigation the request serves; with the A1 contracts switch on
+  // it is required, and the database decides per kind whether a report may be read or a run started.
+  const missionId=body.action==='diagnostic'&&keys.length===3&&keys.includes('missionId')&&UUID.test(body.missionId||'')?
+   body.missionId.toLowerCase():null;
+  const requestDiagnostic=body.action==='diagnostic'&&(keys.length===2||missionId!==null)&&Array.isArray(body.kinds)&&
    body.kinds.length>=1&&body.kinds.length<=2&&new Set(body.kinds).size===body.kinds.length&&body.kinds.every(k=>KINDS.includes(k));
   if(body.action==='diagnostic'?!requestDiagnostic:keys.length!==1)return respond(400,{error:'invalid_action'},origin);
   // The trigger secret is never an owner session: refused here, without being sent anywhere.
@@ -420,8 +437,10 @@ function createLunaHealth({environment,fetcher=fetch,clock=Date.now}={}){
   if(owner!==ownerId.toLowerCase())return respond(403,{error:'owner_only'},origin);
   if(requestDiagnostic){
    if(env('PAPERWORLD_LUNA_DIAGNOSTICS')!=='on')return respond(200,{state:'unavailable'},origin);
-   try{return respond(200,await diagnostic(owner,body.kinds,b),origin)}
-   catch(_){return respond(503,{error:'diagnostic_unavailable'},origin)}
+   if(env('PAPERWORLD_A1_CONTRACTS')==='on'&&!missionId)return respond(400,{error:'mission_required'},origin);
+   try{return respond(200,await diagnostic(owner,body.kinds,b,missionId),origin)}
+   catch(e){return e?.message==='capability_not_granted'?respond(403,{error:'capability_not_granted'},origin):
+    respond(503,{error:'diagnostic_unavailable'},origin)}
   }
   // Rate limit BEFORE any GitHub request; the gate also lists the run attempts already stored.
   let known;

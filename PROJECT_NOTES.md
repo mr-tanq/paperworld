@@ -2211,4 +2211,22 @@ Findings:
 - Routines, retries, redo and legacy execution unchanged (A1.5+). Budgets unchanged; no new model call.
 - Tests: 13 offline unit tests, 12 real-PostgreSQL tests (EN/EL/Greeklish, Matt, Reflections, Self follow-up,
   ambiguous/late/declined, unauthorized execution, cross-request/thread/Director/owner replay, model widening).
-- Rollout (owner decision): apply the proposals SQL, deploy Render, set the contracts flag, then the confirmations flag.
+- Review of #390 (fixed before merge):
+  - a proposal is inserted 'pending' with the SHA-256 of the exact reply; the database arms it only after that reply
+    is stored as the source request's agent message and no later turn or message exists (failed save: withdrawn);
+  - next-message semantics on every path: Matt and Luna/Joey chats record each owner request as a turn first (early
+    returns included); the database consumes only for the turn directly after the source, while it is the latest,
+    with no agent message and no other owner message after the reply (concurrent and delayed requests refused);
+  - the database sets the 30-minute lifetime; the service role has no UPDATE (state changes only via functions);
+  - a confirmed mission carries {proposalId, sourceRequestId, goalSha256}; a trigger binds it to the consumed proposal
+    (request, goal, decision, project), the server re-reads the proposal before attesting, and replays must match the
+    exact stored authority, contract and confirmation;
+  - diagnostics: a contract investigation names its mission; paperworld-luna-health and
+    sql/paperworld_diagnostic_capability_v1.sql allow reading a report for read_report and a new workflow run only
+    for run (paperworld_luna_diagnostic_claim_v2 re-checks before the dispatch);
+  - retries, redo and CI initiatives tested with contract missions; the CI initiative no longer copies an owner's
+    contract or confirmation.
+- Rollout (owner decision, flags stay off until then): apply sql/paperworld_owner_proposals_v1.sql and
+  sql/paperworld_diagnostic_capability_v1.sql; deploy Render, paperworld-luna-health, paperworld-watch and
+  paperworld-task-dispatch; then set PAPERWORLD_A1_CONTRACTS=on (Render and paperworld-luna-health), then
+  PAPERWORLD_A1_CONFIRMATIONS=on.

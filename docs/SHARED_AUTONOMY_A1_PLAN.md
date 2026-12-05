@@ -254,8 +254,11 @@ attestation) and `server/authority/owner-proposals.cjs` (server-issued proposals
 `v5-matt-task-intake.cjs`, `director-direct-chat.cjs` and `matt-delegation.cjs`. Off unless
 `PAPERWORLD_A1_CONTRACTS=on` (and `PAPERWORLD_A1_CONFIRMATIONS=on` with `sql/paperworld_owner_proposals_v1.sql`
 applied for confirmations). The Self benchmark passes in `tests/integration/director-integration-postgres.cjs`;
-semantic activation stays off. Rollout: apply the proposals SQL, deploy Render, set the contracts flag, then the
-confirmations flag.
+semantic activation stays off. Review of #390: proposals armed only after their exact reply is stored, next-message
+semantics enforced by the database on every Matt and Director path, confirmed missions bound to the consumed proposal,
+exact-contract replays, diagnostic read versus run at the execution boundary, retries/redo/CI initiatives compatible.
+Rollout: apply the proposals and diagnostic-capability SQL, deploy Render, `paperworld-luna-health`,
+`paperworld-watch` and `paperworld-task-dispatch`, then set the contracts flag, then the confirmations flag.
 
 - **Changes:**
   - `v5-matt-task-intake.cjs` writes `policy.contract` with `dualWrite(authority, {directorId, provenance:
@@ -390,7 +393,7 @@ capability integration is step 7 work and is not part of A1.
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
 | A1.3, A1.3.1 | Review and merge. Later, when the owner decides: apply `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql` (inert until A1.4). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
-| A1.4 | Apply `paperworld_owner_proposals_v1.sql`, deploy Render, then set `PAPERWORLD_A1_CONTRACTS=on`, then `PAPERWORLD_A1_CONFIRMATIONS=on` |
+| A1.4 | Apply `paperworld_owner_proposals_v1.sql` and `paperworld_diagnostic_capability_v1.sql`; deploy Render, `paperworld-luna-health`, `paperworld-watch`, `paperworld-task-dispatch`; then set `PAPERWORLD_A1_CONTRACTS=on` (Render and `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` |
 | A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |

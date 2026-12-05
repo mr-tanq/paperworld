@@ -29,6 +29,7 @@ const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
 // Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
 const A1=require('./authority/a1-contracts.cjs');
 const {makeOwnerProposals,makeProposalStore,serviceQuery,proposalNotice}=require('./authority/owner-proposals.cjs');
+const {encode:encodeMattMessage}=require('../js/matt-history.js');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
 const {makeTeamHandoffLedger}=require('./team-handoff-ledger-v5.cjs');
 const {makeMattTeamSnapshot,teamSummary,asksAboutVillage}=require('./matt-team-snapshot.cjs');
@@ -105,8 +106,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
  now=Date.now}={}){
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
  const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
- const proposals=ownerProposals||makeOwnerProposals({clock:now,enabled:()=>A1.confirmationsEnabled(),
-  store:makeProposalStore({query:serviceQuery({fetcher}),clock:now})});
+ const proposals=ownerProposals||makeOwnerProposals({enabled:()=>A1.confirmationsEnabled(),
+  store:makeProposalStore({query:serviceQuery({fetcher})})});
  if(!oauth||typeof oauth.getLinkedToken!=='function'||typeof clientFactory!=='function')
   throw Error('Trusted dependencies required');
  const identity=guard||createSupabaseGuard({
@@ -148,6 +149,9 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    if(!await identity.ownsThread({threadId:data.threadId,ownerId,
      agentId:'matt',token:bearer.slice(7)}))return deny(404,'thread_not_found');
   }catch(_){return deny(401,'unauthorized')}
+  // A1.4: every accepted owner message of Matt's thread takes its place in the thread FIRST, before any early return
+  // (status questions included), so a later short confirmation can only answer the reply that directly preceded it.
+  await proposals.turn({ownerId,threadId:data.threadId,requestId:data.requestId});
   // An authenticated read of the real team ledger is not a paid AI request.
   // Handle clearly phrased status questions before requiring Copilot or OAuth.
   if((data.targetDirector??'auto')==='auto'&&asksAboutVillage(data.message)){
@@ -411,12 +415,17 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // the server under the reply. The decision comes from the owner's request, never from the reply.
    let proposal=null;
    if(['listening-director','pokemon-director'].includes(route)){
-    try{proposal=await proposals.offer({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
+    try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
      source:data.message,reply:final,available:()=>codingIntake.available()})}catch(_){proposal=null}
     if(proposal)final+='\n\n'+proposalNotice(proposal);
    }
    const userFacing=route==='studio-director'?report:final;
    stage='persist_verified_matt_reply';
+   // A1.4: the proposal is bound to exactly the stored message and becomes confirmable only after it is saved.
+   if(proposal){
+    let stored=null;try{stored=encodeMattMessage(route,userFacing)}catch(_){}
+    if(!stored||!await proposals.publish(proposal,stored))proposal=null;
+   }
    const persisted=await history.save({threadId:data.threadId,ownerId,
     requestId:data.requestId,director:route,text:userFacing});
    // Ledger: the run's result is the stored message the owner sees (for Crow,
@@ -424,6 +433,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    crowRun?.link({messageId:data.requestId,persisted:persisted===true});
    // The ledger links the displayed text to its actual author, including Luna's verbatim review in Matt's thread.
    lunaRun?.link({messageId:data.requestId,persisted:persisted===true,...(review?{reviewThread:'delegation'}:{})});
+   // A1.4: armed only now that exactly this reply is stored; a failed save withdraws it.
+   if(proposal&&!await proposals.settle(proposal,persisted===true))proposal=null;
    if(review&&persisted)investigationReviewed(codingIntake,{ownerId,threadId:data.threadId,task:research});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
@@ -435,7 +446,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     directorId:route,directorName:director.name,directorReport:report,
     content:userFacing,aiTurns,requestId:data.requestId,
     routeMethod,routeStatus:'selected',workProposal,
-    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId,expiresAt:proposal.expiresAt}}:{}),
+    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId}}:{}),
     execution:research?'read_only':'analysis_only',persisted,handoffStored,
     ...(research?.missionId?{taskMission:{id:research.missionId,title:research.title,
      projectId:'listening',mode:research.mode,status:research.state}}:{}),
