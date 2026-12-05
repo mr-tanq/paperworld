@@ -3,7 +3,13 @@
  */
 'use strict';
 const {taskWritesAllowed,trustedLunaInitiative}=require('../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
-const {inheritPolicy,sameMissionRow,resumableMission}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
+const {inheritPolicy,sameMissionRow,resumableMission,buildDraftContract}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
+// A1.7: an owner draft of a coding project carries a non-executable v2 contract (basis owner_draft, writes:false).
+// It is never attested, planned or queued: real work is a separate mission from the normal planning intake.
+const DRAFT_DIRECTORS=Object.freeze({listening:'listening-director',pokemon:'pokemon-director'});
+// The simulation and the Copilot pilot predate contracts: they never queue a contract mission of any basis.
+const contractRefusal=policy=>!policy||typeof policy!=='object'||!Object.hasOwn(policy,'contract')?null:
+ policy.contract?.provenance?.basis==='owner_draft'?'owner_draft_not_executable':'contract_mission_not_executable';
 const crypto=require('node:crypto');
 const {createSupabaseGuard}=require('./supabase-identity-guard.cjs');
 const {missionSpec}=require('./v5-autonomous-policy.cjs');
@@ -98,6 +104,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
      select:'id,project_id,status,policy',id:'eq.'+input.missionId,
      owner_id:'eq.'+ownerId,thread_id:'eq.'+input.threadId,limit:'1'});
     const found=await query('GET','paperworld_autonomous_missions_v5?'+qs);
+    if(found.length===1&&contractRefusal(found[0].policy))return deny(409,contractRefusal(found[0].policy));
     if(found.length!==1||found[0].project_id!=='pokemon'||
      found[0].status!=='draft'||
      found[0].policy?.maxAiCalls!==0||
@@ -181,6 +188,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
      id:'eq.'+input.missionId,owner_id:'eq.'+ownerId,
      thread_id:'eq.'+input.threadId,limit:'1'});
     const found=await query('GET','paperworld_autonomous_missions_v5?'+qs);
+    if(found.length===1&&contractRefusal(found[0].policy))return deny(409,contractRefusal(found[0].policy));
     if(found.length!==1||found[0].status!=='draft'||
      found[0].policy?.maxAiCalls!==0||found[0].policy?.additionalSpendUsd!==0)
      return deny(409,'simulation_mission_not_ready');
@@ -206,8 +214,13 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     status:'eq.draft',limit:'21'});
    const existing=await query('GET','paperworld_autonomous_missions_v5?'+capQuery);
    if(existing.length>=20)return deny(409,'too_many_unstarted_missions');
+   let policy=spec.policy;
+   if(Object.hasOwn(DRAFT_DIRECTORS,spec.projectId)){
+    try{policy={...spec.policy,contract:buildDraftContract({directorId:DRAFT_DIRECTORS[spec.projectId],owner:ownerId,mission:spec.id})}}
+    catch(_){return deny(400,'invalid_mission')}
+   }
    const payload={id:spec.id,owner_id:ownerId,thread_id:input.threadId,
-    project_id:spec.projectId,goal:spec.goal,status:'draft',policy:spec.policy};
+    project_id:spec.projectId,goal:spec.goal,status:'draft',policy};
    const rows=await query('POST','paperworld_autonomous_missions_v5',payload);
    if(rows.length!==1||rows[0].owner_id!==ownerId||rows[0].status!=='draft'||
     rows[0].id!==spec.id)throw Error('invalid_created_mission');

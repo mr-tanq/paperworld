@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) implemented, not applied; A1.7+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) implemented, not applied; A1.8+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -714,7 +714,7 @@ byte-identical, rows without a contract unchanged.
   the function bodies are byte-identical to the repository). Gate for the A1.4 flags: A1.5 merged, deployed and the
   post-deploy check in the A1.4 runbook (`SHARED_AUTONOMY_A1_PLAN.md`).
 
-### A1.6 — Routines write Authority Contract v2 (implemented; not applied)
+### A1.6 — Routines write Authority Contract v2 (merged #393, installed)
 
 - `sql/paperworld_routine_contracts_v1.sql` replaces the only routine writer, `paperworld_v1_stage_routine_draft`.
   Every Listening and Pokémon routine mission now stores a v2 contract computed from trusted records only (the locked
@@ -733,6 +733,24 @@ byte-identical, rows without a contract unchanged.
   (unchanged, documented).
 - Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the owner's controller settings).
 - Rollout, check and rollback: "A1.6 — Routines write v2" in `SHARED_AUTONOMY_A1_PLAN.md`.
+
+### A1.7 — CI initiatives, Luna finding tasks and owner drafts write their own v2 contract (implemented; not applied)
+
+- **CI initiatives** (`paperworld-watch`) write their own budget and a `ci_initiative` contract (`ref {initiativeKey,
+  run}`, registry engine set, `.github/` protected, `merge: owner_switch`, `deploy: never`, spend 0). The latest
+  mission is read for the owner and thread only: no authority, contract, confirmation, routine metadata, retry/redo
+  lineage or restriction is ever copied. The database attests the CI provenance **before** the plan.
+- The owner's initiatives switch (`initiatives_paused`, engine v1, dispatch on) is re-checked by the database at every
+  transition into executable work of an initiative or its retry (`paperworld_initiative_standing_v1`), serialized with
+  a concurrent pause; in-flight missions are unchanged.
+- **Luna finding tasks** store an immutable `luna_finding` contract with `writes:false`; they stay `planned` and are
+  never queued, even with an attestation.
+- **Owner drafts** (mission API, Listening and Pokémon) store an `owner_draft` contract with `writes:false`; they are
+  never attested, planned, queued, simulated or piloted. Real work is a separate mission from the normal planning
+  intake, never a mutated draft.
+- The dispatch trusts a CI contract only when it names exactly the row's run, and reads protected paths and the merge
+  boundary from the row's own contract when there is no owner authority.
+- Rollout, check and rollback: "A1.7" in `SHARED_AUTONOMY_A1_PLAN.md`.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

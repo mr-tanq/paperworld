@@ -25,8 +25,12 @@ Status:
   hotfix (structured proposals, PR #392) is merged and deployed, and **the Self contextual-confirmation benchmark then
   passed**: the proposal was consumed and exactly one attested mission was queued. The runbook below is kept as the
   record of the order that was followed and as the rollback reference.
-- **A1.6 (routines write v2) is implemented in its own PR** (see "A1.6 — Routines write v2" below). Nothing is applied
-  or deployed: the owner applies `sql/paperworld_routine_contracts_v1.sql` and deploys `paperworld-task-dispatch`.
+- **A1.6 (routines write v2) is merged (#393, `1fab627`) and installed by the owner.** Production status (owner,
+  2026-12-05): A1.4 contextual confirmation verified, A1.5 deployed, `paperworld-task-dispatch` v17 verified file by
+  file against the merged commit (8 files), the 3 A1.6 SQL functions and the 7 mission triggers verified. **The first
+  scheduled routine acceptance is still pending** (the next due slot on a coding project).
+- **A1.7 (CI initiatives, Luna finding tasks and owner drafts write v2) is implemented in its own PR** (see "A1.7"
+  below). Nothing is applied or deployed.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -419,8 +423,8 @@ exact previous policy shape.
   attestation; 7 retries and 1 redo exist (all legacy, `retryDepth` ≤ 1).
 - **Rollout:** deploy `paperworld-task-dispatch`, `paperworld-watch` and Render (flags off), as in the A1.4 runbook.
   **Rollback:** redeploy the previous versions (the database enforces exact inheritance either way).
-- **Known, unchanged (A1.7):** a CI initiative still copies the latest mission's other policy keys (for example a v1
-  `authority` or `retryDepth`); A1.7 gives CI initiatives their own decision and contract.
+- **Resolved in A1.7:** a CI initiative no longer copies the latest mission's policy; it writes its own budget and
+  contract (see A1.7).
 
 ### A1.6 — Routines write v2
 
@@ -511,14 +515,103 @@ stored stay guarded by the v2 trigger and keep working; the dispatch change need
 
 ### A1.7 — CI initiatives, Luna finding tasks and owner drafts write v2
 
-- **Changes:**
-  - `paperworld-watch` writes `basis: ci_initiative`, with `ref: {initiativeKey, run}`;
-  - `paperworld_luna_create_finding_task_v1` writes `basis: luna_finding` with `writes:false`, so these tasks stay
-    non-executable as today;
-  - the mission API create path writes `basis: owner_draft` with `writes:false`. A draft gains writes only through
-    the normal planning intake.
-- **Tests:** the existing suites for each path, plus v2 assertions. A finding task can still never be queued.
-- **Rollout:** apply the SQL, then deploy `paperworld-watch` and Render.
+**Status: implemented (A1.7 PR); not applied, not deployed.** Every automatic or owner-visible source now writes its
+**own** contract. No row is ever authorized by copying another row's authorization.
+
+**Production audit before the change (read-only, 2026-12-05).** The installed A0 and v2 guards, `attest_v2`,
+`inherit_v2`, `structure_v2`, the Luna finding writer and guard, the A1.6 routine trigger, `plan_task`, `queue_task` and
+`queue_mission` match the repository (md5). 7 mission triggers. Controller: engine v1, dispatch on,
+`initiatives_paused` false, `routines_start_work` on, live adapter `copilot_agent`. 7 past CI initiatives (all
+Listening, none with `authority`; they carried copied keys such as `retryOf`/`retryReason`); 4 Luna finding tasks (all
+`planned`, no contract); 0 owner drafts.
+
+**What each writer does now.**
+
+| Source | Writer | Contract | Executable |
+|---|---|---|---|
+| CI initiative | `paperworld-watch` | `ci_initiative`, `ref {initiativeKey, run}`, writes, registry engine set, `protectedPaths ['.github/']`, `maxFiles` from the brief (≤ registry), `merge: owner_switch`, `deploy: never`, spend 0 | yes, after the database attests it |
+| Luna finding task | `paperworld_luna_create_finding_task_v1` (SQL) | `luna_finding`, `ref {findingId}`, `writes:false`, no capabilities, `merge: never` | **never** (stays `planned`) |
+| Owner draft (Listening, Pokémon) | mission API `create` (Render) | `owner_draft`, `ref {missionId}`, `writes:false`, no capabilities, `merge: never` | **never** |
+| Owner draft (Studio, Wellbeing) | mission API `create` | none (no repository) | never, as before |
+
+1. **CI initiatives (`paperworld-watch`).**
+   - The latest mission of the project is read for **the owner and the Matt thread only** (`select=owner_id,thread_id`).
+     Its policy is never read: no authority, contract, confirmation, routine metadata, retry/redo lineage or owner
+     restriction is inherited, whatever the latest mission is.
+   - The policy is the initiative's own: the intake budget (`maxSteps 5`, `maxAiCalls 0`, `maxAttempts 2`, spend 0,
+     `noAutoMerge`, `noAutoDeploy`, no permissions), the initiative keys and the contract (`initiativePolicy`).
+     `queue_task` then sets `maxAiCalls 1` and `executionMode task_v1`, exactly as for every task.
+   - Order: build the contract (`buildInitiativeContract`) → `verifyBinding` (the run belongs to the project's
+     repository, the key and the owner) → insert the draft at the deterministic id → `attest_v2` (the database derives
+     the id from the key and checks run and workflow: `database_record`) → `plan_task` → `queue_task`. **Nothing is
+     planned before the attestation.**
+   - Duplicate prevention is unchanged (deterministic id, daily limits, 7-day per-workflow cooldown). A row already at
+     the id is resumed only if it is exactly the row this writer writes (`sameMissionRow`, also in its queued form);
+     a planned row only with exactly the expected engine and spec (`resumableMission`). Anything else is
+     `initiative_conflict`, untouched.
+   - The owner's notice ("… gave it to the Developer") is sent only once the work is really queued.
+2. **The initiatives switch at the execution boundary.** New trigger `paperworld_initiative_standing_v1` (BEFORE INSERT
+   OR UPDATE, security definer): an initiative row (`policy.initiative = true`, with or without a contract, also every
+   automatic retry of one) becomes executable (planned or queued) only while `initiatives_paused` is false, engine v1 and
+   dispatch on, read in the transition's own transaction. Queueing locks the controller row `FOR UPDATE`, so the owner's
+   pause and a queue serialise: a pause that commits first refuses the queue; a queue waits for a pause in progress and
+   is then refused. In-flight transitions (budget pauses and resumes, running, stops) are unchanged, as in A1.6. The
+   initiative lineage (`initiative`, `initiativeKey`, `initiativeWorkflow`, `initiativeRun`, `retryOf`, `redoOf`) is
+   immutable also on legacy rows. `queueRetry` answers early (`not_retried` while paused); the database decides.
+3. **Luna finding tasks.** The SQL writer is the L8 writer byte for byte plus one builder call
+   (`paperworld_v1_finding_contract`, ids only, structure-checked, `service_role`/definer only) and one policy key.
+   The task stays `planned`, as the UI expects. The v2 guard has one A1.7 rule: a `luna_finding` contract is allowed
+   only on a `source = luna_finding` row in `draft`, `planned` or `cancelled`, with the V5 planner's engine v1 and an
+   object spec. It is **never queued or running, even with an attestation**; the Luna task guard stays in place, so
+   steps, retries, redo, the Copilot pilot and the simulation queue are refused as before. The contract is immutable.
+4. **Owner drafts.** A mission API draft of a coding project carries a non-executable `owner_draft` contract. The
+   attestations table never accepts `owner_draft`, so the database refuses to plan or queue it. `simulate` and `pilot`
+   refuse every contract mission before any call (`owner_draft_not_executable`, `contract_mission_not_executable`).
+   **Real work is always a separate mission created by the normal planning intake** (Matt or the Director chat), with
+   its own `owner_message` contract and attestation; a draft is never mutated into a writing contract (its contract
+   is immutable).
+5. **Dispatch.** `taskWritesAllowed` trusts a CI initiative with a contract only when it grants writes and names exactly
+   this row's key, run and project (`trustedInitiativeContract`); rows without a contract read as before. Protected
+   paths and the merge boundary are read from the owner authority or, when there is none, from the row's own contract
+   (`ownerScope`): CI work can never touch `.github/`.
+
+**Unchanged on purpose.** Budgets, repository boundaries, the Listening safety rule (Luna opens no CI initiatives),
+duplicate prevention, the owner's merge switch, and every existing row: legacy initiatives, finding tasks and drafts
+keep their reading. Initiatives already queued or running when the owner pauses continue to their end.
+
+**Tests.** `tests/sql/paperworld-a1-7-source-contracts.sql` (exact finding contract; the real writer as the signed-in
+owner; never queued even attested or with the Luna guard disabled; immutability; forged findings; owner drafts never
+attested, planned, queued, simulated or piloted; CI provenance forgeries (id, run, owner, marker, copied authority);
+`.github/` and `maxFiles`; the switch at plan and queue; in-flight parity; legacy lineage; both rollbacks, including
+the v2 rollback with planned finding tasks). `tests/integration/source-contracts-postgres.cjs` (the real watcher with
+GitHub stubbed: nothing copied from a rich latest mission, attest before plan, three concurrent runs → one mission and
+one notice, a pre-existing foreign row, the pause before planning and a concurrent pause at the queue, a concurrent
+pause against a direct queue, initiative retries with a stale reader, tampered contracts, finding tasks and owner drafts
+through the real API, the intake creating a separate mission). `tests/a1-source-contracts.test.cjs`, and the A1.3–A1.6
+suites updated where they asserted the old behaviour. Mutation checks: removing the `FOR UPDATE`, the switch read, the
+in-flight exemption, the lineage rule, the v2 finding rule, the dispatch contract check, the retry switch check,
+`ownerScope`, the simulate/pilot refusal, the attestation, the no-copy rule, the row check or the queued-only notice
+each fails a test.
+
+**Rollout (owner, in this order).**
+1. Apply `sql/paperworld_execution_authority_v2.sql` again (re-runnable; it adds the `luna_finding` rule).
+2. Apply `sql/paperworld_source_contracts_v1.sql` (re-runnable; it replaces the finding writer and adds one builder and
+   one trigger; no table, controller or switch change).
+3. Deploy `paperworld-task-dispatch` (it reads the new contracts; it works with and without the SQL).
+4. Deploy `paperworld-watch`, then Render (the mission API).
+5. Check, read-only: the next CI initiative has `policy.contract.provenance.basis = 'ci_initiative'`, no `authority`,
+   an attestation `database_record`; a new finding task is `planned` with a `luna_finding` contract; a new owner draft
+   has an `owner_draft` contract and stays `draft`.
+
+**Rollback.**
+- Functions: redeploy the pre-A1.7 `paperworld-watch`, `paperworld-task-dispatch` and Render **first** (the old watcher
+  writes no contract, which every guard accepts).
+- SQL: apply `sql/paperworld_source_contracts_v1_rollback.sql`. It restores the L8 finding writer byte for byte,
+  removes the builder and the initiative trigger, and **never changes the controller** or a mission row. The v2 guard
+  (with its `luna_finding` rule) and the Luna task guard stay: rows written under A1.7 stay guarded (a finding task is
+  still never queued).
+- The v2 rollback (`paperworld_execution_authority_v2_rollback.sql`) is not blocked by planned finding tasks; it is
+  still blocked by any executable contract mission.
 
 ### A1.8 — Cut-over: every new row must carry a contract
 
@@ -591,12 +684,13 @@ capability integration is step 7 work and is not part of A1.
 | A1.1 | Review and merge only. Nothing to apply or deploy |
 | A1.2 | Review and merge only. Nothing to apply or deploy. Turning on the model reader later is a separate decision (a few output tokens per reply, no new call) |
 | A1.3, A1.3.1 | **Done:** merged, and `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql`, installed in production (inert until A1.4 is activated). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
-| A1.6 | Deploy `paperworld-task-dispatch`, then apply `sql/paperworld_routine_contracts_v1.sql`, then the read-only check (see "A1.6 — Routines write v2", Rollout). Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the controller) |
-| A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
+| A1.6 | **Done (merged #393, installed).** Pending: the read-only acceptance after the first scheduled routine slot. Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the controller) |
+| A1.7 | Re-apply `sql/paperworld_execution_authority_v2.sql`, apply `sql/paperworld_source_contracts_v1.sql`, deploy `paperworld-task-dispatch`, `paperworld-watch`, then Render; read-only check (see "A1.7", Rollout). Rollback: functions first, then `sql/paperworld_source_contracts_v1_rollback.sql` (keeps the controller) |
+| A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4 | **Done (deployed, both flags on).** Followed "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
 | A1.5 | **Done (deployed).** Deployed `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
 | A1.4 hotfix (PR #392) | **Done (deployed).** The Self contextual-confirmation benchmark passed: the proposal was consumed and exactly one attested mission was queued |
-| A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
+| R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
 | Each PR | Merge after the independent review. A1 PRs are never auto-merged |

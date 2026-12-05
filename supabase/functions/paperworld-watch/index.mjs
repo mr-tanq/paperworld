@@ -14,6 +14,7 @@
  */
 import {REGISTRY} from './projects.mjs';
 import {skillsWeek,SKILL_DIRECTORS} from './skill-week.mjs';
+import {buildInitiativeContract,verifyBinding,sameMissionRow,resumableMission} from '../paperworld-task-dispatch/authority-contract.mjs';
 const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
 const PREFIX='@paperworld-matt:v1:';
 const PER_DIRECTOR=1,PER_DAY=2,COOLDOWN_DAYS=7;
@@ -23,6 +24,14 @@ const EVENTS=new Set(['schedule','push']);
 const IGNORE=/paperworld|copilot|generate-supabase-migration/i;
 const NAME={listening:'Η Luna',pokemon:'Ο Joey'};
 const DIRECTOR={listening:'listening-director',pokemon:'pokemon-director'};
+// A1.7: a CI initiative's policy is its OWN. It holds the Task Engine budget every owner task gets at intake
+// (server/v5-matt-task-intake.cjs: maxSteps 5, no AI call before queueing, 2 attempts, no spend, no auto merge or
+// deploy), its CI provenance and its own v2 contract. Nothing is copied from another mission: no authority, contract,
+// confirmation, routine metadata, retry/redo lineage or restriction of whatever mission happened to be the latest.
+const INITIATIVE_BUDGET=Object.freeze({maxSteps:5,maxAiCalls:0,maxAttempts:2,additionalSpendUsd:0,noAutoMerge:true,noAutoDeploy:true});
+function initiativePolicy({key,workflow,run,contract}){
+ return {...INITIATIVE_BUDGET,permissions:[],initiative:true,initiativeKey:key,initiativeWorkflow:workflow,initiativeRun:run,contract};
+}
 const respond=(status,body)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','cache-control':'no-store'}});
 const weekday=t=>new Intl.DateTimeFormat('en-US',{timeZone:'Europe/Amsterdam',weekday:'short'}).format(new Date(t));
 const isSunday=t=>weekday(t)==='Sun';
@@ -233,37 +242,61 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
    const handled=new Set((recent||[]).filter(m=>m.project_id===projectId).map(m=>String(m.policy?.initiativeWorkflow)));
    const target=failingWorkflows(runs).find(r=>!handled.has(String(r.workflow_id)));
    if(!target){results.push({projectId,state:'all_green'});continue}
-   // Owner, Matt thread and policy come from this project's own latest mission.
-   const last=(await db('paperworld_autonomous_missions_v5?select=owner_id,thread_id,policy&project_id=eq.'+projectId+
+   // The owner and the Matt thread (context only) come from this project's latest mission. Its policy is never read:
+   // the initiative's authority is its own contract, built from the failed run below.
+   const last=(await db('paperworld_autonomous_missions_v5?select=owner_id,thread_id&project_id=eq.'+projectId+
     '&engine=eq.v1&order=created_at.desc&limit=1'))?.[0];
    if(!last?.owner_id||!last?.thread_id){results.push({projectId,state:'no_owner_context'});continue}
    const job=await failedJob(repo,target.id);
    const {goal,spec}=brief(projectId,target,job);
    const key='ci:'+target.workflow_id+':'+target.head_sha;
    const id=await uuidFrom('paperworld-initiative:'+projectId+':'+key);
-   // A1.4: an owner message's contract and confirmation belong to that mission alone; a CI initiative is not an owner
-   // message and never inherits them (the v2 guard would refuse another mission's contract). Unchanged without them.
-   // A1.5: nor is it a redo of that mission: redoOf is lineage, like retryOf (a contract parent would refuse it).
-   const {retryOf,retryReason,redoOf,contract,confirmation,...base}=last.policy||{};
-   const exists=(await db('paperworld_autonomous_missions_v5?select=id,status&id=eq.'+id+'&limit=1'))?.[0];
-   if(!exists){
-    await db('paperworld_autonomous_missions_v5','POST',{id,owner_id:last.owner_id,thread_id:last.thread_id,
-     project_id:projectId,goal,status:'draft',policy:{...base,initiative:true,initiativeKey:key,
-      initiativeWorkflow:String(target.workflow_id),initiativeRun:target.html_url}},'return=representation');
+   // A1.7: the initiative's v2 contract (basis ci_initiative, ref {initiativeKey, run}), from the run GitHub reported
+   let contract;
+   try{contract=buildInitiativeContract({directorId:DIRECTOR[projectId],owner:last.owner_id,mission:id,initiativeKey:key,
+    run:target.html_url,maxFiles:spec.maxFiles})}
+   catch(_){results.push({projectId,state:'contract_refused'});continue}
+   const binding=verifyBinding(contract,{mission:{id,owner:last.owner_id,root:id,director:DIRECTOR[projectId],project:projectId},
+    source:{kind:'ci_run',initiativeKey:key,run:target.html_url,repository:repo,owner:last.owner_id}});
+   if(!binding.bound){results.push({projectId,state:'binding_refused'});continue}
+   const row={id,owner_id:last.owner_id,thread_id:last.thread_id,project_id:projectId,goal,
+    policy:initiativePolicy({key,workflow:String(target.workflow_id),run:target.html_url,contract})};
+   const cols='id,status,owner_id,thread_id,project_id,goal,policy,engine,spec';
+   const read=async()=>(await db('paperworld_autonomous_missions_v5?select='+cols+'&id=eq.'+id+'&limit=1'))?.[0];
+   let now=await read();
+   if(!now){
+    // a concurrent run may insert first: the deterministic id makes it the same row (checked below)
+    try{await db('paperworld_autonomous_missions_v5','POST',{...row,status:'draft'},'return=minimal')}
+    catch(e){now=await read();if(!now)throw e}
+    now??=await read();
    }
-   const now=(await db('paperworld_autonomous_missions_v5?select=status&id=eq.'+id+'&limit=1'))?.[0];
-   if(now?.status==='draft'&&await db('rpc/paperworld_v5_plan_task','POST',{p_mission:id,p_spec:spec})!==true){
-    results.push({projectId,state:'plan_refused'});continue}
-   const queued=await db('rpc/paperworld_v5_queue_task','POST',{p_mission:id});
+   // resume only exactly the row this writer writes (never a row written by anything else, e.g. before A1.7)
+   // (queueing sets maxAiCalls 1 and executionMode task_v1 on the row, exactly as for every task)
+   const queuedRow={...row,policy:{...row.policy,maxAiCalls:1,executionMode:'task_v1'}};
+   if(!(sameMissionRow(now,row)||!['draft','planned'].includes(now?.status)&&sameMissionRow(now,queuedRow))){
+    results.push({projectId,state:'initiative_conflict',missionId:id});continue}
+   if(!['draft','planned'].includes(now.status)){results.push({projectId,state:'already_started',missionId:id});continue}
+   if(now.status==='planned'&&!resumableMission(now,row,{engine:'v1',spec})){
+    results.push({projectId,state:'initiative_conflict',missionId:id});continue}
+   if(now.status==='draft'){
+    // attestation BEFORE any executable scope: the database checks the row id, run and workflow against the key
+    const attested=await db('rpc/paperworld_execution_contract_attest_v2','POST',{p_mission:id,p_owner:last.owner_id});
+    if(!['database_record','already_attested'].includes(attested)){results.push({projectId,state:'attestation_refused'});continue}
+    if(await db('rpc/paperworld_v5_plan_task','POST',{p_mission:id,p_spec:spec})!==true){
+     results.push({projectId,state:'plan_refused'});continue}
+   }
+   // the database re-checks the owner's initiatives switch in the queueing transaction (paperworld_initiative_standing_v1)
+   const queued=await db('rpc/paperworld_v5_queue_task','POST',{p_mission:id}).catch(()=>false);
    todays.push({project_id:projectId});
-   // Matt tells the owner right away (also reaches the phone).
+   if(queued!==true){results.push({projectId,state:'initiative_planned',missionId:id});continue}
+   // Matt tells the owner right away (also reaches the phone), only once the work is really queued.
    const text=NAME[projectId]+' είδε ότι απέτυχε η αυτόματη εργασία «'+String(target.name).slice(0,80)+'» και την έδωσε '+
     (projectId==='listening'?'μόνη της':'μόνος του')+' στον Developer να τη διορθώσει. Θα σου πω τι βρήκαμε.';
    await db('paperworld_agent_messages','POST',{id:await uuidFrom('paperworld-initiative-note:'+id),thread_id:last.thread_id,
     owner_id:last.owner_id,role:'agent',content:PREFIX+JSON.stringify({director:DIRECTOR[projectId],
      text,kind:'notification'})},
     'resolution=ignore-duplicates,return=minimal').catch(()=>null);
-   results.push({projectId,state:queued===true?'initiative_queued':'initiative_planned',missionId:id});
+   results.push({projectId,state:'initiative_queued',missionId:id});
   }catch(_){results.push({projectId,state:'error'})}
   return {state:'done',results,health:checked};
  }
@@ -276,7 +309,7 @@ function createWatcher({environment,fetcher=fetch,clock=Date.now}={}){
  }
  return Object.freeze({handle,runOnce});
 }
-export {createWatcher,failingWorkflows,brief,amsterdamDay,weekly,jamesWeek,isSunday,weekday,INITIATIVE_PROJECTS};
+export {createWatcher,failingWorkflows,brief,amsterdamDay,weekly,jamesWeek,isSunday,weekday,INITIATIVE_PROJECTS,INITIATIVE_BUDGET,initiativePolicy};
 export {skillsWeek} from './skill-week.mjs';
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function'){
  Deno.serve(createWatcher({environment:k=>Deno.env.get(k)}).handle);

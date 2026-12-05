@@ -2312,7 +2312,7 @@ Findings:
 deployed; the Self contextual-confirmation benchmark passed: the proposal was consumed and exactly one attested mission
 was queued.
 
-**Shared Autonomy A1.6: Routines write Authority Contract v2 (implemented; not applied, not deployed).**
+**Shared Autonomy A1.6: Routines write Authority Contract v2 (merged #393, `1fab627`; installed by the owner).**
 - Production audit first (read-only, 2026-12-05): `routine_task_spec`, `review_due_routines` and `unified_tick` are
   byte-identical to the repository (md5); the installed `stage_routine_draft` is the Phase 5 writer (comments
   stripped). Registry v2; Listening and Pokémon Directors `max_files` 10. Controller: `routines_start_work` on, engine
@@ -2348,3 +2348,32 @@ was queued.
   orders (the losing revocation waits, measured in the database), stale dispatcher reads, a staging racing a
   revocation, redo under pause/switch-off, retries of redos, in-flight budget resume, the dedicated rollback.
   All 10 mutations of the new checks are caught.
+
+**Verified production milestones (owner, 2026-12-05, after the A1.6 merge).** A1.4 contextual confirmation verified in
+production; A1.5 deployed; A1.6 merged (#393, `1fab627`) and installed; `paperworld-task-dispatch` v17 verified, all 8
+files against the merged commit; the 3 A1.6 SQL functions and the 7 mission triggers verified. The first scheduled
+routine acceptance (the next due slot on a coding project) is still pending.
+
+**Shared Autonomy A1.7: CI initiatives, Luna finding tasks and owner drafts write their own v2 contract (implemented; not applied, not deployed).**
+- Production audit (read-only, 2026-12-05): guards, attest/inherit/structure, the finding writer and guard, the A1.6
+  trigger, plan/queue/queue_mission match the repository (md5); 7 mission triggers; controller engine v1, dispatch on,
+  initiatives not paused, routines_start_work on. 7 past CI initiatives (Listening, no authority, some with copied
+  `retryOf`/`retryReason`), 4 finding tasks (planned, no contract), 0 owner drafts.
+- CI (`paperworld-watch`): own budget + `ci_initiative` contract (`ref {initiativeKey, run}`, `.github/` protected,
+  `merge: owner_switch`); the latest mission gives owner and thread only (its policy is never read); attest
+  (`database_record`) before plan; duplicate prevention unchanged; the notice only for queued work.
+- Initiative switch at the database boundary: trigger `paperworld_initiative_standing_v1` (initiatives_paused, engine
+  v1, dispatch on; controller FOR UPDATE at queue; in-flight unchanged; initiative lineage immutable). `queueRetry`
+  answers early while paused.
+- Luna finding tasks: SQL writer = L8 writer + `paperworld_v1_finding_contract` (`luna_finding`, writes:false); v2 rule:
+  a finding contract is a plan only (draft/planned/cancelled), never queued even attested.
+- Owner drafts: mission API `create` stores an `owner_draft` contract (writes:false; Listening/Pokémon); never attested,
+  planned, queued, simulated or piloted; real work = a separate mission from the normal intake.
+- Dispatch: `trustedInitiativeContract` (exact key, run, project, writes) and `ownerScope` (protected paths and merge
+  from the authority or the row's own contract).
+- Tests: tests/sql/paperworld-a1-7-source-contracts.sql, tests/integration/source-contracts-postgres.cjs (8),
+  tests/a1-source-contracts.test.cjs; A1.3–A1.6 suites updated where they asserted the old behaviour. 13 mutations
+  of the new checks are caught.
+- Rollout (owner): re-apply the v2 file, apply `sql/paperworld_source_contracts_v1.sql`, deploy
+  `paperworld-task-dispatch`, `paperworld-watch`, Render. Rollback: redeploy the functions first, then
+  `sql/paperworld_source_contracts_v1_rollback.sql` (L8 writer byte for byte; controller untouched).

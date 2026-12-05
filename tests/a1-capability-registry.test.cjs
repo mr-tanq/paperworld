@@ -257,12 +257,17 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // attestation and server-issued proposals); no other production file imports these modules.
  // A1.5: the retry writer (dispatcher) and the owner redo (mission API) import ONLY inheritPolicy, sameMissionRow and resumableMission:
  // they carry the parent's authorization verbatim and never build one.
+ // A1.7: the CI watcher builds only its ci_initiative contract (buildInitiativeContract) and the mission API only the
+ // non-executable owner_draft contract (buildDraftContract); neither can build an owner or writing-draft contract.
  assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','server/authority/a1-contracts.cjs',
-  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs']);
- for(const f of ['server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs']){
+  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs',
+  'supabase/functions/paperworld-watch/index.mjs']);
+ for(const [f,names] of [['server/v5-autonomous-mission-api.cjs','inheritPolicy,sameMissionRow,resumableMission,buildDraftContract'],
+  ['supabase/functions/paperworld-task-dispatch/index.mjs','inheritPolicy,sameMissionRow,resumableMission'],
+  ['supabase/functions/paperworld-watch/index.mjs','buildInitiativeContract,verifyBinding,sameMissionRow,resumableMission']]){
   const s=fs.readFileSync(path.join(ROOT,f),'utf8');
   const imports=[...s.matchAll(/(?:import|const)\s*\{([^}]*)\}\s*(?:from|=\s*require\()\s*'[^']*authority-contract\.mjs'/g)].map(m=>m[1].replace(/\s/g,''));
-  assert.deepEqual(imports,['inheritPolicy,sameMissionRow,resumableMission'],f);
+  assert.deepEqual(imports,[names],f);
   assert.doesNotMatch(s,/capability-registry\.mjs|\/intent\.mjs/,f);
  }
 });

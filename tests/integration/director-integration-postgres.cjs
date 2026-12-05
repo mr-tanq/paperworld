@@ -860,19 +860,26 @@ test('retries, redo and CI initiatives keep working with contract missions (A1.5
  const retry2=await dispatcher.queueRetry(one("select * from public.paperworld_autonomous_missions_v5 where id='"+yes.requestId+"'"),'trusted_verification_failed');
  assert.equal(retry2.state,'retry_queued',JSON.stringify(retry2));
  assert.deepEqual(mission(retry2.missionId).policy.confirmation,mission(yes.requestId).policy.confirmation);
- // the CI initiative writer (paperworld-watch) copies the project's latest policy: without an owner's contract or confirmation
+ // A1.7: the CI initiative writer (paperworld-watch) never reads the latest mission's policy: its own budget, its own
+ // ci_initiative contract. Copying an owner contract or confirmation onto it would be refused by the database.
  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../../supabase/functions/paperworld-watch/index.mjs'),'utf8');
- assert.match(src,/const \{retryOf,retryReason,redoOf,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
+ assert.doesNotMatch(src,/last\.policy|\.\.\.base/);
+ const {initiativePolicy}=await import('../../supabase/functions/paperworld-watch/index.mjs');
+ const {buildInitiativeContract}=await import('../../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
  const last=mission(yes.requestId).policy;
- const {retryOf,retryReason,redoOf,contract,confirmation,...base}=last;
- const key='ci:42:'+'a'.repeat(40);
+ const key='ci:42:'+'a'.repeat(40),run='https://github.com/mr-tanq/concerts/actions/runs/1';
  const ciId=psql("select public.paperworld_initiative_mission_id_v2('listening','"+key+"')");
+ const contract=buildInitiativeContract({directorId:LUNA,owner:OWNER,mission:ciId,initiativeKey:key,run});
  const ci={id:ciId,owner_id:OWNER,thread_id:MATT,project_id:'listening',goal:'Fix the failing CI run',status:'draft',
-  policy:{...base,initiative:true,initiativeKey:key,initiativeWorkflow:'42',initiativeRun:'https://github.com/mr-tanq/concerts/actions/runs/1'}};
- await assert.rejects(query('paperworld_autonomous_missions_v5','POST',{...ci,policy:{...ci.policy,contract,confirmation}}),
-  /execution_contract|owner_confirmation/,'copying an owner contract would be refused');
+  policy:initiativePolicy({key,workflow:'42',run,contract})};
+ for(const k of ['authority','confirmation','retryOf','retryReason','redoOf','routineId','source'])assert.equal(ci.policy[k],undefined,k);
+ await assert.rejects(query('paperworld_autonomous_missions_v5','POST',{...ci,policy:{...ci.policy,authority:last.authority,confirmation:last.confirmation}}),
+  /execution_contract|owner_confirmation/,'copying an owner authority or confirmation is refused');
+ await assert.rejects(query('paperworld_autonomous_missions_v5','POST',{...ci,policy:{...ci.policy,contract:last.contract}}),
+  /execution_contract/,'copying an owner contract is refused');
  const [row]=await query('paperworld_autonomous_missions_v5','POST',ci);
- assert.equal(row.status,'draft','the initiative is stored as before A1.4');
+ assert.equal(row.status,'draft','the initiative is stored with its own contract');
+ assert.equal(row.policy.contract.provenance.basis,'ci_initiative');
 });
 
 test('model output never widens a proposal or a contract',async()=>{

@@ -240,6 +240,16 @@ export function trustedRoutine(mission){
  return !!c&&typeof c==='object'&&c.writes===true&&c.project===project&&c.provenance?.basis==='routine'&&
   c.provenance?.ref?.routineId===policy.routineId&&c.provenance?.ref?.scheduledAt===policy.scheduledAt;
 }
+// A1.7: a CI initiative that carries a v2 contract (paperworld-watch) is trusted only when the contract grants writes
+// and names exactly this row's CI key, run and project; rows without a contract read as before.
+export function trustedInitiativeContract(mission){
+ const {policy,project_id:project}=mission||{};
+ if(!policy||!Object.hasOwn(policy,'contract'))return true;
+ const c=policy.contract;
+ return !!c&&typeof c==='object'&&c.writes===true&&c.project===project&&c.provenance?.basis==='ci_initiative'&&
+  typeof policy.initiativeKey==='string'&&c.provenance?.ref?.initiativeKey===policy.initiativeKey&&
+  typeof policy.initiativeRun==='string'&&c.provenance?.ref?.run===policy.initiativeRun;
+}
 const RESTRICTED_LEGACY='e952a859-603c-474f-920b-cd6aa8ece0c8';
 export function trustedLunaInitiative(mission){
  const {policy,goal}=mission;
@@ -259,7 +269,8 @@ export function taskWritesAllowed(mission){
  if(policy.authority!==undefined)return authorityAllows(policy.authority,spec);
  if(trustedRoutine(mission))return true;
  if(policy.executionMode&&policy.executionMode!=='task_v1')return false;
- if(policy.initiative===true||policy.lunaExecution==='ci_repair')return project!=='listening'||trustedLunaInitiative(mission);
+ if(policy.initiative===true||policy.lunaExecution==='ci_repair')
+  return trustedInitiativeContract(mission)&&(project!=='listening'||trustedLunaInitiative(mission));
  // Rows created before A0 carry no stored decision: one conservative legacy reading with the intake rules.
  // An L18 maintenance fix keeps its own mode; anything else must read as an explicit change request.
  if(project!=='listening')return !explicitReadOnly(goal);

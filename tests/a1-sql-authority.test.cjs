@@ -148,22 +148,42 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  assert.match(V2_SQL,/errcode='23514'/);
 });
 
-test('A1.4-A1.6 scope: owner-message writers and the SQL routine writer build a contract; retries and redo only inherit it; CI and the SQL guard stay as they were',()=>{
- // CI initiatives and findings (A1.7) are not migrated yet: they never build a contract. The intake builds one only
- // through server/authority/a1-contracts.cjs; routines (A1.6) only in SQL (sql/paperworld_routine_contracts_v1.sql).
- // Retry and redo (A1.5) carry the parent's verbatim through inheritPolicy and never build, change or name a contract.
- // The dispatch reading (luna-mode.mjs) never builds one: it only reads a routine's stored contract in trustedRoutine.
- for(const f of ['supabase/functions/paperworld-task-dispatch/luna-mode.mjs']){
-  const s=read(f);
+test('A1.4-A1.7 scope: each writer builds only its own source contract; retries and redo only inherit it; dispatch only reads',()=>{
+ // A1.7: the CI watcher builds its ci_initiative contract (buildInitiativeContract), the mission API only the
+ // non-executable owner_draft contract (buildDraftContract), Luna finding tasks theirs in SQL
+ // (sql/paperworld_source_contracts_v1.sql). The intake builds owner contracts only through server/authority/a1-contracts.cjs;
+ // routines (A1.6) only in SQL. Retry and redo (A1.5) carry the parent's verbatim through inheritPolicy.
+ // The dispatch reading (luna-mode.mjs) never builds one: it reads a routine's (trustedRoutine) and a CI initiative's
+ // (trustedInitiativeContract) stored contract; index.mjs reads boundaries only in ownerScope.
+ {
+  const f='supabase/functions/paperworld-task-dispatch/luna-mode.mjs',s=read(f);
   assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|contract:\s*C\.|authority\/a1-contracts/,f);
-  const routine=s.slice(s.indexOf('export function trustedRoutine('),s.indexOf('\n}\n',s.indexOf('export function trustedRoutine('))+3);
-  assert.equal(s.split('policy.contract').length-1,1,'one read of policy.contract');
-  assert.match(routine,/const c=policy\.contract;/,'and only in trustedRoutine');
+  const body=name=>s.slice(s.indexOf('export function '+name+'('),s.indexOf('\n}\n',s.indexOf('export function '+name+'('))+3);
+  assert.equal(s.split('policy.contract').length-1,2,'two reads of policy.contract');
+  assert.match(body('trustedRoutine'),/const c=policy\.contract;/);
+  assert.match(body('trustedInitiativeContract'),/const c=policy\.contract;/);
+  assert.match(body('trustedInitiativeContract'),/c\.writes===true&&c\.project===project&&c\.provenance\?\.basis==='ci_initiative'/);
  }
- for(const f of ['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-autonomous-mission-api.cjs']){
-  const s=read(f);
+ {
+  const f='supabase/functions/paperworld-task-dispatch/index.mjs',s=read(f);
   assert.match(s,/inheritPolicy\(/,f);
-  assert.doesNotMatch(s,/dualWrite|buildContract|inheritContract|policy\.contract|contract:|confirmation:|authority:|authority\/a1-contracts/,f);
+  assert.doesNotMatch(s,/dualWrite|buildContract|buildDraftContract|buildInitiativeContract|inheritContract|policy\.contract|contract:|confirmation:|authority:|authority\/a1-contracts/,f);
+  assert.equal(s.split('p.contract').length-1,3,'the contract is read only in ownerScope');
+ }
+ {
+  const f='server/v5-autonomous-mission-api.cjs',s=read(f);
+  assert.match(s,/inheritPolicy\(/,f);
+  assert.doesNotMatch(s,/dualWrite|buildContract|buildInitiativeContract|inheritContract|confirmation:|authority:|authority\/a1-contracts/,f);
+  assert.equal(s.split('contract:').length-1,1,'one contract written: the owner draft');
+  // one read: the simulation and the pilot refuse every contract mission
+  assert.equal(s.split('policy.contract').length-1,1,'one read of policy.contract');
+  assert.match(s,/const contractRefusal=policy=>[^\n]*\n policy\.contract\?\.provenance\?\.basis==='owner_draft'\?'owner_draft_not_executable':'contract_mission_not_executable';/);
+  assert.match(s,/policy=\{\.\.\.spec\.policy,contract:buildDraftContract\(\{directorId:DRAFT_DIRECTORS\[spec\.projectId\],owner:ownerId,mission:spec\.id\}\)\}/);
+ }
+ {
+  const f='supabase/functions/paperworld-watch/index.mjs',s=read(f);
+  assert.doesNotMatch(s,/dualWrite|buildContract\(|buildDraftContract|inheritPolicy|inheritContract|last\.policy|authority:|confirmation:/,f);
+  assert.match(s,/contract=buildInitiativeContract\(/);
  }
  assert.doesNotMatch(read('server/v5-matt-task-intake.cjs'),/authority-contract\.mjs|dualWrite|buildContract/,'intake uses the A1.4 module only');
  assert.match(read('server/v5-matt-task-intake.cjs'),/require\('\.\/authority\/a1-contracts\.cjs'\)/);
