@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) pending; A1.6+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) implemented, not applied; A1.7+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -676,7 +676,8 @@ byte-identical, rows without a contract unchanged.
   the dormant A1.2 intent line (`PAPERWORLD_INTENT`), which stays unwired. Reply + notice are fitted to the real
   persistence limit (Director 2000; Matt envelope 5500/6000): the notice is never cut; a longer reply is shortened at a
   word boundary with a visible marker, otherwise no proposal. No extra model call; with the flags off the prompts stay
-  byte-identical. Production has both flags on: it takes effect when Render is deployed (owner).
+  byte-identical. **Deployed by the owner (PR #392); the production Self benchmark then passed:** the proposal was
+  consumed and exactly one attested mission was queued.
 - **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
   `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
 - **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.
@@ -712,6 +713,20 @@ byte-identical, rows without a contract unchanged.
 - Tested against PostgreSQL with the production trigger set (checked read-only against production on 2026-12-05:
   the function bodies are byte-identical to the repository). Gate for the A1.4 flags: A1.5 merged, deployed and the
   post-deploy check in the A1.4 runbook (`SHARED_AUTONOMY_A1_PLAN.md`).
+
+### A1.6 — Routines write Authority Contract v2 (implemented; not applied)
+
+- `sql/paperworld_routine_contracts_v1.sql` replaces the only routine writer, `paperworld_v1_stage_routine_draft`.
+  Every Listening and Pokémon routine mission now stores a v2 contract computed from trusted records only (the locked
+  routine, the slot, the mission id and the SQL registry; never the goal text): `provenance {basis: routine, ref:
+  {routineId, scheduledAt}}`, `writes` per the existing `routines_start_work` standing decision (asked once, never
+  again, never widened), the registry's engine set, `maxFiles` 6, `merge: owner_switch`, `deploy: never`, spend 0.
+- The contract is attested by the database (`database_record`: enabled routine + its own slot) **before** the plan and
+  queue, in the same transaction; any failure leaves only the review-only draft. Paused, disabled and deleted routines
+  stage nothing and are not retried automatically; one mission per routine and slot, as before.
+- Legacy routine rows are read as before; retries and redos inherit the routine contract and attestation (A1.5).
+- A mission already queued when its routine is paused still finishes (unchanged, documented).
+- Rollout, check and rollback: "A1.6 — Routines write v2" in `SHARED_AUTONOMY_A1_PLAN.md`.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

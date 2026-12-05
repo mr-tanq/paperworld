@@ -190,6 +190,15 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   // Luna L8 finding tasks are not executable (the database also refuses it): never retried.
   if(!taskWritesAllowed(mission)||mission?.policy?.source==='luna_finding')return {state:'not_retried'};
   if(!UUID.test(mission.thread_id||'')||typeof mission.goal!=='string')return {state:'not_retried'};
+  // A1.6: a routine's standing decision ends when the owner pauses or deletes the routine: an automatic retry of its
+  // mission needs the routine to be enabled now (the owner's own redo stays an explicit owner action).
+  if(mission.policy?.source==='routine'){
+   if(!UUID.test(mission.policy.routineId||'')||!UUID.test(mission.owner_id||''))return {state:'not_retried'};
+   let routine;
+   try{routine=await fetchOne('paperworld_routines_v1',{select:'id,enabled',id:'eq.'+mission.policy.routineId,owner_id:'eq.'+mission.owner_id})}
+   catch(_){return {state:'retry_failed'}}
+   if(routine?.enabled!==true)return {state:'not_retried'};
+  }
   const id=await retryId(mission.id);
   const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+
    (mission.policy?.authority?.protectedPaths?.length?'; never modify: '+mission.policy.authority.protectedPaths.join(', '):'')+'; at most '+

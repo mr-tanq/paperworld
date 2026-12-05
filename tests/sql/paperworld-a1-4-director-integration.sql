@@ -49,11 +49,14 @@ UPDATE public.paperworld_autonomous_controller_v5 SET engine='v1',dispatch_enabl
 \ir ../../sql/paperworld_luna_monitor_v1.sql
 \ir ../../sql/paperworld_luna_pipeline_v1.sql
 \ir ../../sql/paperworld_luna_execution_v1.sql
--- Minimal synthetic routine tables (production has the full ones; the v2 guard reads only these columns).
-CREATE TABLE IF NOT EXISTS public.paperworld_routines_v1(id uuid PRIMARY KEY,owner_id uuid NOT NULL,thread_id uuid NOT NULL,
- project_id text NOT NULL,enabled boolean NOT NULL DEFAULT true);
-CREATE TABLE IF NOT EXISTS public.paperworld_routine_slots_v1(routine_id uuid NOT NULL,owner_id uuid NOT NULL,mission_id uuid,
- scheduled_at timestamptz NOT NULL);
+-- The production routine tables and writer (A1.6 review): Matt's notification table (production shape), the Routine Loop
+-- release and Phase 5 (routines_start_work), exactly as installed in production before A1.6.
+CREATE TABLE IF NOT EXISTS public.paperworld_matt_notifications_v5(
+ mission_id uuid NOT NULL REFERENCES public.paperworld_autonomous_missions_v5(id) ON DELETE CASCADE,owner_id uuid NOT NULL,
+ kind text NOT NULL CHECK (kind IN ('completed','needs_you','stalled')),message_id uuid NOT NULL UNIQUE,
+ created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY (mission_id,kind));
+\ir ../../sql/paperworld_routine_loop_release_v1.sql
+\ir ../../sql/paperworld_phase5_routines_do_work.sql
 -- A0, the registry and the v2 guard (as installed in production), then the A1.4 proposals table (twice: re-runnable).
 \ir ../../sql/paperworld_execution_authority_v1.sql
 \ir ../../sql/paperworld_capability_registry_v1.sql

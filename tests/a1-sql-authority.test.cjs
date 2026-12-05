@@ -148,12 +148,18 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  assert.match(V2_SQL,/errcode='23514'/);
 });
 
-test('A1.4/A1.5 scope: only owner-message writers build a contract; retries and redo only inherit it; routines, CI and the SQL stay as they were',()=>{
- // Routines (A1.6), CI initiatives and findings (A1.7) are not migrated yet: they never build a contract. The intake
- // builds one only through server/authority/a1-contracts.cjs. Retry and redo (A1.5) carry the parent's verbatim
- // through inheritPolicy and never build, change or name a contract themselves.
- for(const f of ['supabase/functions/paperworld-task-dispatch/luna-mode.mjs'])
-  assert.doesNotMatch(read(f),/authority-contract|dualWrite|buildContract|policy\.contract|contract:\s*C\.|authority\/a1-contracts/,f);
+test('A1.4-A1.6 scope: owner-message writers and the SQL routine writer build a contract; retries and redo only inherit it; CI and the SQL guard stay as they were',()=>{
+ // CI initiatives and findings (A1.7) are not migrated yet: they never build a contract. The intake builds one only
+ // through server/authority/a1-contracts.cjs; routines (A1.6) only in SQL (sql/paperworld_routine_contracts_v1.sql).
+ // Retry and redo (A1.5) carry the parent's verbatim through inheritPolicy and never build, change or name a contract.
+ // The dispatch reading (luna-mode.mjs) never builds one: it only reads a routine's stored contract in trustedRoutine.
+ for(const f of ['supabase/functions/paperworld-task-dispatch/luna-mode.mjs']){
+  const s=read(f);
+  assert.doesNotMatch(s,/authority-contract|dualWrite|buildContract|contract:\s*C\.|authority\/a1-contracts/,f);
+  const routine=s.slice(s.indexOf('export function trustedRoutine('),s.indexOf('\n}\n',s.indexOf('export function trustedRoutine('))+3);
+  assert.equal(s.split('policy.contract').length-1,1,'one read of policy.contract');
+  assert.match(routine,/const c=policy\.contract;/,'and only in trustedRoutine');
+ }
  for(const f of ['supabase/functions/paperworld-task-dispatch/index.mjs','server/v5-autonomous-mission-api.cjs']){
   const s=read(f);
   assert.match(s,/inheritPolicy\(/,f);

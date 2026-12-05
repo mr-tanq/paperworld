@@ -73,6 +73,10 @@ on:
       - 'tests/a1-retry-redo.test.cjs'
       - 'tests/sql/paperworld-a1-5-retry-redo.sql'
       - 'tests/integration/retry-redo-postgres.cjs'
+      - 'sql/paperworld_routine_contracts_v1.sql'
+      - 'tests/a1-routine-contracts.test.cjs'
+      - 'tests/sql/paperworld-a1-6-routine-contracts.sql'
+      - 'tests/integration/routine-contracts-postgres.cjs'
       - 'sql/paperworld_luna_finding_tasks_v1.sql'
       - 'docs/SHARED_AUTONOMY_A1_PLAN.md'
       - 'docs/SHARED_AUTONOMY_V1.md'
@@ -387,6 +391,7 @@ jobs:
             tests/a1-sql-authority.test.cjs \
             tests/a1-director-integration.test.cjs \
             tests/a1-retry-redo.test.cjs \
+            tests/a1-routine-contracts.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -642,6 +647,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a15_synthetic \
             -f tests/sql/paperworld-a1-5-retry-redo.sql
+      - name: Shared Autonomy A1.6 — routine contracts, attestation before work, real routine writer (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a16_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a16_synthetic \
+            -f tests/sql/paperworld-a1-6-routine-contracts.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -766,6 +779,14 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a15_synthetic
         run: node --test tests/integration/retry-redo-postgres.cjs
+      - name: Shared Autonomy A1.6 — routine writer, concurrency, interruption, retry and redo (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: a16_synthetic
+        run: node --test tests/integration/routine-contracts-postgres.cjs
       - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
         env:
           PGPASSWORD: synthetic-only
