@@ -107,6 +107,11 @@ on:
       - 'tests/a1-r4-browser-registry.test.cjs'
       - 'tests/fixtures/a1-r4-browser-lists.json'
       - 'tests/fixtures/a1-r4-legacy/**'
+      - 'sql/paperworld_skill_runs_director_registry_v1.sql'
+      - 'sql/paperworld_skill_runs_director_registry_v1_rollback.sql'
+      - 'tests/sql/paperworld-a1-r5-skill-runs-registry.sql'
+      - 'tests/a1-r5-db-registry.test.cjs'
+      - 'tests/fixtures/a1-r5-director-checks.json'
       - 'js/skill-week.js'
       - 'server/matt-team-snapshot.cjs'
       - 'server/v5-autonomous-policy.cjs'
@@ -436,6 +441,7 @@ jobs:
             tests/a1-r2-plan-task-registry.test.cjs \
             tests/a1-r3-chat-registry.test.cjs \
             tests/a1-r4-browser-registry.test.cjs \
+            tests/a1-r5-db-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -723,6 +729,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a1r2_synthetic \
             -f tests/sql/paperworld-a1-r2-plan-task-registry.sql
+      - name: Shared Autonomy A1.R5 — skill ledger Director CHECK becomes registry foreign keys (parity, fail closed, rollback) (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a1r5_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a1r5_synthetic \
+            -f tests/sql/paperworld-a1-r5-skill-runs-registry.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -909,6 +923,22 @@ jobs:
           PGUSER: postgres
           PGDATABASE: skill_ledger_synthetic
         run: node --test tests/integration/luna-evolution-postgres.cjs
+      - name: Shared Autonomy A1.R5 — the real Luna ledger writers with the registry foreign keys installed (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+        run: |
+          createdb skill_ledger_r5_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r5_synthetic -f tests/sql/paperworld-skill-ledger.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r5_synthetic -f sql/paperworld_capability_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r5_synthetic -f sql/paperworld_skill_runs_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r5_synthetic -f sql/paperworld_skill_runs_director_registry_v1.sql
+          test "$(psql -X -At -d skill_ledger_r5_synthetic -c "select count(*) from pg_constraint where conrelid='public.paperworld_skill_runs_v1'::regclass and conname like 'paperworld_skill_runs_v1_director_%_fk'")" = 2
+          test "$(psql -X -At -d skill_ledger_r5_synthetic -c "select count(*) from pg_constraint where conname='paperworld_skill_runs_v1_director_id_check'")" = 0
+          PGDATABASE=skill_ledger_r5_synthetic node --test tests/integration/luna-ledger-postgres.cjs
+          PGDATABASE=skill_ledger_r5_synthetic node --test tests/integration/luna-evolution-postgres.cjs
       - name: Execute V5 Dispatch lifecycle, budget and crash integration on PostgreSQL 17
         env:
           PGPASSWORD: synthetic-only

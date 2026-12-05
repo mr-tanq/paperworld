@@ -1,0 +1,20 @@
+{
+ "source": "Read-only audit of the production schema (pg_constraint, CHECK constraints naming a Director id), main ee07a04, before A1.R5. Schema only: no row data.",
+ "checks": {
+  "paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director","markets-director"], "kind": "membership", "order": 1, "status": "A1.R5 (this PR)"},
+  "paperworld_skill_analysis_v1.paperworld_skill_analysis_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 2},
+  "paperworld_skill_proposals_v1.paperworld_skill_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 3},
+  "paperworld_skill_evolution_v1.paperworld_skill_evolution_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 4},
+  "paperworld_skill_rollbacks_v1.paperworld_skill_rollbacks_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 5},
+  "paperworld_proposals_v1.paperworld_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director"], "kind": "membership", "order": 6},
+  "paperworld_agent_threads.paperworld_agent_threads_agent_id_check": {"members": ["matt","listening-director","listening-developer","pokemon-director","wellbeing-director","studio-director","shop-director","markets-director"], "kind": "agents (Directors plus Matt and a Worker)", "order": 7},
+  "paperworld_agent_jobs.paperworld_agent_jobs_director_id_check": {"members": ["listening-director"], "kind": "membership", "order": 8},
+  "paperworld_agent_job_events.paperworld_agent_job_events_actor_check": {"members": ["matt","listening-director","listening-developer"], "kind": "agents (Directors plus Matt and a Worker)", "order": 9},
+  "paperworld_skill_evolution_directors_v1.paperworld_skill_evolution_directors_v1_director_id_check": {"members": ["listening-director"], "kind": "enablement (an owner-gated opt-in, not a list)", "order": 10},
+  "paperworld_owner_proposals_v1.paperworld_owner_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director"], "kind": "authority path (A1.4 owner proposals; engine Directors)", "order": 11},
+  "paperworld_team_handoffs_v5.paperworld_team_handoffs_v5_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director"], "kind": "composite (project, Director, Worker)", "order": 12},
+  "paperworld_worker_runs_v5.paperworld_worker_runs_v5_check": {"members": ["listening-director","pokemon-director"], "kind": "composite (project, Director, Worker)", "order": 13},
+  "paperworld_autonomous_steps_v5.paperworld_autonomous_steps_v5_role_id_check": {"members": ["matt","listening-director","pokemon-director","studio-director","wellbeing-director","listening-developer","pokemon-developer","studio-creative","wellbeing-research","shop-director","shop-developer"], "kind": "mission engine roles (A1.8 area)", "order": 14},
+  "paperworld_skill_runs_v1.paperworld_skill_runs_v9_shape": {"members": ["listening-director"], "kind": "behaviour rule (Luna-only turn kinds), not membership", "order": null}
+ }
+}

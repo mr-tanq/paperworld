@@ -2462,7 +2462,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Central registry declares explicit direct chat, Matt auto/manual routing, consultation, Worker and team status surfaces; registration alone does not enable a surface. All four server consumers use read-only CHAT_VIEWS. Existing prompts, privacy and authorization are preserved by design; synthetic Alex only.
 - R3 parity and adversarial tests added; Director literal ratchet 814 → 770. No SQL, authority, Skills/Evolution, budget, permission, cut-over or production changes. CI pending.
 
-**Shared Autonomy A1.R4: browser Director lists read the registry (implemented in PR; not deployed).**
+**Shared Autonomy A1.R4: browser Director lists read the registry (merged #400; deployed, Render on ee07a04).**
 - Context: R1, R2 and R3 deployed (#399 merged, Render live on 8654843). Cut-over inactive; legacy missions untouched.
 - Registry: `BROWSER_VIEWS` (display roster: id, name, UI project, private flag; surfaces: direct chat, Matt targets,
   consent, replies, notifications, weekly ideas, skills week). Every surface is an explicit opt-in: the A1.R3 chat
@@ -2481,3 +2481,17 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Tests: `tests/a1-r4-browser-registry.test.cjs` (parity with the main 8654843 code, Node and browser paths; privacy;
   fail closed; Alex-lite synthetic). Ratchet 770 → 703. No SQL, authority, budget, permission, cut-over or production
   changes. Deploy: page with the merged `index.html`; Render on its next normal deploy.
+
+**Shared Autonomy A1.R5: Director CHECK constraints become registry foreign keys, table 1 `paperworld_skill_runs_v1` (implemented in PR; not applied).**
+- Context: R1–R4 deployed (#400 merged, Render live on ee07a04). Cut-over inactive; legacy missions untouched; Alex not
+  registered. Production was only read (schema audit queries).
+- Audit: 15 Director-id CHECKs, classified and ordered in `tests/fixtures/a1-r5-director-checks.json` (schema only).
+  Order: skill_runs first; then the four skill evolution ledgers, proposals; agent lists with Matt/Workers,
+  permission-bearing lists (evolution enablement, owner proposals) and composite/mission-engine checks last.
+- Table 1: the CHECK is replaced by two RESTRICT foreign keys, to `paperworld_directors_v1` and to the table's own list
+  `paperworld_skill_runs_directors_v1`, generated from an explicit registry opt-in (`tables`); registration alone adds
+  no membership. RLS, policies, grants, triggers and other constraints unchanged; the new tables are readable by no
+  API role. Migration refuses on unlisted rows; rollback restores the saved CHECK (digest-checked, literal-free).
+- Tests: `tests/sql/paperworld-a1-r5-skill-runs-registry.sql`, the real Luna ledger/evolution writers with R5
+  installed, `tests/a1-r5-db-registry.test.cjs`. Ratchet stays 703 (generated list counted; historical literals
+  remain in `sql/paperworld_skill_ledger_v1.sql`). Install: apply `sql/paperworld_skill_runs_director_registry_v1.sql`.

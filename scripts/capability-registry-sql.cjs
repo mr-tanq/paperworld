@@ -6,6 +6,7 @@
 //   node scripts/capability-registry-sql.cjs --write   rewrites the generated block
 // A1.R2: the same tool generates the engine project scope (allowed paths, test ids, test paths) of
 // sql/paperworld_v5_plan_task_registry_v1.sql, which paperworld_v5_plan_task reads; --check and --write cover both files.
+// A1.R5: and each migrated table's own Director list (sql/paperworld_skill_runs_director_registry_v1.sql first).
 // Offline and deterministic: no network, no database, no clock.
 const fs=require('node:fs'),path=require('node:path');
 const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
@@ -15,6 +16,12 @@ const END='-- END GENERATED REGISTRY';
 const ENGINE_FILE=path.join(__dirname,'..','sql','paperworld_v5_plan_task_registry_v1.sql');
 const ENGINE_BEGIN='-- BEGIN GENERATED ENGINE PROJECTS (scripts/capability-registry-sql.cjs; do not edit by hand)';
 const ENGINE_END='-- END GENERATED ENGINE PROJECTS';
+// A1.R5: per-table Director lists (one table per PR), generated into the table's own migration.
+const MEMBER_TABLES=Object.freeze({paperworld_skill_runs_v1:{
+ file:path.join(__dirname,'..','sql','paperworld_skill_runs_director_registry_v1.sql'),
+ list:'paperworld_skill_runs_directors_v1',
+ begin:'-- BEGIN GENERATED SKILL RUN DIRECTORS (scripts/capability-registry-sql.cjs; do not edit by hand)',
+ end:'-- END GENERATED SKILL RUN DIRECTORS'}});
 const SAFE=/^[A-Za-z0-9_.\-/ ():,'+…]*$/;
 function lit(v){
  if(v===null||v===undefined)return 'null';
@@ -65,13 +72,27 @@ function generateEngine(views=R.ENGINE_VIEWS){
  lines.push(ENGINE_END);
  return lines.join('\n');
 }
+// `members` defaults to the live registry; a test passes deriveTableMembers() output to inspect a proposal (Alex-lite).
+function generateMembers(table,members=R.TABLE_MEMBERS){
+ const t=MEMBER_TABLES[table];
+ if(!t||!Object.hasOwn(members,table))throw Error('registry_sql_unknown_table:'+table);
+ const ids=members[table];
+ if(!ids.length)throw Error('registry_sql_empty_table:'+table);
+ return [t.begin,
+  'insert into public.'+t.list+'(director_id) values',
+  ids.map(id=>' ('+lit(id)+')').join(',\n'),
+  ' on conflict (director_id) do nothing;',
+  'delete from public.'+t.list+' where director_id not in ('+ids.map(lit).join(',')+');',
+  t.end].join('\n');
+}
 function current(file=FILE,begin=BEGIN,end=END){
  const text=fs.readFileSync(file,'utf8');
  const a=text.indexOf(begin),b=text.indexOf(end);
  if(a<0||b<a)throw Error('registry_sql_markers_missing');
  return {text,a,b:b+end.length};
 }
-const TARGETS=[{file:FILE,begin:BEGIN,end:END,gen:generate},{file:ENGINE_FILE,begin:ENGINE_BEGIN,end:ENGINE_END,gen:generateEngine}];
+const TARGETS=[{file:FILE,begin:BEGIN,end:END,gen:generate},{file:ENGINE_FILE,begin:ENGINE_BEGIN,end:ENGINE_END,gen:generateEngine},
+ ...Object.entries(MEMBER_TABLES).map(([table,t])=>({file:t.file,begin:t.begin,end:t.end,gen:()=>generateMembers(table)}))];
 if(require.main===module){
  const mode=process.argv[2];
  if(mode!=='--write'&&mode!=='--check'){console.error('usage: --check | --write');process.exit(2)}
@@ -84,4 +105,4 @@ if(require.main===module){
  if(mode==='--check')console.log('registry SQL OK: '+R.capabilities().length+' capabilities, '+R.directors().length+' Directors, '+
   R.engineProjectIds().length+' engine projects, version '+R.REGISTRY_VERSION);
 }
-module.exports={generate,generateEngine,current,BEGIN,END,ENGINE_FILE,ENGINE_BEGIN,ENGINE_END};
+module.exports={generate,generateEngine,generateMembers,current,BEGIN,END,ENGINE_FILE,ENGINE_BEGIN,ENGINE_END,MEMBER_TABLES};
