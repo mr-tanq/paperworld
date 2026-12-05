@@ -2464,17 +2464,19 @@ routine acceptance (the next due slot on a coding project) is still pending.
 
 **Shared Autonomy A1.R4: browser Director lists read the registry (implemented in PR; not deployed).**
 - Context: R1, R2 and R3 deployed (#399 merged, Render live on 8654843). Cut-over inactive; legacy missions untouched.
-- Registry: `BROWSER_VIEWS` (id, display name, UI project, private flag; direct chat, Matt targets, Matt consent, Matt
-  replies, weekly ideas). Weekly ideas use a new opt-in `browser:{proposals:true}`; the other lists reuse the A1.R3
-  chat surfaces. `deriveBrowserViews()` checks a proposed Director without registering it.
+- Registry: `BROWSER_VIEWS` (display roster: id, name, UI project, private flag; surfaces: direct chat, Matt targets,
+  consent, replies, notifications, weekly ideas, skills week). Every surface is an explicit opt-in: the A1.R3 chat
+  surfaces or `browser:{proposals,mattNotifications,skillsWeek}`; registration alone joins none (review fix).
+  `deriveBrowserViews()` checks a proposed Director without registering it.
 - `scripts/browser-director-registry.cjs` generates `js/director-registry.js` (`window.PaperworldDirectorRegistry`),
   loaded in `index.html` before every consumer. Membership only: no capability, project scope, repository, contract,
   profile, route line, alias, Worker or consent wording.
 - Migrated: `js/cloud.js`, `js/agents.js` (Matt's delegation list), `js/agent-conversation-store.js`,
   `js/matt-history.js`, `js/skill-week.js`, `js/app.js`, `js/world-dialogue.js`. Character, artwork and workshop
   configuration and single-Director features stay in their own files (separate and optional).
-- Behaviour unchanged (same members; Matt's delegation list is in registry order, used only with includes()). Without
-  or with a malformed view, every Director surface is refused.
+- Behaviour unchanged (same members; Matt's delegation list is in registry order, used only with includes()). One
+  shared membership check in all seven consumers: missing, malformed, unknown, duplicate or throwing entries empty the
+  list (review fix). New `?v=` for all seven scripts in `index.html` (review fix).
 - Tests: `tests/a1-r4-browser-registry.test.cjs` (parity with the main 8654843 code, Node and browser paths; privacy;
   fail closed; Alex-lite synthetic). Ratchet 770 → 703. No SQL, authority, budget, permission, cut-over or production
   changes. Deploy: page with the merged `index.html`; Render on its next normal deploy.

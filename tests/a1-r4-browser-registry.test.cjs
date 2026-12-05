@@ -69,6 +69,10 @@ test('A1.R4: js/director-registry.js is generated from the registry and current'
  assert.deepEqual([...BROWSER.mattTargets],[...R.CHAT_VIEWS.mattTargets]);
  assert.deepEqual([...BROWSER.mattConsentIds],[...R.CHAT_VIEWS.privateMattIds]);
  assert.deepEqual([...BROWSER.mattReplyIds],[...R.CHAT_VIEWS.autoDirectorIds]);
+ // the browser-only surfaces are explicit opt-ins, never the roster
+ for(const k of ['proposalDirectorIds','mattNotifyIds','skillsWeekIds'])
+  assert.notDeepEqual([...BROWSER[k]],R.directors(),k+' is not "every registered Director"');
+ assert.ok(!('publicDirectors' in BROWSER),'no roster-derived surface is exported');
  assert.ok(Object.isFrozen(BROWSER)&&Object.isFrozen(BROWSER.directors)&&BROWSER.directors.every(Object.isFrozen));
 });
 
@@ -78,6 +82,11 @@ test('A1.R4 parity: every migrated list keeps exactly its pre-migration members'
  assert.deepEqual([...BROWSER.mattTargets],LISTS['cloud.delegateMatt.choices'],'same members, same order');
  assert.deepEqual([...BROWSER.mattConsentIds],LISTS['cloud.delegateMatt.consent']);
  assert.deepEqual(sorted(BROWSER.mattReplyIds),sorted(LISTS['world-dialogue.mattDelegated']));
+ assert.deepEqual([...BROWSER.mattNotifyIds],LISTS['matt-history.NOTIFY_ONLY']);
+ assert.deepEqual([...BROWSER.skillsWeekIds],LISTS['skill-week.CANDIDATES']);
+ assert.deepEqual(['matt',...BROWSER.directChatIds],LISTS['app.CHAT_PEERS'],'app chat peers, same order');
+ assert.match(fs.readFileSync(path.join(__dirname,'fixtures/a1-r4-legacy/matt-history.js'),'utf8'),
+  /const NOTIFY_ONLY=new Set\(\['wellbeing-director','shop-director','markets-director'\]\);/);
  // the verbatim lists really were the code of main 8654843
  const legacy=fs.readFileSync(path.join(__dirname,'fixtures/a1-r4-legacy/agents.js'),'utf8');
  assert.match(legacy,/matt:\{name:'Matt',role:'chief',project:'town',reportsTo:'human',canDelegateTo:\['listening-director','pokemon-director','wellbeing-director','studio-director'\]\}/);
@@ -150,7 +159,7 @@ test('A1.R4 privacy: the browser view carries only membership, never server-only
  assert.deepEqual([...BROWSER.privateIds],['wellbeing-director','markets-director']);
  for(const id of BROWSER.privateIds){
   assert.ok(!BROWSER.mattReplyIds.includes(id),id+' is never relayed as a Matt reply');
-  assert.ok(!BROWSER.publicDirectors.some(d=>d.id===id),id);
+  assert.ok(!BROWSER.skillsWeekIds.includes(id),id+' never appears in the public skills week');
   assert.ok(!BROWSER.mattTargets.includes(id)||BROWSER.mattConsentIds.includes(id),id+' is a Matt target only with consent');
  }
  assert.ok(!BROWSER.mattTargets.includes('markets-director'),'Matt never routes to Mike');
@@ -160,60 +169,153 @@ test('A1.R4 privacy: the browser view carries only membership, never server-only
  assert.deepEqual(Object.keys(R.CHAT_VIEWS.directProfiles),[...BROWSER.directChatIds]);
 });
 
-test('A1.R4 fail closed: without the registry, or with a malformed one, every Director surface is refused',async()=>{
- const files=['js/cloud.js','js/agents.js','js/agent-conversation-store.js','js/matt-history.js','js/skill-week.js'];
- const malformed={directChatIds:'studio-director',mattTargets:{0:'auto'},mattConsentIds:null,proposalDirectorIds:[1,{}],
-  directorIds:7,mattReplyIds:'studio-director',directors:[{id:'studio-director'},null,{id:'x',name:'X'}]};
- for(const [label,preset] of [['missing',{}],['malformed',{PaperworldDirectorRegistry:malformed}]]){
-  const g=browserGlobal(files,preset);
-  const s=await cloudSurfaces(g.PaperworldCloud);
-  for(const [id,r] of Object.entries(s.chat))assert.equal(r,'Unsupported Director',label+' chat '+id);
-  for(const [k,r] of Object.entries(s.matt))assert.equal(r,'Explicit project selection and wellbeing consent required',label+' matt '+k);
-  assert.deepEqual(s.proposals,[],label+' proposals');
-  assert.deepEqual([...g.PaperworldAgents.AGENTS.matt.canDelegateTo],[],label+' Matt delegates to nobody');
-  assert.equal(g.PaperworldAgents.route('matt','studio-director'),false,label);
-  const store=g.PaperworldAgentStore.create({transport:async()=>({})});
-  for(const id of R.directors())assert.equal(await outcome(()=>store.start(id)),'Unknown agent',label+' store '+id);
-  assert.equal(await outcome(()=>store.start('matt')),'ok',label+' Matt keeps his thread');
-  for(const id of R.directors())assert.equal(await outcome(()=>g.PaperworldMattHistory.encode(id,'x')),'invalid_matt_reply',label+' '+id);
-  assert.equal(g.PaperworldMattHistory.decode('@paperworld-matt:v1:'+JSON.stringify({director:'shop-director',kind:'notification',text:'x'})),null);
-  assert.deepEqual([...g.PaperworldSkillWeek.CANDIDATES],[],label+' no skills-week candidate');
+// The page-level consumers (js/app.js, js/world-dialogue.js) need a DOM, so their ACTUAL membership statements are
+// extracted from the source and run against a given registry, together with the shared check they carry.
+function pageLists(registry){
+ const app=read('js/app.js'),ui=read('js/world-dialogue.js');
+ const stmt=(src,re)=>{const m=src.match(re);assert.ok(m,String(re));return m[0]};
+ const code=[GEN.MEMBERS_HELPER,
+  stmt(app,/const CHAT_DIRECTORS=directorMembers\(window\.PaperworldDirectorRegistry,'directChatIds'\);/),
+  stmt(app,/const CHAT_PEERS=\['matt',\.\.\.CHAT_DIRECTORS\];/),
+  stmt(ui,/const DIRECT_CHAT_DIRECTORS=directorMembers\(window\.PaperworldDirectorRegistry,'directChatIds'\);/),
+  stmt(ui,/const MATT_REPLY_DIRECTORS=directorMembers\(window\.PaperworldDirectorRegistry,'mattReplyIds'\);/),
+  stmt(ui,/const directChatDirector=id=>DIRECT_CHAT_DIRECTORS\.includes\(id\);/),
+  'out={chatPeers:CHAT_PEERS,journey:CHAT_DIRECTORS,directChat:ALL.filter(directChatDirector),mattReply:ALL.filter(id=>MATT_REPLY_DIRECTORS.includes(id))};'].join('\n');
+ const g={window:{PaperworldDirectorRegistry:registry},ALL:ALL_IDS,out:null,Object,Array,Set};
+ vm.runInNewContext(code,g);
+ return JSON.parse(JSON.stringify(g.out));
+}
+// Everything the seven consumers expose, loaded as the page loads them (registry first when given).
+async function consumerSurfaces(preset,files=[]){
+ const g=browserGlobal([...files,'js/cloud.js','js/agents.js','js/agent-conversation-store.js','js/matt-history.js','js/skill-week.js'],preset);
+ const store=g.PaperworldAgentStore.create({transport:async()=>({})});
+ const threads={},encode={},notify={};
+ for(const id of ALL_IDS){
+  threads[id]=await outcome(()=>store.start(id));
+  encode[id]=await outcome(()=>g.PaperworldMattHistory.encode(id,'x'));
+  notify[id]=g.PaperworldMattHistory.decode('@paperworld-matt:v1:'+JSON.stringify({director:id,kind:'notification',text:'x'}))!==null;
  }
+ return {cloud:await cloudSurfaces(g.PaperworldCloud),mattDelegates:[...g.PaperworldAgents.AGENTS.matt.canDelegateTo],threads,encode,notify,
+  skillsWeek:JSON.parse(JSON.stringify(g.PaperworldSkillWeek.CANDIDATES)),
+  page:pageLists(preset.PaperworldDirectorRegistry)};
+}
+const registryFrom=views=>{const g={};vm.createContext(g);vm.runInContext(GEN.generate(views),g);return g.PaperworldDirectorRegistry};
+
+test('A1.R4: every consumer carries the same membership check and reads only explicit surfaces',()=>{
+ const consumers=['js/cloud.js','js/agents.js','js/agent-conversation-store.js','js/matt-history.js','js/skill-week.js','js/app.js','js/world-dialogue.js'];
+ assert.match(read('js/skill-week.js'),/const out=directorMembers\(registry,'skillsWeekIds'\)\.map\(id=>\{const d=registry\.directors\.find\(x=>x\.id===id\);/);
+ for(const f of consumers){
+  const full=read(f);
+  assert.equal(full.split(GEN.MEMBERS_HELPER).length,2,f+' carries the shared check once, verbatim');
+  const src=full.replace(GEN.MEMBERS_HELPER,'');
+  // no consumer derives a surface from the roster or reads a registry list without the check
+  assert.doesNotMatch(src,/directorIds|publicDirectors|PaperworldDirectorRegistry\?\./,f);
+  // the roster is read only by the skills week, as a privacy guard and for names of the opted-in candidates
+  if(f!=='js/skill-week.js')assert.doesNotMatch(src,/registry\??\.directors/,f);
+  const reads=[...src.matchAll(/directorMembers\((?:registry|window\.PaperworldDirectorRegistry),'([A-Za-z]+)'/g)].map(m=>m[1]);
+  assert.ok(reads.length>0&&reads.every(k=>GEN.VIEW_KEYS.includes(k)&&k!=='directors'),f+': '+reads);
+ }
+});
+
+test('A1.R4 fail closed: a missing, malformed or adversarial registry refuses every Director surface in every consumer',async()=>{
+ const good=JSON.parse(JSON.stringify(R.BROWSER_VIEWS));
+ const thrower={};for(const k of GEN.VIEW_KEYS)Object.defineProperty(thrower,k,{get(){throw Error('boom')},enumerable:true});
+ const cases=[
+  ['missing',undefined],['null',null],['string','studio-director'],['number',7],
+  ['malformed',{directChatIds:'studio-director',mattTargets:{0:'auto'},mattConsentIds:null,proposalDirectorIds:[1,{}],
+   mattReplyIds:'studio-director',mattNotifyIds:'shop-director',skillsWeekIds:'listening-director',
+   directors:[{id:'studio-director'},null,{id:'x',name:'X'}]}],
+  ['strings instead of lists',Object.fromEntries(GEN.VIEW_KEYS.map(k=>[k,k==='directors'?good.directors:good[k].join(',')]))],
+  ['throwing getters',thrower],
+  ['no roster',{...good,directors:undefined}],
+  ['roster not a list',{...good,directors:{0:good.directors[0]}}],
+  ['bad roster id',{...good,directors:[...good.directors,{id:'Bad Director',name:'X',uiProject:'x',private:false}]}],
+  ['duplicate roster id',{...good,directors:[...good.directors,good.directors[0]]}],
+  ['proto roster entry',{...good,directors:[...good.directors,{id:'__proto__'}]}]];
+ // every list, one at a time: unknown id, non-string, duplicate, nested list, string, object
+ for(const k of GEN.VIEW_KEYS.filter(k=>k!=='directors'))for(const [label,bad] of [['unknown',[...good[k],'ghost-director']],
+  ['non-string',[...good[k],42]],['duplicate',[...good[k],...good[k].slice(-1)]],['nested',[good[k]]],['string',good[k].join('|')],
+  ['object',{...good[k]}],['substring',good[k][1]||good[k][0]]])cases.push([k+' '+label,{...good,[k]:bad},k]);
+ const none=await consumerSurfaces({});
+ for(const [label,registry,only] of cases){
+  const s=await consumerSurfaces({PaperworldDirectorRegistry:registry});
+  if(!only){assert.deepEqual(s,none,label);continue}
+  // a malformed list empties only that list; the others keep their members
+  const ok=await consumerSurfaces({PaperworldDirectorRegistry:good});
+  const emptied=await consumerSurfaces({PaperworldDirectorRegistry:{...good,[only]:[]}});
+  assert.deepEqual(s,emptied,label);
+  assert.notDeepEqual(emptied,ok,label+' (the list is used somewhere)');
+ }
+ // with no registry every Director is refused everywhere; Matt keeps his own thread
+ for(const r of Object.values(none.cloud.chat))assert.equal(r,'Unsupported Director');
+ for(const r of Object.values(none.cloud.matt))assert.equal(r,'Explicit project selection and wellbeing consent required');
+ assert.deepEqual(none.cloud.proposals,[]);assert.deepEqual(none.mattDelegates,[]);assert.deepEqual(none.skillsWeek,[]);
+ for(const id of R.directors()){
+  assert.equal(none.threads[id],'Unknown agent',id);assert.equal(none.encode[id],'invalid_matt_reply',id);assert.equal(none.notify[id],false,id);
+ }
+ assert.equal(none.threads.matt,'ok');
+ assert.deepEqual(none.page,{chatPeers:['matt'],journey:[],directChat:[],mattReply:[]});
+ // the valid registry reproduces the pre-migration page lists
+ const page=pageLists(BROWSER);
+ assert.deepEqual(page.chatPeers,LISTS['app.CHAT_PEERS']);
+ assert.deepEqual(page.directChat,LISTS['cloud.DIRECTOR_CHATS']);
+ assert.deepEqual(sorted(page.mattReply),sorted(LISTS['world-dialogue.mattDelegated']));
  // unknown ids are refusals in the registry view itself, never a default
  for(const id of ['unknown-director','__proto__','constructor','',null,undefined,42])
   assert.ok(BROWSER.director(id)===null&&BROWSER.isDirector(id)===false,String(id));
- // the UI files that read the view in the page refuse when it is absent
- assert.match(read('js/app.js'),/const REGISTERED_DIRECTORS=Object\.freeze\(\[\.\.\.\(window\.PaperworldDirectorRegistry\?\.directorIds\|\|\[\]\)\]\);/);
- assert.match(read('js/world-dialogue.js'),/const directChatDirector=id=>\(window\.PaperworldDirectorRegistry\?\.directChatIds\|\|\[\]\)\.includes\(id\);/);
- assert.match(read('js/world-dialogue.js'),/result\.delegated&&\(window\.PaperworldDirectorRegistry\?\.mattReplyIds\|\|\[\]\)\.includes\(result\.directorId\)/);
 });
 
 test('A1.R4: a malformed browser opt-in is a registry startup error, and the generator refuses unexpected fields',()=>{
  const base={id:'paperworld-director',role:'Alex',uiProject:'paperworld',project:null,private:false,capabilities:['plan']};
- for(const browser of [{proposals:'yes'},{proposals:true,extra:true},{},[],null,{proposals:false}])
+ for(const browser of [{proposals:'yes'},{proposals:true,extra:true},{},[],null,{proposals:false},{skillsWeek:1},
+  {mattNotifications:'true'},{directChat:true},{directorIds:true}])
   assert.throws(()=>R.deriveBrowserViews({directors:[{...base,browser}]}),/registry_browser_shape:paperworld-director/,JSON.stringify(browser));
  assert.throws(()=>R.deriveBrowserViews({directors:[{...base,role:'<img src=x>'}]}),/registry_browser_director:paperworld-director/);
+ // a private Director never joins the public skills week; Matt relays a Director's replies or its notifications, not both
+ assert.throws(()=>R.deriveBrowserViews({directors:[{...base,private:true,browser:{skillsWeek:true}}]}),/registry_browser_shape:paperworld-director/);
+ const autoAlex={...base,chat:{direct:{name:'Alex',project:'PAPERWORLD'},matt:{order:9,auto:true,consult:false,
+  profile:{name:'Alex',project:'PAPERWORLD',domain:'Synthetic',reportsTo:'matt'},routeLines:['paperworld-director = synthetic']}}};
+ assert.ok(R.deriveBrowserViews({directors:[autoAlex]}).mattReplyIds.includes('paperworld-director'));
+ assert.throws(()=>R.deriveBrowserViews({directors:[{...autoAlex,browser:{mattNotifications:true}}]}),/registry_browser_shape:paperworld-director/);
  assert.throws(()=>GEN.generate({...R.BROWSER_VIEWS,capabilities:[]}),/browser_registry_unexpected_view/);
  assert.throws(()=>GEN.generate({...R.BROWSER_VIEWS,directors:[{...R.BROWSER_VIEWS.directors[0],capabilities:['plan']}]}),
   /browser_registry_unexpected_field/);
  assert.throws(()=>GEN.generate({...R.BROWSER_VIEWS,directChatIds:['ghost-director']}),/browser_registry_unknown_member:directChatIds/);
 });
 
-test('A1.R4 Alex-lite readiness: a proposed Director joins only the surfaces it opts into, without being registered',()=>{
+test('A1.R4 Alex-lite readiness: a proposed Director joins only the surfaces it opts into, without being registered',async()=>{
  const alex={id:'paperworld-director',role:'Alex',uiProject:'paperworld',project:'paperworld',private:false,routeGrantsWrites:false,
   capabilities:['plan','read_repo','write_branch','run_tests','draft_pr']};
  const engineProjects={paperworld:{repository:'mr-tanq/paperworld',director:'paperworld-director',allowedPaths:['js/','css/','tests/'],
   testIds:['unit'],testPaths:['tests/'],maxFiles:10}};
- // registration alone: listed as a Director (public), on no surface
+ // registration alone: listed in the display roster (public), on no surface
  const bare=R.deriveBrowserViews({directors:[alex],engineProjects});
  assert.deepEqual(bare.directors.at(-1),{id:'paperworld-director',name:'Alex',uiProject:'paperworld',private:false});
- for(const k of ['directChatIds','mattTargets','mattConsentIds','mattReplyIds','proposalDirectorIds'])
-  assert.deepEqual([...bare[k]],[...R.BROWSER_VIEWS[k]],k);
+ for(const k of GEN.VIEW_KEYS.filter(k=>k!=='directors'))assert.deepEqual([...bare[k]],[...R.BROWSER_VIEWS[k]],k);
+
+ // the ACTUAL consumers, loaded with a browser view generated from that proposal, behave exactly as with the live view:
+ // Alex gets no thread, no chat, no Matt route, reply or notification, no weekly ideas, no skills week, no chat pose
+ const live=await consumerSurfaces({PaperworldDirectorRegistry:BROWSER},['js/director-registry.js']);
+ const withBareAlex=await consumerSurfaces({PaperworldDirectorRegistry:registryFrom(bare)});
+ assert.deepEqual(withBareAlex,live);
+ assert.equal(withBareAlex.threads['paperworld-director'],'Unknown agent');
+ assert.equal(withBareAlex.cloud.chat['paperworld-director'],'Unsupported Director');
+ assert.equal(withBareAlex.notify['paperworld-director'],false);
+ assert.ok(!withBareAlex.page.chatPeers.includes('paperworld-director')&&!withBareAlex.skillsWeek.some(([id])=>id==='paperworld-director'));
  // with explicit opt-ins: direct chat and weekly ideas only (no Matt route, which needs its own reviewed profile)
  const opted=R.deriveBrowserViews({directors:[{...alex,chat:{direct:{name:'Alex',project:'PAPERWORLD'}},browser:{proposals:true}}],engineProjects});
  assert.deepEqual([...opted.directChatIds],[...R.BROWSER_VIEWS.directChatIds,'paperworld-director']);
  assert.deepEqual([...opted.proposalDirectorIds],[...R.BROWSER_VIEWS.proposalDirectorIds,'paperworld-director']);
  assert.deepEqual([...opted.mattTargets],[...R.BROWSER_VIEWS.mattTargets]);
+ const withOptedAlex=await consumerSurfaces({PaperworldDirectorRegistry:registryFrom(opted)});
+ assert.equal(withOptedAlex.threads['paperworld-director'],'ok','direct chat opens a thread');
+ assert.equal(withOptedAlex.cloud.chat['paperworld-director'],'Message must be 1–1200 characters');
+ assert.ok(withOptedAlex.cloud.proposals.length===live.cloud.proposals.length);// no synthetic idea row for Alex in the fixture
+ assert.ok(withOptedAlex.page.chatPeers.includes('paperworld-director'));
+ assert.equal(withOptedAlex.notify['paperworld-director'],false,'no Matt notification without its own opt-in');
+ assert.ok(!withOptedAlex.skillsWeek.some(([id])=>id==='paperworld-director'),'no skills week without its own opt-in');
+ assert.equal(withOptedAlex.encode['paperworld-director'],'invalid_matt_reply');
+ assert.deepEqual(withOptedAlex.mattDelegates,live.mattDelegates);
  // the generated browser file would carry it, while the committed file and the live registry are unchanged
  const generated=GEN.generate(opted);
  assert.ok(generated.includes('{"id":"paperworld-director","name":"Alex","uiProject":"paperworld","private":false}'));
@@ -242,7 +344,10 @@ test('A1.R4: index.html loads the registry view before every consumer, and CI ru
  const reg=at('director-registry');
  for(const f of ['cloud','agent-conversation-store','agents','matt-history','skill-week','app','world-dialogue'])
   assert.ok(reg<at(f),'director-registry.js loads before '+f+'.js');
- assert.match(html,/<script src="\.\/js\/director-registry\.js\?v=a1-r4" defer><\/script>/);
+ assert.match(html,/<script src="\.\/js\/director-registry\.js\?v=a1-r4-2" defer><\/script>/);
+ // every migrated consumer has a new cache-busting version, so no browser mixes a cached old copy with the new view
+ for(const f of ['cloud','agent-conversation-store','agents','matt-history','skill-week','app','world-dialogue'])
+  assert.match(html,new RegExp('<script src="\\./js/'+f+'\\.js\\?v=[^"]*-a1r4" defer></script>'),f);
  const wf=read('.github/workflows/private-agent-chat-tests.yml');
  for(const f of ['js/director-registry.js','scripts/browser-director-registry.cjs','tests/a1-r4-browser-registry.test.cjs',
   'tests/fixtures/a1-r4-browser-lists.json'])assert.ok(wf.includes("'"+f+"'"),'paths: '+f);

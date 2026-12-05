@@ -4,14 +4,16 @@
  if(node)module.exports=api;
  else root.PaperworldMattHistory=api;
 })(typeof globalThis!=='undefined'?globalThis:this,function(registry){'use strict';
- const ids=k=>Array.isArray(registry?.[k])?registry[k].filter(x=>typeof x==='string'):[];
+ // A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+ // is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+ const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
  const PREFIX='@paperworld-matt:v1:';
  // A1.R4: Matt and the Directors whose replies Matt relays (the registry's Matt reply ids, js/director-registry.js).
- const DIRECTORS=new Set([...ids('mattReplyIds'),'matt']);
+ const DIRECTORS=new Set([...directorMembers(registry,'mattReplyIds'),'matt']);
  // Dave, James and Mike only ever send notifications through Matt (never
  // replies that could become Matt's chat context: Dave and Mike are private).
- // Every other registered Director (fail closed: none without the registry).
- const NOTIFY_ONLY=new Set(ids('directorIds').filter(id=>!DIRECTORS.has(id)));
+ // The registry's explicit Matt-notification opt-in (fail closed: none without a valid registry).
+ const NOTIFY_ONLY=new Set(directorMembers(registry,'mattNotifyIds').filter(id=>!DIRECTORS.has(id)));
  const MAX_REPLY=5500; // matches the bounded verified Matt model response
  function encode(director,text){
   if(!DIRECTORS.has(director)||typeof text!=='string'||!text.trim())throw Error('invalid_matt_reply');

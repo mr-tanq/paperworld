@@ -29,12 +29,18 @@ function skillsWeekText(list){
 }
 // ---- end skillsWeekText ----
 
-// A1.R4: from the registry's browser view (js/director-registry.js). A Director counts as private unless the registry
-// says otherwise, and without the registry there is no candidate at all (fail closed).
-const REG_DIRECTORS=Array.isArray(registry?.directors)?registry.directors:[];
-const PRIVATE=new Set(REG_DIRECTORS.filter(d=>d?.private!==false).map(d=>d?.id));
-const CANDIDATES=Object.freeze(REG_DIRECTORS.filter(d=>d?.private===false&&typeof d.id==='string'&&typeof d.name==='string')
- .map(d=>Object.freeze([d.id,d.name])));
+// A1.R4: the registry's explicit skills-week opt-in (js/director-registry.js), never every registered Director.
+// A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+// is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
+// A Director counts as private unless the registry says otherwise; one malformed candidate empties the list.
+const PRIVATE=new Set((()=>{try{return Array.isArray(registry?.directors)?registry.directors.filter(d=>d?.private!==false).map(d=>d?.id):[]}
+ catch(_){return []}})());
+const CANDIDATES=Object.freeze((()=>{try{
+ const out=directorMembers(registry,'skillsWeekIds').map(id=>{const d=registry.directors.find(x=>x.id===id);
+  return d.private===false&&!PRIVATE.has(id)&&typeof d.name==='string'&&/^[A-Za-z][A-Za-z -]{0,39}$/.test(d.name)?Object.freeze([id,d.name]):null});
+ return out.includes(null)?[]:out;
+}catch(_){return []}})());
 // Passport answers (7 days + all time) -> the same aggregate the Edge Function builds.
 function fromPassport(name,week,all,sinceIso){
  const d=week?.director||{};

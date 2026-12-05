@@ -119,7 +119,7 @@ const DIRECTORS=[
  'music discovery and personal listening recommendations.',
   ],worker:'listening-developer'},snapshot:{article:"Η",aliases:"luna|listening|ticket|συναυλι"}},
   routeGrantsWrites:false,
-  browser:{proposals:true},
+  browser:{proposals:true,skillsWeek:true},
   capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,
   chat:{direct:{name:'Joey',project:'Pokémon Echoes'},
@@ -133,7 +133,7 @@ const DIRECTORS=[
  'story, battles, Godot engine and pixel-art workflows.',
   ],worker:'pokemon-developer'},snapshot:{article:"Ο",aliases:"joey|pokemon|ποκεμον"}},
   routeGrantsWrites:true,
-  browser:{proposals:true},
+  browser:{proposals:true,skillsWeek:true},
   capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   chat:{direct:{name:'Crow',project:'The Lost Wanderer'},
@@ -147,7 +147,7 @@ const DIRECTORS=[
  'studio-director = composing, recording, lyrics, album history, artwork,',
  'sound direction and production of the original music project The Lost Wanderer.',
   ]},snapshot:{article:"Ο",aliases:"crow|wanderer|τραγουδ|μουσικ"}},
-  browser:{proposals:true},
+  browser:{proposals:true,skillsWeek:true},
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
   chat:{direct:{name:'Wellbeing Director',project:'Wellbeing'},
@@ -159,14 +159,15 @@ const DIRECTORS=[
    'other projects, Matt routing or Workers.',
   reportsTo:'matt'
  },consent:'wellbeing'},snapshot:{article:"Ο",aliases:"dave|wellbeing|υγεια|ασκησ"}},
-  browser:{proposals:true},
+  browser:{proposals:true,mattNotifications:true},
   capabilities:['plan','draft_plan','research_public']},
  {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,
   chat:{direct:{name:'James',project:'Digital Shop'}},
-  browser:{proposals:true},
+  browser:{proposals:true,mattNotifications:true,skillsWeek:true},
   capabilities:[]},
  {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,
   chat:{direct:{name:'Mike',project:'Markets'}},
+  browser:{mattNotifications:true},
   capabilities:[]}
 ];
 // The legacy policy (v5-autonomous-policy.cjs) keys the non-coding Directors by these project names.
@@ -322,15 +323,25 @@ function chatViews(definitions,directors,legacyProjects){
 // and private flag, and membership lists of ids. Never a capability, engine project, repository, path, contract, Matt
 // profile, route line, alias or any other server-only field. Character, artwork and workshop configuration stay in their
 // own UI files: they are optional and never derived here. A Director registration alone adds it to no browser surface:
-// each list follows an existing opt-in (the A1.R3 chat surfaces, or `browser.proposals`).
+// each list follows an explicit opt-in (the A1.R3 chat surfaces, or `browser.proposals`, `browser.mattNotifications`,
+// `browser.skillsWeek`).
 function browserViews(definitions,directors,chat){
- const proposals=[];
+ // Each browser surface is an explicit opt-in: an A1.R3 chat surface, or a `browser` flag below. The roster (`directors`)
+ // is for display lookups only; no consumer may treat roster membership as a surface.
+ const OPT_INS=['proposals','mattNotifications','skillsWeek'];
+ const surface={proposals:[],mattNotifications:[],skillsWeek:[]};
+ const auto=new Set(chat.autoDirectorIds);
  for(const raw of definitions){
   const b=raw.browser;
   if(b===undefined)continue;
-  if(b===null||typeof b!=='object'||Array.isArray(b)||Object.getPrototypeOf(b)!==Object.prototype||
-   Object.keys(b).length!==1||b.proposals!==true||!Object.hasOwn(directors,raw.id))fail('registry_browser_shape:'+raw.id);
-  proposals.push(raw.id);
+  const keys=b!==null&&typeof b==='object'&&!Array.isArray(b)&&Object.getPrototypeOf(b)===Object.prototype?Object.keys(b):null;
+  if(!keys||!keys.length||!keys.every(k=>OPT_INS.includes(k)&&b[k]===true)||!Object.hasOwn(directors,raw.id))
+   fail('registry_browser_shape:'+raw.id);
+  const d=directors[raw.id];
+  // a private Director never appears in the public skills week; Matt either relays a Director's replies or only its
+  // notifications, never both
+  if((b.skillsWeek&&d.private!==false)||(b.mattNotifications&&auto.has(d.id)))fail('registry_browser_shape:'+raw.id);
+  for(const k of keys)surface[k].push(raw.id);
  }
  const list=Object.values(directors);
  for(const d of list)if(typeof d.role!=='string'||!/^[A-Za-z][A-Za-z -]{0,39}$/.test(d.role)||
@@ -342,7 +353,9 @@ function browserViews(definitions,directors,chat){
   mattTargets:chat.mattTargets,
   mattConsentIds:chat.privateMattIds,
   mattReplyIds:chat.autoDirectorIds,
-  proposalDirectorIds:freeze(proposals)});
+  mattNotifyIds:freeze(surface.mattNotifications),
+  proposalDirectorIds:freeze(surface.proposals),
+  skillsWeekIds:freeze(surface.skillsWeek)});
 }
 const BUILT=buildAll();
 

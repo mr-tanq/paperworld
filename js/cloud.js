@@ -8,10 +8,12 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(registry){
  'use strict';
  // A missing or malformed registry fails closed: every Director list is empty, so every Director call is refused.
- const members=k=>Object.freeze(Array.isArray(registry?.[k])?registry[k].filter(x=>typeof x==='string'):[]);
- const PROPOSAL_DIRECTORS=new Set(members('proposalDirectorIds'));
- const DIRECTOR_CHATS=new Set(members('directChatIds'));
- const MATT_TARGETS=members('mattTargets'),MATT_CONSENT=new Set(members('mattConsentIds'));
+ // A1.R4 membership check (identical in every consumer; tests/a1-r4-browser-registry.test.cjs): a list is used only if it
+ // is an array of distinct registered Director ids; anything malformed or unknown empties it (fail closed).
+ const directorMembers=(registry,key,extra=[])=>{try{const roster=registry?.directors,list=registry?.[key],none=Object.freeze([]);if(!Array.isArray(roster)||!Array.isArray(list))return none;const known=new Set(),out=[];for(const d of roster){if(!d||typeof d!=='object'||typeof d.id!=='string'||!/^[a-z][a-z0-9-]{1,40}$/.test(d.id)||known.has(d.id))return none;known.add(d.id)}for(const id of list){if(typeof id!=='string'||!(known.has(id)||extra.includes(id))||out.includes(id))return none;out.push(id)}return Object.freeze(out)}catch(_){return Object.freeze([])}};
+ const PROPOSAL_DIRECTORS=new Set(directorMembers(registry,'proposalDirectorIds'));
+ const DIRECTOR_CHATS=new Set(directorMembers(registry,'directChatIds'));
+ const MATT_TARGETS=directorMembers(registry,'mattTargets',['auto']),MATT_CONSENT=new Set(directorMembers(registry,'mattConsentIds'));
  const BASE='https://jrevhzvrgenucuozjowm.supabase.co';
  const KEY='sb_publishable_I6J83nHsrxP_URkHATH7zw_t0UEcySL';
  const TOKEN_STORAGE='paperworld-cloud-session-v1';
