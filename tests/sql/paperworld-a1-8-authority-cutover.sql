@@ -6,7 +6,8 @@
 -- rollback. Afterwards tests/integration/authority-cutover-postgres.cjs runs concurrency and the real JS readers.
 -- NEVER run against a real Supabase project. Synthetic ids and text only.
 \ir paperworld-a1-7-source-contracts.sql
-CREATE TABLE public.a18_before AS SELECT md5(prosrc) AS writer FROM pg_proc WHERE proname='paperworld_v1_stage_routine_draft';
+CREATE TABLE public.a18_before AS SELECT (SELECT md5(prosrc) FROM pg_proc WHERE proname='paperworld_v1_stage_routine_draft') AS writer,
+ (SELECT md5(prosrc) FROM pg_proc WHERE proname='paperworld_initiative_standing_v1') AS standing;
 -- a row that exists before the installation (it must read as legacy, with the installation time)
 INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
 VALUES('a8000000-0000-4000-8000-0000000000a0','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
@@ -141,7 +142,16 @@ DO $$ BEGIN
   ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER paperworld_authority_cutover_v1;
   PERFORM a17.refuses($q$insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
    values('a8000000-0000-4000-8000-000000000030','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
-   'pokemon','No guard','draft',a18.legacy_policy())$q$,'null value in column "authority_','no guard, no row');
+   'pokemon','No guard','draft',a18.legacy_policy())$q$,'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1','no guard, no row (v2 refuses)');
+  -- even a writer that sends its own era and time (the columns would accept them) is refused
+  PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000031','pokemon',a18.legacy_policy()),
+   'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1','no guard, forged era');
+  -- and with the v2 guard off as well, the NOT NULL columns still refuse a writer that sends nothing
+  ALTER TABLE public.paperworld_autonomous_missions_v5 DISABLE TRIGGER paperworld_execution_authority_v2;
+  PERFORM a17.refuses($q$insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+   values('a8000000-0000-4000-8000-000000000032','11111111-1111-4111-8111-111111111111','aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1',
+   'pokemon','No guard','draft',a18.legacy_policy())$q$,'null value in column "authority_','no guards, no row');
+  ALTER TABLE public.paperworld_autonomous_missions_v5 ENABLE TRIGGER paperworld_execution_authority_v2;
   ASSERT 'trigger:paperworld_authority_cutover_v1' = ANY(public.paperworld_authority_cutover_prerequisites_v1()),'prerequisite: guard enabled';
   PERFORM a17.refuses('select public.paperworld_authority_cutover_activate_v1()::text','authority_cutover_prerequisites:trigger:paperworld_authority_cutover_v1',
    'no activation without the guard');
@@ -201,7 +211,7 @@ BEGIN
  PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000042','studio',a18.legacy_policy()),'authority_contract_required','studio without contract');
  PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000043','pokemon',a18.legacy_policy()||'{"contract":null}'),'authority_contract_required','null contract');
  PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000044','pokemon',a18.legacy_policy()||'{"contract":"v2"}'),'authority_contract_required','string contract');
- PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000045','pokemon',a18.legacy_policy()||'{"contract":{}}'),'execution_contract_invalid','empty contract');
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000045','pokemon',a18.legacy_policy()||'{"contract":{}}'),'authority_contract_invalid:contract_fields','empty contract (refused by the cut-over guard itself)');
  -- no new legacy descendants: a retry or redo of a legacy row (with or without the parent's shape) is refused
  PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000046','pokemon',a18.legacy_policy()||jsonb_build_object('retryOf',legacy,'retryDepth',1,
   'retryReason','merge_conflict')),'authority_contract_required','legacy retry');
@@ -239,6 +249,98 @@ BEGIN
  END;
 END $$;
 
+-- 6b. (A1.8 review) While ACTIVE, new executable work fails closed without relying on the other guards: the cut-over
+--     guard re-checks structure and attestation itself, and refuses every execution boundary while any authority guard
+--     is disabled, dropped or replaced; the v2 guard refuses while the cut-over guard is disabled. Each attempt runs in
+--     a sub-transaction that is undone.
+CREATE FUNCTION a18.plan(p_id uuid) RETURNS text LANGUAGE sql AS $$
+ SELECT format($q$update public.paperworld_autonomous_missions_v5 set status='planned',engine='v1',spec=a17.spec() where id=%L$q$,p_id) $$;
+CREATE FUNCTION a18.noop() RETURNS trigger LANGUAGE plpgsql AS 'begin return new; end';
+CREATE FUNCTION a18.undone(p_setup text,p_sql text,p_error text,p_label text) RETURNS void LANGUAGE plpgsql AS $$
+BEGIN
+ BEGIN
+  EXECUTE p_setup;
+  PERFORM a17.refuses(p_sql,p_error,p_label);
+  RAISE EXCEPTION 'a18_undo';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'a18_undo' THEN RAISE; END IF;
+ END;
+END $$;
+DO $$
+DECLARE ok uuid; bare uuid; t text; forged jsonb;
+BEGIN
+ ASSERT (SELECT cutover_at FROM public.paperworld_authority_cutover_v1) IS NOT NULL,'active';
+ ASSERT public.paperworld_authority_guards_intact_v1()='{}','every guard intact';
+ -- an attested CI row ready to be planned, and an UNATTESTED one
+ ok:=a17.ci_row('9201');
+ ASSERT public.paperworld_execution_contract_attest_v2(ok,'11111111-1111-4111-8111-111111111111')='database_record';
+ bare:=a17.ci_row('9202');
+ -- forged contracts: refused by the cut-over guard itself (it runs first), at insert and at the boundary
+ forged:=a17.ci_contract('11111111-1111-4111-8111-111111111111','a8000000-0000-4000-8000-000000000070','ci:9203:'||repeat('b',40),'https://github.com/mr-tanq/pokemon-echoes/actions/runs/7');
+ ASSERT public.paperworld_execution_contract_structure_v2(forged,'11111111-1111-4111-8111-111111111111','pokemon') IS NULL,'the base is valid';
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000070','pokemon',a18.legacy_policy()||jsonb_build_object('contract',
+  jsonb_set(forged,'{boundaries,deploy}','"always"'))),'authority_contract_invalid','forged boundary');
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000071','pokemon',a18.legacy_policy()||jsonb_build_object('contract',
+  jsonb_set(forged,'{director}','"listening-director"'))),'authority_contract_invalid','forged director');
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000072','pokemon',a18.legacy_policy()||jsonb_build_object('contract',
+  jsonb_set(forged,'{capabilities}','["plan","write_branch","merge"]'))),'authority_contract_invalid','forged capability');
+ -- an executable row inserted directly (queued, engine, spec) without an attested parent
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000073','pokemon',a18.legacy_policy()||jsonb_build_object('contract',
+  a17.ci_contract('11111111-1111-4111-8111-111111111111','a8000000-0000-4000-8000-000000000073','ci:9204:'||repeat('b',40),
+  'https://github.com/mr-tanq/pokemon-echoes/actions/runs/7')),'queued'),'authority_contract_unverified','executable insert without an attested parent');
+ PERFORM a17.refuses(a18.ins('a8000000-0000-4000-8000-000000000074','pokemon',a18.legacy_policy()||jsonb_build_object('retryOf',bare,
+  'contract',(SELECT policy->'contract' FROM public.paperworld_autonomous_missions_v5 WHERE id=bare)),'queued'),
+  'authority_contract_unverified','executable insert inheriting an unattested parent');
+ -- an unattested contract row cannot be planned (the cut-over guard's own attestation check)
+ PERFORM a17.refuses(a18.plan(bare),'authority_contract_unverified','plan without attestation');
+ -- every authority guard disabled, in turn: the boundary is refused and names it
+ FOREACH t IN ARRAY array['paperworld_execution_authority_v1','paperworld_execution_authority_v2','paperworld_execution_authority_v2_inherit',
+  'paperworld_initiative_standing_v1','paperworld_routine_standing_v1','paperworld_luna_task_guard_missions_v1'] LOOP
+  PERFORM a18.undone(format('alter table public.paperworld_autonomous_missions_v5 disable trigger %I',t),a18.plan(ok),
+   'authority_guards_unavailable:.*trigger:'||t,'plan with '||t||' disabled');
+  PERFORM a18.undone(format('alter table public.paperworld_autonomous_missions_v5 disable trigger %I',t),
+   a18.ins('a8000000-0000-4000-8000-000000000075','studio',a18.legacy_policy()||jsonb_build_object('contract',a18.private('studio','a8000000-0000-4000-8000-000000000075'))),
+   'authority_guards_unavailable:.*trigger:'||t,'insert with '||t||' disabled');
+  PERFORM a18.undone(format('drop trigger %I on public.paperworld_autonomous_missions_v5',t),a18.plan(ok),
+   'authority_guards_unavailable:.*trigger:'||t,'plan with '||t||' dropped');
+ END LOOP;
+ PERFORM a18.undone('alter table public.paperworld_contract_attestations_v2 disable trigger paperworld_contract_attestation_immutable_v2',
+  a18.plan(ok),'authority_guards_unavailable:.*attestation_immutable','attestation immutability off');
+ -- a guard REPLACED by a body that accepts everything is a missing guard
+ PERFORM a18.undone($x$create or replace function public.paperworld_execution_authority_v2() returns trigger language plpgsql as 'begin return new; end'$x$,
+  a18.plan(ok),'authority_guards_unavailable:.*v2_guard_version','v2 guard replaced');
+ PERFORM a18.undone($x$create or replace function public.paperworld_initiative_standing_v1() returns trigger language plpgsql as 'begin return new; end'$x$,
+  a18.plan(ok),'authority_guards_unavailable:.*initiative_standing_version','standing replaced');
+ PERFORM a18.undone($x$create or replace function public.paperworld_contract_attested_v2(p_id uuid,p_owner uuid,p_thread uuid,p_project text,p_goal text,p_contract jsonb) returns boolean language sql as 'select true'$x$,
+  a18.plan(bare),'authority_guards_unavailable:.*function:public.paperworld_contract_attested_v2','attestation check replaced');
+ PERFORM a18.undone($x$create or replace function public.paperworld_execution_contract_structure_v2(c jsonb,p_owner uuid,p_project text) returns text language sql as 'select null::text'$x$,
+  a18.plan(ok),'authority_guards_unavailable:.*function:public.paperworld_execution_contract_structure_v2','structure check replaced');
+ PERFORM a18.undone('alter function public.paperworld_routine_standing_v1() set search_path=public',
+  a18.plan(ok),'authority_guards_unavailable:.*function:public.paperworld_routine_standing_v1','a guard altered');
+ PERFORM a18.undone('delete from public.paperworld_authority_guard_digests_v1',
+  a18.plan(ok),'authority_guards_unavailable:.*function:','digests removed');
+ PERFORM a18.undone('alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_luna_task_guard_missions_v1;alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_execution_authority_v2',
+  a18.plan(ok),'authority_guards_unavailable:.*trigger:paperworld_execution_authority_v2','two guards off');
+ PERFORM a18.undone($x$drop trigger paperworld_execution_authority_v2 on public.paperworld_autonomous_missions_v5;
+  create trigger paperworld_execution_authority_v2 before insert or update on public.paperworld_autonomous_missions_v5
+   for each row execute function a18.noop()$x$,a18.plan(ok),'authority_guards_unavailable:trigger:paperworld_execution_authority_v2','v2 trigger pointed at another function');
+ -- the v2 guard checks the cut-over guard in turn: with the cut-over trigger disabled, planning is refused by v2
+ PERFORM a18.undone('alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_authority_cutover_v1',a18.plan(ok),
+  'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1','cut-over guard disabled: v2 refuses');
+ -- ...and no insert passes, not even one that sends its own era and time (a forged 'legacy' row)
+ PERFORM a18.undone('alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_authority_cutover_v1',
+  a18.ins('a8000000-0000-4000-8000-000000000076','pokemon',a18.legacy_policy()),
+  'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1','cut-over guard disabled: forged legacy insert');
+ PERFORM a18.undone($x$drop trigger paperworld_authority_cutover_v1 on public.paperworld_autonomous_missions_v5;
+  create trigger paperworld_authority_cutover_v1 before insert or update on public.paperworld_autonomous_missions_v5 for each row execute function a18.noop()$x$,
+  a18.ins('a8000000-0000-4000-8000-000000000077','pokemon',a18.legacy_policy()),
+  'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1','cut-over trigger rebound: forged legacy insert');
+ -- with every guard intact the same work passes; cancelling stays possible while a guard is off (not a boundary)
+ PERFORM a18.undone('alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_execution_authority_v1',
+  format($q$update public.paperworld_autonomous_missions_v5 set status='cancelled' where id=%L$q$,bare),'^ok:rows=1$','cancel with a guard off');
+ PERFORM a17.refuses(a18.plan(ok),'^ok:rows=1$','plan with every guard intact');
+ ASSERT (SELECT status FROM public.paperworld_autonomous_missions_v5 WHERE id=ok)='planned';
+END $$;
+
 -- 7. Deactivation: legacy rows can be written again (as legacy); rows written while active keep their era.
 DO $$ BEGIN
  ASSERT public.paperworld_authority_cutover_deactivate_v1() IS NULL;
@@ -252,6 +354,58 @@ DO $$ BEGIN
  ASSERT public.paperworld_authority_cutover_deactivate_v1() IS NULL;
 END $$;
 
+-- 7b. (A1.8 review) Initiative standing follows the ci_initiative contract provenance and lineage. The owner's redo of
+--     an initiative drops the initiative keys but keeps the contract: the redo itself stays the owner's explicit
+--     decision; an automatic retry of that redo is initiative work and needs initiatives on (it used to slip past).
+DO $$
+DECLARE orig uuid; redo uuid:='a8000000-0000-4000-8000-000000000080'; retry uuid:='a8000000-0000-4000-8000-000000000081';
+ forged uuid:='a8000000-0000-4000-8000-000000000082'; p jsonb; t text;
+BEGIN
+ orig:=a17.ci_row('9301');
+ PERFORM public.paperworld_execution_contract_attest_v2(orig,'11111111-1111-4111-8111-111111111111');
+ PERFORM a17.refuses(a18.plan(orig),'^ok:rows=1$','plan the initiative');
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='cancelled' WHERE id=orig;
+ -- the owner's redo, exactly as the mission API writes it (initiative keys dropped, contract and budgets kept)
+ p:=(SELECT policy-'initiative'-'initiativeKey'-'initiativeWorkflow'-'initiativeRun' FROM public.paperworld_autonomous_missions_v5 WHERE id=orig)
+  ||jsonb_build_object('redoOf',orig);
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+ SELECT redo,owner_id,thread_id,project_id,goal,'draft',p FROM public.paperworld_autonomous_missions_v5 WHERE id=orig;
+ ASSERT (SELECT verified_by FROM public.paperworld_contract_attestations_v2 WHERE mission_id=redo)='inherited';
+ UPDATE public.paperworld_autonomous_controller_v5 SET initiatives_paused=true WHERE singleton;
+ -- the owner's redo: allowed while initiatives are paused (an explicit owner action)
+ PERFORM a17.refuses(a18.plan(redo),'^ok:rows=1$','owner redo while paused');
+ PERFORM a17.refuses(format($q$update public.paperworld_autonomous_missions_v5 set status='queued' where id=%L$q$,redo),'^ok:rows=1$','owner redo queued while paused');
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='needs_you',last_error='trusted_verification_failed' WHERE id=redo;
+ -- an automatic retry of that redo (as queueRetry writes it): refused while paused, at plan and at queue
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+ SELECT retry,owner_id,thread_id,project_id,goal,'draft',
+  policy||jsonb_build_object('retryOf',redo,'retryDepth',1,'retryReason','trusted_verification_failed')
+ FROM public.paperworld_autonomous_missions_v5 WHERE id=redo;
+ ASSERT NOT (SELECT policy ? 'initiative' FROM public.paperworld_autonomous_missions_v5 WHERE id=retry),'no initiative flag';
+ PERFORM a17.refuses(a18.plan(retry),'initiative_standing_revoked','retry of the redo planned while paused');
+ PERFORM set_config('session_replication_role','replica',true);
+ UPDATE public.paperworld_autonomous_missions_v5 SET status='planned',engine='v1',spec=a17.spec() WHERE id=retry;
+ PERFORM set_config('session_replication_role','origin',true);
+ PERFORM a17.refuses(format($q$update public.paperworld_autonomous_missions_v5 set status='queued' where id=%L$q$,retry),
+  'initiative_standing_revoked','retry of the redo queued while paused');
+ -- the engine off counts too
+ UPDATE public.paperworld_autonomous_controller_v5 SET initiatives_paused=false,dispatch_enabled=false WHERE singleton;
+ PERFORM a17.refuses(format($q$update public.paperworld_autonomous_missions_v5 set status='queued' where id=%L$q$,retry),
+  'initiative_standing_revoked','retry of the redo queued while dispatch is off');
+ UPDATE public.paperworld_autonomous_controller_v5 SET dispatch_enabled=true WHERE singleton;
+ PERFORM a17.refuses(format($q$update public.paperworld_autonomous_missions_v5 set status='queued' where id=%L$q$,retry),'^ok:rows=1$','queued once initiatives are on');
+ -- a row that claims to be an owner redo but also carries retryOf is automatic work
+ UPDATE public.paperworld_autonomous_controller_v5 SET initiatives_paused=true WHERE singleton;
+ INSERT INTO public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+ SELECT forged,owner_id,thread_id,project_id,goal,'draft',p||jsonb_build_object('retryOf',orig) FROM public.paperworld_autonomous_missions_v5 WHERE id=orig;
+ PERFORM a17.refuses(a18.plan(forged),'initiative_standing_revoked','redoOf with retryOf');
+ -- the lineage and contract of such a row can never change (it cannot leave the initiative class)
+ FOREACH t IN ARRAY array[$q$policy=policy-'retryOf'$q$,$q$policy=policy||'{"initiative":false}'$q$,$q$policy=policy-'contract'$q$] LOOP
+  PERFORM a17.refuses(format('update public.paperworld_autonomous_missions_v5 set %s where id=%L',t,retry),'lineage_immutable|contract_immutable|authority_contract_required','lineage: '||t);
+ END LOOP;
+ UPDATE public.paperworld_autonomous_controller_v5 SET initiatives_paused=false WHERE singleton;
+END $$;
+
 -- 8. Rollback (uninstall), twice: the guard and functions are gone, the A1.6 routine writer is back byte for byte, the
 --    trusted columns stay (with defaults again), and legacy writers keep working; then re-install for the JS test.
 \ir ../../sql/paperworld_authority_cutover_v1_rollback.sql
@@ -260,6 +414,8 @@ DO $$ BEGIN
  ASSERT NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgname='paperworld_authority_cutover_v1'),'guard removed';
  ASSERT (SELECT md5(prosrc) FROM pg_proc WHERE proname='paperworld_v1_stage_routine_draft')=(SELECT writer FROM public.a18_before),'A1.6 writer, byte for byte';
  ASSERT to_regprocedure('public.paperworld_v1_private_contract(uuid,text,uuid,text,jsonb)') IS NULL,'builder removed';
+ ASSERT (SELECT md5(prosrc) FROM pg_proc WHERE proname='paperworld_initiative_standing_v1')=(SELECT standing FROM public.a18_before),'A1.7 standing, byte for byte';
+ ASSERT to_regprocedure('public.paperworld_authority_guards_intact_v1()') IS NULL,'integrity check removed';
  ASSERT to_regclass('public.paperworld_authority_legacy_open_v1') IS NULL AND to_regprocedure('public.paperworld_v5_authority_cutover_state()') IS NULL;
  ASSERT (SELECT count(*) FROM information_schema.columns WHERE table_name='paperworld_autonomous_missions_v5'
   AND column_name IN ('authority_inserted_at','authority_era') AND column_default IS NOT NULL)=2,'defaults restored';

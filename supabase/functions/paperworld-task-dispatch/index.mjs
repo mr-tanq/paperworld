@@ -223,8 +223,10 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
     return {state:'not_retried'};
   }
   // A1.7: a CI initiative's retry is new automatic work; it needs the owner's initiatives switch on now (the database
-  // re-checks it in the queueing transaction: paperworld_initiative_standing_v1).
-  if(mission.policy?.initiative===true){
+  // re-checks it in the queueing transaction: paperworld_initiative_standing_v1). A1.8 review: classified by the
+  // trusted ci_initiative contract provenance too, so a retry of the owner's redo of an initiative (which drops the
+  // initiative keys but keeps the contract) is held to the switch as well.
+  if(mission.policy?.initiative===true||mission.policy?.contract?.provenance?.basis==='ci_initiative'){
    let ctrl;
    try{ctrl=await fetchOne('paperworld_autonomous_controller_v5',{select:'engine,dispatch_enabled,initiatives_paused',singleton:'eq.true'})}
    catch(_){return {state:'retry_failed'}}

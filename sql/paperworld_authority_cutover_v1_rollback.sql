@@ -4,7 +4,8 @@
 -- What it does:
 --  1. deactivates the cut-over if it is active (recorded in paperworld_authority_cutover_events_v1);
 --  2. removes the cut-over guard, the state function, the view, the prerequisite check and the activation functions;
---  3. restores the A1.6 routine writer byte for byte and removes the private-contract builder;
+--  3. restores the A1.6 routine writer and the A1.7 initiative standing guard byte for byte and removes the
+--     private-contract builder and the guard-integrity check;
 --  4. keeps the trusted columns (their values stay as the record of each row's era) and the settings and events tables;
 --     the columns get defaults again ('legacy', now()), so writers that do not send them keep working.
 -- It never changes a mission row or the controller. Rows written with a private contract stay guarded by the v2 guard
@@ -28,6 +29,10 @@ drop function if exists public.paperworld_v5_authority_cutover_state();
 drop function if exists public.paperworld_authority_cutover_activate_v1();
 drop function if exists public.paperworld_authority_cutover_deactivate_v1();
 drop function if exists public.paperworld_authority_cutover_prerequisites_v1();
+drop function if exists public.paperworld_authority_guards_intact_v1();
+drop function if exists public.paperworld_authority_guard_functions_v1();
+drop function if exists public.paperworld_authority_guard_digest_v1(regprocedure);
+drop table if exists public.paperworld_authority_guard_digests_v1;
 do $$
 begin
  if exists(select 1 from information_schema.columns where table_schema='public'
@@ -39,6 +44,42 @@ begin
   alter table public.paperworld_autonomous_missions_v5 alter column authority_era set default 'legacy';
  end if;
 end $$;
+
+-- The A1.7 initiative standing guard, byte for byte.
+create or replace function public.paperworld_initiative_standing_v1()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare p jsonb:=case when tg_op='UPDATE' then old.policy else new.policy end;
+declare ctrl jsonb;
+begin
+ if tg_op='UPDATE' and (old.policy->'initiative'='true'::jsonb or new.policy->'initiative'='true'::jsonb) and
+    (new.policy->'initiative',new.policy->'initiativeKey',new.policy->'initiativeWorkflow',new.policy->'initiativeRun',
+     new.policy->'retryOf',new.policy->'redoOf')
+    is distinct from
+    (old.policy->'initiative',old.policy->'initiativeKey',old.policy->'initiativeWorkflow',old.policy->'initiativeRun',
+     old.policy->'retryOf',old.policy->'redoOf')
+ then raise exception 'initiative_lineage_immutable' using errcode='23514'; end if;
+ if (p->'initiative'='true'::jsonb) is not true then return new; end if;
+ if new.status not in ('planned','queued') then return new; end if;
+ -- in-flight transitions (queued, running, stopped) and same-status updates are not execution boundaries
+ if tg_op='UPDATE' and (old.status not in ('draft','planned') or old.status=new.status) then return new; end if;
+ -- read as jsonb: a controller without the initiatives column (initiatives never installed) reads as paused
+ if new.status='queued' then
+  select to_jsonb(x) into ctrl from public.paperworld_autonomous_controller_v5 x where singleton for update;
+ else
+  select to_jsonb(x) into ctrl from public.paperworld_autonomous_controller_v5 x where singleton;
+ end if;
+ if (ctrl ? 'initiatives_paused' and ctrl->'initiatives_paused'='false'::jsonb and ctrl->>'engine'='v1'
+  and ctrl->'dispatch_enabled'='true'::jsonb and new.engine is not distinct from 'v1') is not true then
+  raise exception 'initiative_standing_revoked' using errcode='42501';
+ end if;
+ return new;
+end $$;
+revoke all on function public.paperworld_initiative_standing_v1() from public,anon,authenticated,service_role;
+drop trigger if exists paperworld_initiative_standing_v1 on public.paperworld_autonomous_missions_v5;
+create trigger paperworld_initiative_standing_v1
+ before insert or update on public.paperworld_autonomous_missions_v5
+ for each row execute function public.paperworld_initiative_standing_v1();
+
 
 -- The A1.6 routine writer, byte for byte.
 create or replace function public.paperworld_v1_stage_routine_draft(p_routine uuid, p_slot timestamp with time zone)

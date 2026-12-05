@@ -138,6 +138,11 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  const raised=[...new Set([...(V2_SQL+ROLLBACK_SQL).matchAll(/raise exception '([a-z0-9_]+)/g)].map(m=>m[1]))];
  assert.ok(raised.length>=9);
  for(const name of raised){
+  // A1.8 review: the v2 guard's cross-check of the cut-over guard (tested in the A1.8 SQL and PostgreSQL tests)
+  if(name==='authority_guards_unavailable'){
+   assert.match(fs.readFileSync(path.join(__dirname,'sql','paperworld-a1-8-authority-cutover.sql'),'utf8'),/authority_guards_unavailable:trigger:paperworld_authority_cutover_v1/);
+   continue;
+  }
   assert.ok(name.startsWith('execution_contract_'),name);
   if(name==='execution_contract_invalid')continue;
   assert.ok(SQL_TEST.includes("'"+name+"'")||PG_TEST.includes(name),'untested refusal '+name);

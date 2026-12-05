@@ -802,7 +802,8 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a14_synthetic
         run: |
-          # installed as in production (A1.8 installed, not active): the readers select authority_era
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
           node --test tests/integration/director-integration-postgres.cjs
       - name: Shared Autonomy A1.5 — real retry, redo and CI initiative writers inherit exactly (PostgreSQL 17, synthetic)
@@ -813,7 +814,8 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a15_synthetic
         run: |
-          # installed as in production (A1.8 installed, not active): the readers select authority_era
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
           node --test tests/integration/retry-redo-postgres.cjs
       - name: Shared Autonomy A1.6 — routine writer, concurrency, interruption, retry and redo (PostgreSQL 17, synthetic)
@@ -824,7 +826,8 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a16_synthetic
         run: |
-          # installed as in production (A1.8 installed, not active): the readers select authority_era
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
           node --test tests/integration/routine-contracts-postgres.cjs
       - name: Shared Autonomy A1.7 — real watcher, dispatcher and mission API, concurrency, revoked authorization (PostgreSQL 17, synthetic)
@@ -835,7 +838,8 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a17_synthetic
         run: |
-          # installed as in production (A1.8 installed, not active): the readers select authority_era
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
           node --test tests/integration/source-contracts-postgres.cjs
       - name: Shared Autonomy A1.8 — concurrent cut-over, real writers and readers, legacy descendants, fail closed (PostgreSQL 17, synthetic)

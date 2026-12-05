@@ -101,7 +101,7 @@ test('A1.8 descendants: only the database\'s exact "inactive" answer allows a ne
   assert.equal(legacyDescendantAllowed(s),false,JSON.stringify(s));
 });
 
-function dispatchFake({state,stateFails=false}={}){
+function dispatchFake({state,stateFails=false,paused=false}={}){
  const calls=[];
  const json=v=>({ok:true,status:200,json:async()=>v});
  const fetcher=async(url,o={})=>{
@@ -110,7 +110,7 @@ function dispatchFake({state,stateFails=false}={}){
    return stateFails?{ok:false,status:404,json:async()=>({message:'function not found'})}:json(state);
   if(u.pathname.includes('/rpc/'))return json(true);
   if(u.pathname.endsWith('/paperworld_autonomous_controller_v5'))
-   return json([{engine:'v1',dispatch_enabled:true,initiatives_paused:false,routines_start_work:true}]);
+   return json([{engine:'v1',dispatch_enabled:true,initiatives_paused:paused,routines_start_work:true}]);
   if(u.pathname.endsWith('/paperworld_autonomous_missions_v5')){
    if(method==='POST')return json([JSON.parse(o.body)]);
    return json([]);
@@ -307,4 +307,41 @@ test('A1.8 boundaries: every production reader uses the execution-authority read
  assert.match(api,/select:'id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,authority_era'/,'redo');
  assert.match(api,/if\(!legacyDescendantAllowed\(await cutoverState\(\)\)\)return deny\(409,'legacy_redo_after_cutover'\);/);
  assert.match(read('server/v5-matt-task-intake.cjs'),/const scope='select=id,owner_id,thread_id,project_id,goal,status,spec,policy,report,authority_era';/);
+});
+
+test('A1.8 review: a retry of the owner\'s redo of a CI initiative is initiative work (contract provenance), held to the switch',async()=>{
+ const k=await contracts();
+ // the owner's redo of an initiative: the keys dropped, the ci_initiative contract kept, redoOf set
+ const redo={...mission({contract:k.ci,redoOf:'55555555-5555-4555-8555-555555555555'}),status:'needs_you'};
+ const posts=f=>f.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/paperworld_autonomous_missions_v5')).length;
+ const paused=dispatchFake({paused:true});
+ assert.equal((await (await dispatcher(paused.fetcher)).queueRetry(redo,'trusted_verification_failed')).state,'not_retried');
+ assert.equal(posts(paused),0);
+ const on=dispatchFake({paused:false});
+ assert.equal((await (await dispatcher(on.fetcher)).queueRetry(redo,'trusted_verification_failed')).state,'retry_queued');
+ // SQL: the standing guard classifies by the contract provenance; only the owner's redo itself is exempt; the rollback
+ // restores the A1.7 guard byte for byte
+ const fn=(t,name)=>{const i=t.indexOf('create or replace function public.'+name+'()');return t.slice(i,t.indexOf('end $$;',i)+7)};
+ const standing=fn(SQL,'paperworld_initiative_standing_v1');
+ assert.match(standing,/p#>>'\{contract,provenance,basis\}'='ci_initiative'/);
+ assert.match(standing,/p \? 'redoOf' and not p \? 'retryOf'/);
+ assert.match(standing,/o\.policy->'contract'=p->'contract'/);
+ assert.equal(fn(ROLLBACK,'paperworld_initiative_standing_v1'),fn(read('sql/paperworld_source_contracts_v1.sql'),'paperworld_initiative_standing_v1'));
+});
+
+test('A1.8 review: while active the guard re-checks structure and attestation and refuses work while any guard is not intact',()=>{
+ const guard=SQL.slice(SQL.indexOf('create or replace function public.paperworld_authority_cutover_guard_v1()'),
+  SQL.indexOf('drop trigger if exists paperworld_authority_cutover_v1'));
+ for(const step of ['paperworld_authority_guards_intact_v1()','authority_guards_unavailable','paperworld_execution_contract_structure_v2(c,new.owner_id,new.project_id)',
+  'authority_contract_invalid','paperworld_contract_attested_v2(new.id,','authority_contract_unverified','paperworld_contract_attested_v2(parent,'])
+  assert.ok(guard.includes(step),step);
+ const intact=SQL.slice(SQL.indexOf('create or replace function public.paperworld_authority_guards_intact_v1()'),
+  SQL.indexOf('revoke all on function public.paperworld_authority_guards_intact_v1()'));
+ for(const t of ['paperworld_authority_cutover_v1','paperworld_execution_authority_v1','paperworld_execution_authority_v2',
+  'paperworld_execution_authority_v2_inherit','paperworld_initiative_standing_v1','paperworld_routine_standing_v1',
+  'paperworld_luna_task_guard_missions_v1','paperworld_contract_attestation_immutable_v2'])assert.ok(intact.includes("'"+t+"'"),t);
+ assert.match(intact,/tgfoid=to_regprocedure/,'each trigger runs exactly its guard');
+ assert.match(intact,/paperworld_authority_guard_digests_v1/,'guard functions compared with their installed digests');
+ assert.match(SQL,/insert into public\.paperworld_authority_guard_digests_v1\(fn,digest\)[\s\S]*\ncommit;\s*$/,'digests recorded last');
+ assert.match(V2,/authority_guards_unavailable:trigger:paperworld_authority_cutover_v1/,'the v2 guard checks the cut-over guard');
 });

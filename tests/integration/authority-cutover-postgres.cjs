@@ -121,7 +121,8 @@ test('Studio and Wellbeing drafts carry a private, never-executable contract (no
    for(const [action,input] of [['simulate',{missionId:r.id}],['pilot',{missionId:r.id,consent:true}]])
     assert.equal((await call(action,input)).status>=400,true,action);
    await assert.rejects(query('rpc/paperworld_execution_contract_attest_v2','POST',{p_mission:r.id,p_owner:OWNER}),/not_executable|execution_contract/);
-   await assert.rejects(query('paperworld_autonomous_missions_v5?id=eq.'+r.id,'PATCH',{status:'queued'}),/execution_contract_denied/);
+   await assert.rejects(query('paperworld_autonomous_missions_v5?id=eq.'+r.id,'PATCH',{status:'queued'}),
+    active?/authority_contract_unverified/:/execution_contract_denied/);
   }
  }
 });
@@ -250,4 +251,103 @@ test('a disabled guard is visible and blocks activation; deactivation is the rol
  assert.equal(row(back.id).authority_era,'legacy');
  const events=psql("select string_agg(action,',' order by id) from public.paperworld_authority_cutover_events_v1");
  assert.match(events,/activated,deactivated$/);
+});
+
+// ── A1.8 review ─────────────────────────────────────────────────────────────────────────────────────────────────
+const intact=()=>psql('select public.paperworld_authority_guards_intact_v1()');
+// an attested, planned and queued CI initiative of the owner (the A1.7 SQL helpers: exactly the watcher's row)
+const ciInitiative=workflow=>{
+ const id=psql("select a17.ci_row('"+workflow+"')");
+ assert.equal(psql("select public.paperworld_execution_contract_attest_v2('"+id+"','"+OWNER+"')"),'database_record');
+ assert.equal(psql("select public.paperworld_v5_plan_task('"+id+"',a17.spec())"),'t');
+ assert.equal(psql("select public.paperworld_v5_queue_task('"+id+"')"),'t');
+ return id;
+};
+const wf=()=>String(7000+Math.floor(Math.random()*1e6));
+
+test('review 2: the owner\'s redo of a CI initiative stays explicit while initiatives are paused; its automatic retry needs the switch',async()=>{
+ const orig=ciInitiative(wf());
+ stop(orig);
+ psql("update public.paperworld_autonomous_controller_v5 set initiatives_paused=true where singleton");
+ try{
+  // the owner's explicit redo: allowed while paused (A1.5), carrying the initiative's contract without its keys
+  const redo=await call('redo',{missionId:orig});
+  assert.equal(redo.status,200,JSON.stringify(redo.body));
+  const r=row(redo.body.missionId);
+  assert.equal(r.status,'queued');assert.equal(r.policy.initiative,undefined);
+  assert.equal(r.policy.contract.provenance.basis,'ci_initiative');assert.equal(r.policy.redoOf,orig);
+  stop(r.id);
+  const n=()=>Number(psql("select count(*) from public.paperworld_autonomous_missions_v5 where policy->>'retryOf'='"+r.id+"' and status in ('planned','queued')"));
+  // the real dispatcher: its early answer now reads the contract provenance
+  assert.equal((await (await dispatcher()).queueRetry(row(r.id),'trusted_verification_failed')).state,'not_retried');
+  assert.equal(n(),0);
+  // a dispatcher whose controller read is stale ("on"): the database refuses at the plan or the queue
+  const stale=async(url,init)=>String(url).includes('/paperworld_autonomous_controller_v5?')?
+   Response.json([{engine:'v1',dispatch_enabled:true,initiatives_paused:false,routines_start_work:true}]):base(url,init);
+  const s=await (await dispatcher(stale)).queueRetry(row(r.id),'trusted_verification_failed');
+  assert.ok(['retry_failed','retry_plan_refused','retry_queue_refused'].includes(s.state),JSON.stringify(s));
+  assert.equal(n(),0,'no executable retry of the redo while initiatives are paused');
+  // the same, with the cut-over active
+  activate();
+  const s2=await (await dispatcher(stale)).queueRetry(row(r.id),'trusted_verification_failed');
+  assert.ok(['retry_failed','retry_plan_refused','retry_queue_refused'].includes(s2.state),JSON.stringify(s2));
+  assert.equal(n(),0);
+  // initiatives on again: the retry goes ahead, with the initiative's contract
+  psql("update public.paperworld_autonomous_controller_v5 set initiatives_paused=false where singleton");
+  const ok=await (await dispatcher()).queueRetry(row(r.id),'trusted_verification_failed');
+  assert.equal(ok.state,'retry_queued',JSON.stringify(ok));
+  assert.deepEqual(row(ok.missionId).policy.contract,r.policy.contract);
+  // its draft row was first written by the stale attempt before the activation: the era is the database's record of that
+  assert.equal(row(ok.missionId).authority_era,'legacy');
+ }finally{psql("update public.paperworld_autonomous_controller_v5 set initiatives_paused=false where singleton")}
+});
+
+test('review 1: after activation, forged contracts and missing, disabled or replaced guards stop new executable work',async()=>{
+ activate();
+ assert.equal(intact(),'{}');
+ // forged contracts through the service-role API: refused by the cut-over guard itself
+ const k=await (await import('../../supabase/functions/paperworld-task-dispatch/authority-contract.mjs'));
+ const id=uuid();
+ const draft=k.buildDraftContract({directorId:JOEY,owner:OWNER,mission:id});
+ for(const [label,c] of [['writes on a draft',{...draft,writes:true}],['other director',{...draft,director:'listening-director'}],
+  ['deploy',{...draft,boundaries:{...draft.boundaries,deploy:'always'}}],['empty',{}],['array',[]]])
+  await assert.rejects(query('paperworld_autonomous_missions_v5','POST',forged(uuid(),{policy:{...forged().policy,contract:c}})),
+   /authority_contract_(invalid|required)/,label);
+ // an executable row written directly, with a structurally valid contract but no attested parent
+ const ci=psql("select a17.ci_contract('"+OWNER+"','"+id+"','ci:"+wf()+":"+'b'.repeat(40)+"','https://github.com/mr-tanq/pokemon-echoes/actions/runs/7')");
+ await assert.rejects(query('paperworld_autonomous_missions_v5','POST',forged(id,{status:'queued',policy:{...forged().policy,contract:JSON.parse(ci)}})),
+  /authority_contract_unverified/);
+ // a guard disabled: the real intake writes nothing; an attested row cannot be planned or queued
+ for(const t of ['paperworld_execution_authority_v2','paperworld_execution_authority_v2_inherit','paperworld_initiative_standing_v1',
+  'paperworld_execution_authority_v1','paperworld_luna_task_guard_missions_v1','paperworld_routine_standing_v1']){
+  const ready=psql("select a17.ci_row('"+wf()+"')");
+  assert.equal(psql("select public.paperworld_execution_contract_attest_v2('"+ready+"','"+OWNER+"')"),'database_record');
+  psql('alter table public.paperworld_autonomous_missions_v5 disable trigger '+t);
+  try{
+   assert.match(intact(),new RegExp('trigger:'+t));
+   const r=await submit(true);
+   assert.notEqual(r.r.state,'queued',t);assert.equal(row(r.id),null,t+': nothing written');
+   await assert.rejects(query('rpc/paperworld_v5_plan_task','POST',{p_mission:ready,p_spec:JSON.parse(psql('select a17.spec()'))}),
+    new RegExp('authority_guards_unavailable.*'+t),t);
+   assert.equal(row(ready).status,'draft');
+  }finally{psql('alter table public.paperworld_autonomous_missions_v5 enable trigger '+t)}
+ }
+ // the cut-over guard disabled: the v2 guard refuses every insert, even one that sends its own era and time
+ psql('alter table public.paperworld_autonomous_missions_v5 disable trigger paperworld_authority_cutover_v1');
+ try{
+  await assert.rejects(query('paperworld_autonomous_missions_v5','POST',forged(uuid())),/authority_guards_unavailable:trigger:paperworld_authority_cutover_v1/);
+  const r=await submit(true);assert.notEqual(r.r.state,'queued');assert.equal(row(r.id),null);
+ }finally{psql('alter table public.paperworld_autonomous_missions_v5 enable trigger paperworld_authority_cutover_v1')}
+ // a helper the guards call, replaced by one that says "attested": a missing guard
+ const def=psql("select pg_get_functiondef('public.paperworld_contract_attested_v2(uuid,uuid,uuid,text,text,jsonb)'::regprocedure)");
+ psql("create or replace function public.paperworld_contract_attested_v2(p_id uuid,p_owner uuid,p_thread uuid,p_project text,p_goal text,p_contract jsonb) returns boolean language sql security definer set search_path='' as 'select true'");
+ try{
+  assert.match(intact(),/function:public\.paperworld_contract_attested_v2/);
+  const r=await submit(true);assert.notEqual(r.r.state,'queued');assert.equal(row(r.id),null);
+ }finally{execFileSync('psql',['--no-psqlrc','-X','-q','-v','ON_ERROR_STOP=1'],{input:def+';\n',stdio:['pipe','ignore','pipe']})}
+ // everything intact again: the same intake works
+ assert.equal(intact(),'{}');
+ const ok=await submit(true);
+ assert.equal(ok.r.state,'queued',JSON.stringify(ok.r));
+ assert.equal(row(ok.id).authority_era,'contract');
 });

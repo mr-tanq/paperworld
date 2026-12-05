@@ -763,6 +763,10 @@ byte-identical, rows without a contract unchanged.
   intake, list): contracts through `authorize()` for the boundary's capability; the A0 rules only for `legacy` rows.
 - Existing legacy rows keep running; after activation they get no automatic retry and no redo. The read-only view
   `paperworld_authority_legacy_open_v1` counts them for A1.9.
+- While active, the guard re-checks contract structure and attestation itself and refuses new executable work whenever
+  any authority guard is missing, disabled, rebound or replaced; the v2 guard checks the cut-over guard in turn.
+- Initiative standing follows the `ci_initiative` contract provenance: the owner's redo stays explicit, its automatic
+  retries need the initiatives switch.
 - Installation and activation are separate. Prerequisites, activation, rollback and the writer inventory: "A1.8" in
   `SHARED_AUTONOMY_A1_PLAN.md`.
 

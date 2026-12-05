@@ -41,6 +41,8 @@
 --  9. (A1.8) a PRIVATE contract (a Director without an engine project: Studio, Wellbeing; repository null, no writes,
 --     no capability, zero files) records an owner draft or a routine reminder: inert statuses only, no engine, no spec,
 --     never attested, never executable.
+-- 10. (A1.8 review) once the A1.8 cut-over is installed, an INSERT or an execution boundary is refused while the
+--     cut-over trigger is disabled, missing or rebound (the cut-over guard checks this guard the same way).
 -- Every condition fails closed: a NULL (a missing field) refuses. Errors use errcode 23514 and 'execution_contract_*'.
 --
 -- ROLLBACK: never a bare "drop trigger". Apply sql/paperworld_execution_authority_v2_rollback.sql: it refuses while
@@ -319,6 +321,17 @@ begin
     then raise exception 'execution_contract_inheritance' using errcode='23514'; end if;
    parent_attested:=parent_attested and parent.attested;
   end loop;
+ end if;
+ -- A1.8 review: the cut-over guard checks this guard; this guard checks the cut-over guard. Once the cut-over is
+ -- installed (its guard function exists), no INSERT and no execution boundary passes while its trigger is disabled,
+ -- dropped or bound to another function (a writer could otherwise send its own era and insertion time), so disabling
+ -- one of the two guards is never enough.
+ if to_regprocedure('public.paperworld_authority_cutover_guard_v1()') is not null
+  and (tg_op='INSERT' or not public.paperworld_contract_inert_status_v2(new.status) or new.engine is not null or new.spec is not null)
+  and not exists(select 1 from pg_trigger g where g.tgrelid='public.paperworld_autonomous_missions_v5'::regclass
+   and g.tgname='paperworld_authority_cutover_v1' and g.tgenabled in ('O','A')
+   and g.tgfoid=to_regprocedure('public.paperworld_authority_cutover_guard_v1()')) then
+  raise exception 'authority_guards_unavailable:trigger:paperworld_authority_cutover_v1' using errcode='23514';
  end if;
  if c is null then return new; end if;
  -- An UPDATE that only moves a row between inert states (a draft not yet authorized, or a finished mission) and changes

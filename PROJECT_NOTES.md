@@ -2399,3 +2399,10 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Tests: SQL (bypass, forgery, roles, disabled guard, missing settings, rollback), PostgreSQL integration (concurrent
   cut-over both orders, real writers/readers, fail closed), unit + writer registry. Earlier integrations now run with
   A1.8 installed (inactive), as in production. Install order: v2 re-apply → cut-over SQL → functions → Render.
+- A1.8 review (PR #395): (1) while active the cut-over guard re-checks structure and attestation itself and refuses
+  every INSERT/execution boundary unless `paperworld_authority_guards_intact_v1()` is empty (each authority trigger
+  enabled and bound to its own function, no v2 freeze, every guard function and helper matching the digest recorded at
+  installation); the v2 guard refuses inserts/boundaries while the cut-over trigger is disabled or rebound (found: a
+  writer could otherwise send its own era). (2) Initiative standing classifies by `ci_initiative` contract provenance;
+  only the owner's redo itself (redoOf without retryOf, same owner/project/thread/contract) is exempt; the dispatcher's
+  early answer matches. Real PostgreSQL regressions for both; rollback restores the A1.7 standing guard byte for byte.

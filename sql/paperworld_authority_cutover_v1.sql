@@ -27,6 +27,9 @@
 --  5. paperworld_v5_authority_cutover_state(): {active, cutoverAt} for the server readers (service_role only).
 --  6. paperworld_authority_legacy_open_v1: a read-only view of the legacy rows still open (no contract, not finished).
 --  7. paperworld_authority_cutover_prerequisites_v1(): what the database can check before an activation.
+--  8. (A1.8 review) While active, the guard re-checks the contract structure and attestation at every execution
+--     boundary and refuses work while any authority guard is missing, disabled or replaced
+--     (paperworld_authority_guards_intact_v1); initiative standing follows the ci_initiative contract provenance.
 -- Existing rows are never changed: legacy missions keep the A0 rules (the A0 trigger and the readers' legacy reading)
 -- and contract missions keep the v2 guard.
 --
@@ -99,9 +102,82 @@ alter table public.paperworld_autonomous_missions_v5 alter column authority_inse
 alter table public.paperworld_autonomous_missions_v5 alter column authority_era drop default;
 
 -- 3. The cut-over guard
+-- A1.8 review: while the cut-over is active this guard does not rely on the other guards being present. It checks, at
+-- every INSERT and at every execution boundary (an UPDATE that sets or changes the engine or spec, or moves a row into
+-- an executable status), that every authority guard is installed and enabled (paperworld_authority_guards_intact_v1),
+-- and for a contract row it re-checks the contract's structure (the registry's own check) and its attestation for
+-- exactly this row (an inserted executable row only by an attested parent). A forged contract, or work started while a
+-- guard is disabled, dropped or replaced, is refused here (authority_guards_unavailable, authority_contract_invalid,
+-- authority_contract_unverified). The v2 guard checks this guard in turn (it refuses executable work while the
+-- cut-over is active and this trigger is not enabled), so disabling one of them is never enough.
+-- The guard functions as installed: every function an authority trigger runs or calls, with a digest of its body,
+-- security and search_path, recorded when this file is applied (at the end, below). A function replaced afterwards
+-- (create or replace, alter function) no longer matches and counts as a missing guard. Owner only; re-applying this
+-- file (after the reviewed SQL files, in the documented order) records the reviewed versions again.
+create table if not exists public.paperworld_authority_guard_digests_v1(
+ fn text primary key,
+ digest text not null,
+ recorded_at timestamptz not null default clock_timestamp()
+);
+alter table public.paperworld_authority_guard_digests_v1 enable row level security;
+revoke all on public.paperworld_authority_guard_digests_v1 from public,anon,authenticated,service_role;
+create or replace function public.paperworld_authority_guard_functions_v1()
+returns text[] language sql immutable set search_path='' as $$
+ select array['public.paperworld_authority_cutover_guard_v1()','public.paperworld_authority_guards_intact_v1()',
+  'public.paperworld_authority_guard_functions_v1()','public.paperworld_authority_guard_digest_v1(regprocedure)',
+  'public.paperworld_execution_authority_v1()','public.paperworld_execution_authority_v2()',
+  'public.paperworld_execution_contract_inherit_v2()','public.paperworld_execution_contract_structure_v2(jsonb,uuid,text)',
+  'public.paperworld_contract_attested_v2(uuid,uuid,uuid,text,text,jsonb)','public.paperworld_contract_inert_status_v2(text)',
+  'public.paperworld_contract_lineage_keys_v2()','public.paperworld_goal_sha256_v2(text)',
+  'public.paperworld_initiative_mission_id_v2(text,text)','public.paperworld_contract_attestation_immutable_v2()',
+  'public.paperworld_initiative_standing_v1()','public.paperworld_routine_standing_v1()','public.paperworld_luna_task_guard_v1()']
+$$;
+revoke all on function public.paperworld_authority_guard_functions_v1() from public,anon,authenticated,service_role;
+create or replace function public.paperworld_authority_guard_digest_v1(p regprocedure)
+returns text language sql stable set search_path='' as $$
+ select md5(f.prosrc||'|'||f.prosecdef::text||'|'||f.provolatile::text||'|'||coalesce(array_to_string(f.proconfig,','),'')||'|'||
+  f.proowner::text) from pg_catalog.pg_proc f where f.oid=p
+$$;
+revoke all on function public.paperworld_authority_guard_digest_v1(regprocedure) from public,anon,authenticated,service_role;
+create or replace function public.paperworld_authority_guards_intact_v1()
+returns text[] language plpgsql stable security definer set search_path='' as $$
+declare missing text[]:='{}'; t record; f text; p regprocedure;
+begin
+ -- every authority trigger exists, is enabled and runs exactly its own guard function
+ for t in select * from (values
+  ('public.paperworld_autonomous_missions_v5','paperworld_authority_cutover_v1','public.paperworld_authority_cutover_guard_v1()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_execution_authority_v1','public.paperworld_execution_authority_v1()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_execution_authority_v2','public.paperworld_execution_authority_v2()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_execution_authority_v2_inherit','public.paperworld_execution_contract_inherit_v2()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_initiative_standing_v1','public.paperworld_initiative_standing_v1()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_routine_standing_v1','public.paperworld_routine_standing_v1()'),
+  ('public.paperworld_autonomous_missions_v5','paperworld_luna_task_guard_missions_v1','public.paperworld_luna_task_guard_v1()'),
+  ('public.paperworld_contract_attestations_v2','paperworld_contract_attestation_immutable_v2','public.paperworld_contract_attestation_immutable_v2()'))
+  as x(tbl,tg,fn) loop
+  if not exists(select 1 from pg_trigger g where g.tgrelid=to_regclass(t.tbl) and g.tgname=t.tg and g.tgenabled in ('O','A')
+   and not g.tgisinternal and g.tgfoid=to_regprocedure(t.fn)) then missing:=missing||('trigger:'||t.tg); end if;
+ end loop;
+ if exists(select 1 from pg_trigger where tgrelid='public.paperworld_autonomous_missions_v5'::regclass
+  and tgname='paperworld_execution_authority_v2_frozen') then missing:=missing||'v2_guard_frozen'::text; end if;
+ -- every guard function is the one recorded at installation (nothing replaced since)
+ foreach f in array public.paperworld_authority_guard_functions_v1() loop
+  p:=to_regprocedure(f);
+  if p is null or not exists(select 1 from public.paperworld_authority_guard_digests_v1 d where d.fn=f
+   and d.digest=public.paperworld_authority_guard_digest_v1(p)) then missing:=missing||('function:'||f); end if;
+ end loop;
+ -- and the recorded versions are the reviewed A1.8 ones
+ if position('A1.8 review: the cut-over guard' in coalesce((select prosrc from pg_proc
+   where oid=to_regprocedure('public.paperworld_execution_authority_v2()')),''))=0 then missing:=missing||'v2_guard_version'::text; end if;
+ if position('A1.8 review: ci_initiative provenance' in coalesce((select prosrc from pg_proc
+   where oid=to_regprocedure('public.paperworld_initiative_standing_v1()')),''))=0 then missing:=missing||'initiative_standing_version'::text; end if;
+ return missing;
+end $$;
+revoke all on function public.paperworld_authority_guards_intact_v1() from public,anon,authenticated,service_role;
+
 create or replace function public.paperworld_authority_cutover_guard_v1()
 returns trigger language plpgsql security definer set search_path='' as $$
-declare active timestamptz;
+declare active timestamptz; c jsonb:=new.policy->'contract'; why text; missing text[]; boundary boolean; k text; parent uuid;
+declare verified boolean:=false;
 begin
  if tg_op='UPDATE' then
   if new.authority_inserted_at is distinct from old.authority_inserted_at or new.authority_era is distinct from old.authority_era then
@@ -110,6 +186,29 @@ begin
   -- a contract-era row keeps its contract (the v2 guard also makes the contract immutable)
   if new.authority_era='contract' and (jsonb_typeof(new.policy->'contract')='object') is not true then
    raise exception 'authority_contract_required' using errcode='23514';
+  end if;
+  -- an execution boundary: the scope is set or changed, or the row moves into an executable status
+  boundary:=new.engine is distinct from old.engine or new.spec is distinct from old.spec
+   or (new.status is distinct from old.status and not public.paperworld_contract_inert_status_v2(new.status));
+  if not boundary then return new; end if;
+  select s.cutover_at into active from public.paperworld_authority_cutover_v1 s where s.singleton;
+  if not found then raise exception 'authority_cutover_unavailable' using errcode='23514'; end if;
+  if active is null then return new; end if;
+  missing:=public.paperworld_authority_guards_intact_v1();
+  if cardinality(missing)>0 then
+   raise exception 'authority_guards_unavailable:%',array_to_string(missing,',') using errcode='23514';
+  end if;
+  if c is null then return new; end if;  -- a legacy row: the A0 guard (checked present above) decides
+  why:=public.paperworld_execution_contract_structure_v2(c,new.owner_id,new.project_id);
+  if why is not null then raise exception 'authority_contract_invalid:%',why using errcode='23514'; end if;
+  -- a Luna finding task is a plan only; a private contract is never executable
+  if c#>>'{provenance,basis}'='luna_finding' then
+   if (new.policy->>'source'='luna_finding' and new.status in ('draft','planned','cancelled')) is true then return new; end if;
+   raise exception 'authority_contract_unverified' using errcode='23514';
+  end if;
+  if c->'repository'='null'::jsonb
+   or not public.paperworld_contract_attested_v2(new.id,new.owner_id,new.thread_id,new.project_id,new.goal,c) then
+   raise exception 'authority_contract_unverified' using errcode='23514';
   end if;
   return new;
  end if;
@@ -120,6 +219,25 @@ begin
  new.authority_era:=case when active is null then 'legacy' else 'contract' end;
  if new.authority_era='contract' and (jsonb_typeof(new.policy->'contract')='object') is not true then
   raise exception 'authority_contract_required' using errcode='23514';
+ end if;
+ if active is null then return new; end if;
+ missing:=public.paperworld_authority_guards_intact_v1();
+ if cardinality(missing)>0 then
+  raise exception 'authority_guards_unavailable:%',array_to_string(missing,',') using errcode='23514';
+ end if;
+ why:=public.paperworld_execution_contract_structure_v2(c,new.owner_id,new.project_id);
+ if why is not null then raise exception 'authority_contract_invalid:%',why using errcode='23514'; end if;
+ -- an executable row at INSERT exists only as a retry or redo of an attested parent bound to exactly this row
+ if not public.paperworld_contract_inert_status_v2(new.status) or new.engine is not null or new.spec is not null then
+  if c->'repository'<>'null'::jsonb and coalesce(c#>>'{provenance,basis}','')<>'luna_finding' then
+   foreach k in array array['retryOf','redoOf'] loop
+    continue when (jsonb_typeof(new.policy->k)='string'
+     and new.policy->>k ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') is not true;
+    parent:=(new.policy->>k)::uuid;
+    verified:=verified or public.paperworld_contract_attested_v2(parent,new.owner_id,new.thread_id,new.project_id,new.goal,c);
+   end loop;
+  end if;
+  if not verified then raise exception 'authority_contract_unverified' using errcode='23514'; end if;
  end if;
  return new;
 end $$;
@@ -253,6 +371,57 @@ end $function$;
 revoke all on function public.paperworld_v1_stage_routine_draft(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function public.paperworld_v1_stage_routine_draft(uuid,timestamptz) to service_role;
 
+-- 4b. Initiative standing (the A1.7 trigger, A1.8 review). A1.7 classified initiative work by policy.initiative only.
+-- The owner's redo of an initiative drops that metadata but inherits the ci_initiative contract, so an AUTOMATIC retry
+-- of that redo carried no initiative flag and was not held to initiatives_paused. Now a row is initiative work when its
+-- policy says so OR its (immutable, attested) contract's provenance is ci_initiative. The only exception is the owner's
+-- explicit redo itself: a row whose stored lineage is redoOf without retryOf, of a mission of the same owner, project and
+-- thread with exactly this contract (the owner decided it; A1.5). Its automatic retries carry retryOf and need the
+-- switch again. Lineage (initiative keys, retryOf, redoOf) stays immutable for every such row.
+create or replace function public.paperworld_initiative_standing_v1()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare p jsonb:=case when tg_op='UPDATE' then old.policy else new.policy end;
+declare ctrl jsonb;
+declare initiative boolean;
+begin
+ -- A1.8 review: ci_initiative provenance classifies the row, whatever its other policy keys say
+ initiative:=(p->'initiative'='true'::jsonb) is true
+  or (jsonb_typeof(p->'contract')='object' and p#>>'{contract,provenance,basis}'='ci_initiative') is true;
+ if tg_op='UPDATE' and (initiative or new.policy->'initiative'='true'::jsonb
+    or new.policy#>>'{contract,provenance,basis}'='ci_initiative') and
+    (new.policy->'initiative',new.policy->'initiativeKey',new.policy->'initiativeWorkflow',new.policy->'initiativeRun',
+     new.policy->'retryOf',new.policy->'redoOf',new.policy->'contract')
+    is distinct from
+    (old.policy->'initiative',old.policy->'initiativeKey',old.policy->'initiativeWorkflow',old.policy->'initiativeRun',
+     old.policy->'retryOf',old.policy->'redoOf',old.policy->'contract')
+ then raise exception 'initiative_lineage_immutable' using errcode='23514'; end if;
+ if not initiative then return new; end if;
+ if new.status not in ('planned','queued') then return new; end if;
+ -- in-flight transitions (queued, running, stopped) and same-status updates are not execution boundaries
+ if tg_op='UPDATE' and (old.status not in ('draft','planned') or old.status=new.status) then return new; end if;
+ -- the owner's explicit redo: classified by its STORED lineage, and only of the same owner's mission with this contract
+ if tg_op='UPDATE' and p ? 'redoOf' and not p ? 'retryOf' and (p->'initiative'='true'::jsonb) is not true
+  and jsonb_typeof(p->'contract')='object' and exists(select 1 from public.paperworld_autonomous_missions_v5 o
+   where o.id::text=p->>'redoOf' and o.owner_id=new.owner_id and o.project_id=new.project_id and o.thread_id=new.thread_id
+    and o.policy->'contract'=p->'contract') then return new; end if;
+ -- read as jsonb: a controller without the initiatives column (initiatives never installed) reads as paused
+ if new.status='queued' then
+  select to_jsonb(x) into ctrl from public.paperworld_autonomous_controller_v5 x where singleton for update;
+ else
+  select to_jsonb(x) into ctrl from public.paperworld_autonomous_controller_v5 x where singleton;
+ end if;
+ if (ctrl ? 'initiatives_paused' and ctrl->'initiatives_paused'='false'::jsonb and ctrl->>'engine'='v1'
+  and ctrl->'dispatch_enabled'='true'::jsonb and new.engine is not distinct from 'v1') is not true then
+  raise exception 'initiative_standing_revoked' using errcode='42501';
+ end if;
+ return new;
+end $$;
+revoke all on function public.paperworld_initiative_standing_v1() from public,anon,authenticated,service_role;
+drop trigger if exists paperworld_initiative_standing_v1 on public.paperworld_autonomous_missions_v5;
+create trigger paperworld_initiative_standing_v1
+ before insert or update on public.paperworld_autonomous_missions_v5
+ for each row execute function public.paperworld_initiative_standing_v1();
+
 -- 5. The switch as the server readers see it (service_role only). Readers treat any error as "active" (fail closed).
 create or replace function public.paperworld_v5_authority_cutover_state()
 returns jsonb language plpgsql stable security definer set search_path='' as $$
@@ -279,18 +448,11 @@ grant select on public.paperworld_authority_legacy_open_v1 to service_role;
 -- prerequisites (contracts flag on, A1.8 readers deployed) are in the runbook; the database cannot see them.
 create or replace function public.paperworld_authority_cutover_prerequisites_v1()
 returns text[] language plpgsql stable set search_path='' as $$
-declare missing text[]:='{}'; t text; probe uuid:='00000000-0000-4000-8000-000000000001';
+declare missing text[]; probe uuid:='00000000-0000-4000-8000-000000000001';
 begin
- foreach t in array array['paperworld_authority_cutover_v1','paperworld_execution_authority_v1','paperworld_execution_authority_v2',
-  'paperworld_execution_authority_v2_inherit','paperworld_initiative_standing_v1','paperworld_routine_standing_v1',
-  'paperworld_luna_task_guard_missions_v1'] loop
-  if not exists(select 1 from pg_trigger where tgrelid='public.paperworld_autonomous_missions_v5'::regclass
-   and tgname=t and tgenabled='O') then missing:=missing||('trigger:'||t); end if;
- end loop;
+ missing:=public.paperworld_authority_guards_intact_v1();
  if not exists(select 1 from pg_trigger where tgrelid='public.paperworld_authority_cutover_v1'::regclass
   and tgname='paperworld_authority_cutover_settings_v1' and tgenabled='O') then missing:=missing||'trigger:settings_protection'::text; end if;
- if exists(select 1 from pg_trigger where tgrelid='public.paperworld_autonomous_missions_v5'::regclass
-  and tgname='paperworld_execution_authority_v2_frozen') then missing:=missing||'v2_guard_frozen'::text; end if;
  if exists(select 1 from information_schema.columns where table_schema='public' and table_name='paperworld_autonomous_missions_v5'
   and column_name in ('authority_inserted_at','authority_era') and (column_default is not null or is_nullable='YES'))
   or (select count(*) from information_schema.columns where table_schema='public' and table_name='paperworld_autonomous_missions_v5'
@@ -346,4 +508,11 @@ begin
  return null;
 end $$;
 revoke all on function public.paperworld_authority_cutover_deactivate_v1() from public,anon,authenticated,service_role;
+-- Record the guard functions as installed now (see paperworld_authority_guards_intact_v1). Last, so every function
+-- of this file and of the files applied before it is recorded in its final form.
+delete from public.paperworld_authority_guard_digests_v1;
+insert into public.paperworld_authority_guard_digests_v1(fn,digest)
+ select fn,public.paperworld_authority_guard_digest_v1(to_regprocedure(fn))
+ from unnest(public.paperworld_authority_guard_functions_v1()) fn where to_regprocedure(fn) is not null;
+
 commit;
