@@ -26,6 +26,10 @@ const {parseIntent,routePrompt}=require('./matt-semantic-router.cjs');
 const {lunaMode,diagnosticKinds,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePlanPrompt,maintenancePlan}=require('./luna/execution.cjs');
 const {buildTaskPrompt}=require('./v5-task-planner.cjs');
 const {makeMattTaskIntake}=require('./v5-matt-task-intake.cjs');
+// Shared Autonomy A1.4: contract mode (deterministic narrowing) and contextual confirmation. Both off by default.
+const A1=require('./authority/a1-contracts.cjs');
+const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId}=require('./authority/owner-proposals.cjs');
+const {encode:encodeMattMessage}=require('../js/matt-history.js');
 const {createMattPersistence}=require('./matt-conversation-persistence.cjs');
 const {makeTeamHandoffLedger}=require('./team-handoff-ledger-v5.cjs');
 const {makeMattTeamSnapshot,teamSummary,asksAboutVillage}=require('./matt-team-snapshot.cjs');
@@ -95,12 +99,15 @@ function whoToAsk(message){
  return 'Δεν κατάλαβα σε ποιον να το δώσω. Πες μου για ποιο project είναι (Luna, Joey, Crow, James, Dave ή Mike) ή μίλα κατευθείαν μαζί τους από την «Ομάδα».';
 }
 function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence=null,fetcher=globalThis.fetch,
- handoffLedger=null,taskIntake=null,teamSnapshot=null,outcomeLedger=null,lunaOutcomes=null,
+ handoffLedger=null,taskIntake=null,teamSnapshot=null,outcomeLedger=null,lunaOutcomes=null,ownerProposals=null,
+ contracts=()=>A1.contractsEnabled(),
  budgetVerified=()=>process.env.PAPERWORLD_COPILOT_BUDGET_VERIFIED==='yes',
  diagnostics=stage=>console.warn('[PAPERWORLD director handoff]',stage),
  now=Date.now}={}){
  const runs=outcomeLedger||createOutcomeLedger({fetcher});
  const outcomes=lunaOutcomes||createLunaOutcomes({ledger:runs});
+ const proposals=ownerProposals||makeOwnerProposals({enabled:()=>A1.confirmationsEnabled(),
+  store:makeProposalStore({query:serviceQuery({fetcher})})});
  if(!oauth||typeof oauth.getLinkedToken!=='function'||typeof clientFactory!=='function')
   throw Error('Trusted dependencies required');
  const identity=guard||createSupabaseGuard({
@@ -142,6 +149,9 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    if(!await identity.ownsThread({threadId:data.threadId,ownerId,
      agentId:'matt',token:bearer.slice(7)}))return deny(404,'thread_not_found');
   }catch(_){return deny(401,'unauthorized')}
+  // A1.4: every accepted owner message of Matt's thread takes its place in the thread FIRST, before any early return
+  // (status questions included), so a later short confirmation can only answer the reply that directly preceded it.
+  await proposals.turn({ownerId,threadId:data.threadId,requestId:data.requestId});
   // An authenticated read of the real team ledger is not a paid AI request.
   // Handle clearly phrased status questions before requiring Copilot or OAuth.
   if((data.targetDirector??'auto')==='auto'&&asksAboutVillage(data.message)){
@@ -207,9 +217,19 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    }
    // routeAction: Matt's existing routing result (no extra model call); the explicit task context for Luna Skills.
    let route,workProposal=null,taskRequested=false,consult=null,routeAction=null;
-   const routeMethod=data.targetDirector&&data.targetDirector!=='auto'?
+   // A1.4: a short confirmation of the proposal a Director made in this thread (server-issued, single use) goes to
+   // that Director with the proposal's stored decision, without a routing turn. Anything else closes open proposals.
+   let confirmation=null;
+   try{
+    const selected=data.targetDirector&&data.targetDirector!=='auto'?data.targetDirector:null;
+    const r=await proposals.resolve({ownerId,threadId:data.threadId,directorId:selected,requestId:data.requestId,text:data.message});
+    if(r.state==='confirmed')confirmation=r.proposal;
+   }catch(_){confirmation=null}
+   const routeMethod=confirmation?'owner_confirmation':data.targetDirector&&data.targetDirector!=='auto'?
     'owner_selected':'ai_semantic';
-   if(routeMethod==='owner_selected'){
+   if(confirmation){
+    route=confirmation.directorId;taskRequested=true;routeAction='build';
+   }else if(routeMethod==='owner_selected'){
     // Human-selected target is already server allowlisted. AI must not be
     // permitted to override the owner's intentional project choice.
     route=data.targetDirector;
@@ -277,10 +297,16 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    }
    const memoryPrompt=formatDirectorMemory(memory)+consultPrompt;
    const isLuna=route==='listening-director';
-   const mode=isLuna?lunaMode(data.message):null;
+   // A1.4 (contracts on): the deterministic intent narrows the A0 mode before any model turn. Off: unchanged.
+   const readMode=(message,directorId)=>{
+    if(contracts()!==true)return lunaMode(message);
+    try{return A1.effectiveMode(message,{directorId,requestId:data.requestId,routed:directorId!=='listening-director'})}
+    catch(_){return lunaMode(message)}
+   };
+   const mode=isLuna?(confirmation?'code_change':readMode(data.message,route)):null;
    // A0: Joey's explicit repair requests ("investigate why it freezes and fix it") reach the Developer even when
    // the router chose investigate; repository-wide restrictions and diagnostics never do.
-   const joeyMode=route==='pokemon-director'?lunaMode(data.message):null;
+   const joeyMode=route==='pokemon-director'?(confirmation?'code_change':readMode(data.message,route)):null;
    const investigationInput={ownerId,threadId:data.threadId,requestId:data.requestId,
     message:data.message.trim(),token:bearer.slice(7)};
    const mayReuseReport=mode==='conversation'||diagnosticKinds(data.message).length>0;
@@ -288,6 +314,14 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const wantsTask=isLuna?(mode==='code_change')||
     mode==='maintenance':joeyMode!=='read_only'&&(taskRequested||joeyMode==='code_change');
    const mayPlan=wantsTask&&await codingIntake.available();
+   // A confirmed proposal that cannot start now is reported as such, without further model turns.
+   if(confirmation&&!mayPlan){
+    const message='Δεν ξεκίνησε εργασία κώδικα: ο Developer δεν είναι διαθέσιμος αυτή τη στιγμή.';
+    let persisted=false;
+    try{persisted=await history.save({threadId:data.threadId,ownerId,requestId:data.requestId,director:route,text:message})===true}catch(_){}
+    return {status:200,body:{executed:true,delegated:true,directorId:route,content:message,aiTurns,requestId:data.requestId,
+     routeMethod,routeStatus:'selected',execution:'analysis_only',persisted,workProposal:null,confirmedProposal:confirmation.id}};
+   }
    const research=isLuna&&mode!=='code_change'&&!mayPlan?((mayReuseReport?await readyInvestigation(codingIntake,investigationInput):null)||
     (mode==='read_only'||mode==='maintenance'?
      await investigate(codingIntake,{...investigationInput,source}):null)):null;
@@ -297,13 +331,15 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    if(mayPlan){
     stage='task_spec';
     const specLuna=route==='listening-director'?lunaSkills('task-planning',{task:'build'}):null;
+    // A confirmed proposal: the brief is the proposal the owner confirmed (never "yes" alone).
+    const brief=confirmation?confirmation.goal:data.message;
     const specPrompt=buildTaskPrompt({
-     message:data.message,directorId:route,memory:memoryPrompt,
+     message:brief,directorId:route,memory:memoryPrompt,
      luna:specLuna
     })+(mode==='maintenance'?maintenancePlanPrompt(source):'');
     // L15: Luna's task specification is her own run (only when the route is Luna; Joey is not recorded here).
     const planRun=specLuna?outcomes.begin({ownerId,surface:'task-planning',requestKey:data.requestId,model,prompt:specPrompt,
-     brief:data.message,luna:specLuna}):null;
+     brief,luna:specLuna}):null;
     lunaRunRef=planRun;
     let specOutput;
     try{specOutput=await turn(route,specPrompt,planRun?.enabled?planRun:null)}
@@ -315,7 +351,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     stage='task_plan_queue';
     const task=await codingIntake.submit({
      ownerId,threadId:data.threadId,requestId:data.requestId,
-     directorId:route,message:data.message,modelOutput:specOutput,source,token:bearer.slice(7)
+     directorId:route,message:brief,request:data.message,modelOutput:specOutput,source,token:bearer.slice(7),
+     ...(confirmation?{confirmation}:{})
     });
     if(!task.missionId)
      throw Error('task_intake_not_ready');
@@ -336,7 +373,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
      taskMission:{id:task.missionId,projectId:task.projectId,
       title:task.title,status:task.state,mode:task.mode},workProposal:null,
      persisted,handoffStored:false,
-     memory:{projectId:memory.projectId,included:memory.included},consulted}};
+     memory:{projectId:memory.projectId,included:memory.included},consulted,
+     ...(confirmation?{confirmedProposal:confirmation.id}:{})}};
    }
    // Only project-matching context reaches a Director; never mix projects.
    const sameProject=conversation?.activeDirector===route;
@@ -372,7 +410,18 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // For Crow, its own response is the source of truth. A second Matt
    // paraphrase can misstate whether Crow worked, confuse Director names or
    // truncate a structured song. Do not surface that paraphrase to the owner.
-   const final=research?summary+'\n\n'+missionAcknowledgement(research):summary;
+   let final=research?summary+'\n\n'+missionAcknowledgement(research):summary;
+   // A1.4: an offered code change (no code work started in this turn) becomes a server-issued proposal, stated by
+   // the server under the reply. The decision comes from the owner's request, never from the reply.
+   let proposal=null;const plain=final;
+   if(['listening-director','pokemon-director'].includes(route)){
+    try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
+     source:data.message,reply:final,available:()=>codingIntake.available()})}catch(_){proposal=null}
+    // A1.4: the notice is added only once the proposal bound to exactly the stored message is published; the
+    // proposal becomes confirmable only after that message is saved. Any failure leaves a truthful reply.
+    const offered=await proposals.offer(proposal,final,text=>encodeMattMessage(route,text));
+    proposal=offered.proposal;final=offered.text;
+   }
    const userFacing=route==='studio-director'?report:final;
    stage='persist_verified_matt_reply';
    const persisted=await history.save({threadId:data.threadId,ownerId,
@@ -382,17 +431,22 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    crowRun?.link({messageId:data.requestId,persisted:persisted===true});
    // The ledger links the displayed text to its actual author, including Luna's verbatim review in Matt's thread.
    lunaRun?.link({messageId:data.requestId,persisted:persisted===true,...(review?{reviewThread:'delegation'}:{})});
+   // A1.4: armed only now that exactly this reply is stored; a failed save withdraws it.
+   const concluded=await proposals.conclude({proposal,persisted,reply:plain,text:userFacing,
+    saveCorrection:text=>history.save({threadId:data.threadId,ownerId,requestId:correctionId(data.requestId),director:route,text})});
+   proposal=concluded.proposal;const shown=concluded.text;
    if(review&&persisted)investigationReviewed(codingIntake,{ownerId,threadId:data.threadId,task:research});
    // A verified Matt → Director handoff is recorded separately from Worker execution.
    // Ledger failure never fabricates success or blocks an already completed chat.
    let handoffStored=false;
    try{handoffStored=await teamLedger.record({ownerId,threadId:data.threadId,
     requestId:data.requestId,message:data.message,directorId:route,
-    workProposal,report:userFacing})===true}catch(_){/* optional handoff availability */}
+    workProposal,report:shown})===true}catch(_){/* optional handoff availability */}
    return {status:200,body:{executed:true,delegated:true,
     directorId:route,directorName:director.name,directorReport:report,
-    content:userFacing,aiTurns,requestId:data.requestId,
+    content:shown,aiTurns,requestId:data.requestId,
     routeMethod,routeStatus:'selected',workProposal,
+    ...(proposal?{proposal:{id:proposal.id,directorId:proposal.directorId}}:{}),
     execution:research?'read_only':'analysis_only',persisted,handoffStored,
     ...(research?.missionId?{taskMission:{id:research.missionId,title:research.title,
      projectId:'listening',mode:research.mode,status:research.state}}:{}),

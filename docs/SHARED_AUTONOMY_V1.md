@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3 implemented (inert; A1.3 SQL not applied); A1.4+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 implemented behind flags (off); A1.5+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -516,13 +516,14 @@ intake decides for Luna and Joey only.
 
 **Rollback.** Readers fall back to A0's `policy.authority`. The contract tables stay inert.
 
-### A1.3 — Database Authority Protection (implemented; SQL not applied)
+### A1.3 — Database Authority Protection (installed in production)
 
 **Guiding principle (owner, 2026-12-04).** The owner defines objectives. Directors own execution, investigation,
 coordination and verification. The database guard exists so that this division can grow safely: whatever a Director,
 a writer or a model does, a stored contract can never hold more than the owner's decision and the registry allow.
 
-**What it adds** (two SQL files, not applied; nothing in production writes a contract yet):
+**What it adds** (two SQL files, installed in production by the owner with A1.3.1; nothing in production writes a
+contract yet):
 - `sql/paperworld_capability_registry_v1.sql`: the Capability Registry in SQL (capabilities, Directors, grants,
   registry version). The seed is generated from the reviewed JS registry by `scripts/capability-registry-sql.cjs`
   and parity-tested; nobody edits it by hand. Authenticated users can read it; nobody can write it through the API; a
@@ -595,8 +596,8 @@ bound is computed from the deterministic intent in JS (`buildContract`), never r
 - The Phase 5 routine integration also applies both files: routine missions without contracts are unchanged.
 - Mutations: 21 of the first guard and 25 of the review safeguards, all caught.
 
-**Rollout (owner, later; not now).** Apply `paperworld_capability_registry_v1.sql`, then
-`paperworld_execution_authority_v2.sql`. Nothing changes until A1.4 writers emit `policy.contract`. A1.4 writers insert
+**Rollout (done).** The owner applied `paperworld_capability_registry_v1.sql`, then
+`paperworld_execution_authority_v2.sql` (with A1.3.1), in production. Nothing changes until A1.4 writers emit `policy.contract`. A1.4 writers insert
 contract missions as drafts, run `verifyBinding`, call `paperworld_execution_contract_attest_v2` (routines after their
 slot exists), and only then plan or queue.
 
@@ -645,6 +646,40 @@ byte-identical, rows without a contract unchanged.
   replaced after planning; retries with another goal or thread; contractless retries and redos under the guard and
   the freeze; non-v4 retry ids), the real retry and redo writer shapes against PostgreSQL, and 45 guard mutations, all
   caught.
+
+### A1.4 — Director integration (implemented behind flags, all off; its SQL not applied, nothing deployed)
+
+- **Writers.** Luna and Joey owner messages through direct chat and Matt delegation, and Luna's read-only
+  investigations, dual-write `policy.authority` (v1, still the enforced field) and `policy.contract` (v2). Flow: draft
+  insert, `verifyBinding` against the row the server read back and the authenticated owner request, the database
+  attestation, then `plan_task` / `queue_task`. Any refusal leaves an inert draft.
+- **Narrowing, never widening.** The A0 decision is narrowed by the deterministic intent: project discovery
+  (Reflections) never writes; a maintenance check whose planner names no fault is a read-only investigation. Model
+  output (specs, replies, offers) never changes the decision.
+- **Contextual confirmation (Self benchmark).** A proposal is issued by the server only when a Director's reply offers
+  a code change and no work started; its decision is computed from the source request (code change on the Director's
+  project, exactly the request's protected paths and no-merge). No proposal for repository-wide or unresolved
+  restrictions or discovery. It is bound to owner, thread, Director and source request, expires after 30 minutes, is
+  superseded by a newer one, and is consumed once by a pure confirmation as the very next message. The confirming
+  request is the new provenance; `policy.confirmation` records the proposal. Through Matt, a confirmation goes to the
+  proposing Director with no routing turn.
+- **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
+  `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
+- **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.
+- **Review of #390.** A proposal is confirmable only after its exact reply is stored (SHA-256 bound, armed by the
+  database), and only by the very next owner turn of its thread: every Matt and Director path records its turn first,
+  and the database refuses a confirmation after any other turn, agent message or owner message (concurrency and
+  delayed issuance included). Confirmed missions are bound by a trigger to the consumed proposal and its goal; replays
+  must match the exact stored contract. Diagnostic report retrieval and workflow runs are separate permissions,
+  enforced in `paperworld-luna-health` and `sql/paperworld_diagnostic_capability_v1.sql`. Retries, redo and CI
+  initiatives are tested with contract missions.
+- **Final review of #390.** The owner is never told that "yes" starts work unless it does: the notice is added only
+  after the proposal bound to exactly that reply is published; a failed save withdraws it and the reply carries no
+  notice; if the database refuses to arm it after the save, it is withdrawn and a correction is shown and stored as the
+  next message of the thread (stable id derived from the request id). The confirmation trigger and the diagnostic
+  permission fail closed on SQL NULL (empty, null, partial or mistyped records; missing or JSON-null fields).
+- **Deployment and activation.** Exact dependencies and order: "A1.4 deployment and activation runbook" in
+  `SHARED_AUTONOMY_A1_PLAN.md`. All flags stay off until retry/redo compatibility is verified.
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 

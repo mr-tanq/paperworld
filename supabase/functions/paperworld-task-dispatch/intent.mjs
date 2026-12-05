@@ -352,3 +352,43 @@ export function narrowDecision(decision,intent,reconciled=null){
  NARROWED.set(result,intent);
  return result;
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Shared Autonomy A1.4. Two more deterministic, server-side readers. Neither reads model output; both only narrow or
+// repeat a decision the owner already made.
+//
+// 1. A maintenance check whose planner named no concrete fault becomes a read-only investigation (A0 behaviour since
+//    L18). The stored decision must say so: a maintenance decision narrowed to read_only, without writes or finding,
+//    paired only with the intent of the same request. Any other mode is refused.
+export function narrowToInvestigation(decision,intent){
+ if(!isIssued(intent))fail('intent_not_issued');
+ if(!isObject(decision)||decision.mode!=='maintenance'||intent.action!=='check')fail('narrowing_not_maintenance');
+ // the narrowed decision never writes, so a discovery purpose is no obstacle here (as in narrowDecision)
+ const why=decisionMismatch(intent,{...decision,writes:false});
+ if(why)fail(why);
+ const narrowed={...decision,mode:'read_only',writes:false};
+ delete narrowed.finding;
+ const result=Object.freeze({...narrowed,protectedPaths:Object.freeze([...decision.protectedPaths])});
+ NARROWED.set(result,intent);
+ return result;
+}
+// 2. The owner's short confirmation ("yes", "ναι") of a SERVER-ISSUED proposal (server/authority/owner-proposals.cjs).
+//    The confirmation text itself says nothing about scope, so the intent is read from the proposal the server stored
+//    and showed: its decision (a code change on the Director's own project, with exactly the restrictions of the owner
+//    request it came from) and the id of the CONFIRMING request. It can never be wider than the stored proposal: the
+//    decision must be an owner-message code change without unresolved restrictions, and the intent carries its
+//    restrictions verbatim.
+export function confirmationIntent(decision,{directorId,requestId}={}){
+ const d=registryDirector(directorId);
+ if(!d)fail('director_unknown');
+ if(typeof requestId!=='string'||!UUID.test(requestId))fail('request_invalid');
+ if(!isObject(decision)||decision.v!==1||decision.mode!=='code_change'||decision.writes!==true||decision.basis!=='owner_message'||
+  !Array.isArray(decision.protectedPaths)||decision.protectedPaths.some(p=>typeof p!=='string')||
+  (decision.noMerge!==undefined&&decision.noMerge!==true)||decision.finding!==undefined)fail('confirmation_decision_invalid');
+ const intent=deepFreeze({v:INTENT_VERSION,registry:REGISTRY_VERSION,director:d.id,request:requestId.toLowerCase(),
+  action:'change',purpose:'change',
+  restrictions:{repository:false,paths:[...decision.protectedPaths].sort(),noMerge:decision.noMerge===true,unresolved:[]},
+  evidence:[],gaps:[]});
+ ISSUED.add(intent);
+ return intent;
+}

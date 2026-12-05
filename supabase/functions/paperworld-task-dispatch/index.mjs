@@ -524,7 +524,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    console.error(JSON.stringify({event:'dispatch_error',code:String(err?.message||'unknown').slice(0,80)}));
    return respond(503,{error:'v1_dispatch_requires_reconciliation'})}
  }
- return Object.freeze({handle,processOnce,processBatch});
+ return Object.freeze({handle,processOnce,processBatch,queueRetry});
 }
 export {createTaskDispatcher};
 if(typeof Deno!=='undefined'&&typeof Deno.serve==='function'){

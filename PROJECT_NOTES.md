@@ -2157,7 +2157,7 @@ Findings:
     multi-stage projects);
   - the fixtures are paraphrased and contain no private owner text.
 
-**Shared Autonomy A1.3: Database Authority Protection (implemented; SQL not applied).**
+**Shared Autonomy A1.3: Database Authority Protection (implemented; SQL installed in production).**
 - `sql/paperworld_capability_registry_v1.sql`: the registry in SQL, generated from the JS registry by
   `scripts/capability-registry-sql.cjs` (`--check` in CI). Read-only for authenticated users, no API writes.
 - `sql/paperworld_execution_authority_v2.sql`: a second trigger beside A0's (A0's file is byte-identical and runs
@@ -2168,7 +2168,8 @@ Findings:
 - Tests: PostgreSQL integration (`tests/sql/paperworld-execution-authority-v2.sql`), JS↔SQL integration
   (`tests/integration/authority-contract-postgres.cjs`), offline parity (`tests/a1-sql-authority.test.cjs`), Phase 5
   routines with both files applied; 46 guard mutations caught (21 + 25 after review).
-- Nothing applied or deployed. Rows without a contract (all rows today) are untouched.
+- The owner has installed both files in production (registry, then v2). Rows without a contract (all rows today)
+  are untouched; nothing writes a contract until A1.4 is activated.
 - Review of PR #388 (ac2df4a), fixed before merge:
   - provenance checks fail closed on SQL NULL (a CI contract with no initiative fields was accepted; reproduced, fixed,
     regression-tested); disabled routines, missing fields and mismatched CI runs/workflows are refused;
@@ -2185,7 +2186,7 @@ Findings:
   Before Structured Intent activates, a confirmation must authorize exactly that proposal: server-issued proposal id,
   bound to owner, thread, Director, source request and decision, with expiry, single use, never wider.
 
-**Shared Autonomy A1.3.1: Final authority hardening (implemented; SQL not applied).**
+**Shared Autonomy A1.3.1: Final authority hardening (implemented; SQL installed in production).**
 - Freeze: a retry or redo that omits its contract parent's contract is refused after rollback (and by the full guard).
 - Attestations bound to goal (SHA-256), thread, project and source request; the goal of a contract row is immutable;
   retries and redos keep goal and thread; unbound or mismatching attestations authorize nothing.
@@ -2193,4 +2194,59 @@ Findings:
 - Adversarial PostgreSQL tests, writer shapes against PostgreSQL, 45 mutations caught. A0 byte-identical.
 - Roadmap: a future Creative Studio inside the Director Factory (shared visual identity, reference assets, autonomous
   asset generation, validation, integration through the Factory PR; no paid API without the owner's budget).
-- Not applied, not deployed; A1.4 not started.
+- Installed in production with A1.3 (v2 applied with the binding columns). Inert until A1.4 writers are activated.
+
+**Shared Autonomy A1.4: Director integration (implemented behind flags, all off; A1.4 SQL not applied, not deployed).**
+- Luna and Joey owner messages (direct chat, Matt delegation, Luna's read-only investigations) dual-write
+  `policy.authority` (v1, still enforced) and `policy.contract` (v2). A contract mission is inserted as a draft, the
+  server checks the row it read back against the authenticated owner and the exact request id (`verifyBinding`), the
+  database attests it (`paperworld_execution_contract_attest_v2`), and only then it is planned and queued.
+- Discovery requests (Reflections) never write; maintenance checks without a named fault stay read-only investigations.
+- Self benchmark: when a Director offers a code change and no work started, the server issues a proposal (random id,
+  owner, thread, Director, source request, exact decision computed by the server, 30-minute expiry). Only a pure
+  confirmation as the very next message ("ναι", "yes, go ahead", "κάν' το") consumes it once; a decline or any other
+  message closes it. The owner never has to repeat the instruction; owner restrictions (protected paths, no merge) are
+  carried; model output never widens the decision. Replaying the same confirmation request never makes a second task.
+- Flags, all off by default: `PAPERWORLD_A1_CONTRACTS=on`, then `PAPERWORLD_A1_CONFIRMATIONS=on` (needs
+  `sql/paperworld_owner_proposals_v1.sql`). Semantic activation (model intent reader) stays OFF.
+- Routines, retries, redo and legacy execution unchanged (A1.5+). Budgets unchanged; no new model call.
+- Tests: 13 offline unit tests, 12 real-PostgreSQL tests (EN/EL/Greeklish, Matt, Reflections, Self follow-up,
+  ambiguous/late/declined, unauthorized execution, cross-request/thread/Director/owner replay, model widening).
+- Review of #390 (fixed before merge):
+  - a proposal is inserted 'pending' with the SHA-256 of the exact reply; the database arms it only after that reply
+    is stored as the source request's agent message and no later turn or message exists (failed save: withdrawn);
+  - next-message semantics on every path: Matt and Luna/Joey chats record each owner request as a turn first (early
+    returns included); the database consumes only for the turn directly after the source, while it is the latest,
+    with no agent message and no other owner message after the reply (concurrent and delayed requests refused);
+  - the database sets the 30-minute lifetime; the service role has no UPDATE (state changes only via functions);
+  - a confirmed mission carries {proposalId, sourceRequestId, goalSha256}; a trigger binds it to the consumed proposal
+    (request, goal, decision, project), the server re-reads the proposal before attesting, and replays must match the
+    exact stored authority, contract and confirmation;
+  - diagnostics: a contract investigation names its mission; paperworld-luna-health and
+    sql/paperworld_diagnostic_capability_v1.sql allow reading a report for read_report and a new workflow run only
+    for run (paperworld_luna_diagnostic_claim_v2 re-checks before the dispatch);
+  - retries, redo and CI initiatives tested with contract missions; the CI initiative no longer copies an owner's
+    contract or confirmation.
+- Final review of #390 (8bf2839), fixed before merge:
+  - the notice ("Αν απαντήσεις «ναι»…") is truthful: it is added only after the proposal bound to exactly that reply
+    is published (publication fails: no notice); a failed save withdraws the proposal and the reply has no notice; if
+    the database refuses to arm it after the save, it is withdrawn, and a correction (`PROPOSAL_INACTIVE`) is shown
+    live and stored as the next agent message (id derived from the request id). Direct chat and Matt; real-PostgreSQL
+    regression tests for all three failures, plus unit tests; 4 mutations caught;
+  - the confirmation trigger and `paperworld_luna_diagnostic_permission_v1` fail closed on SQL NULL (empty, JSON-null,
+    partial or mistyped confirmation records; NULL kind; missing or JSON-null mission fields); both holes reproduced
+    against the previous SQL and regression-tested. A retry/redo carrying a confirmation needs an existing parent of
+    the same owner; retries without one are unchanged.
+- Production state: A1.3 and A1.3.1 SQL are installed in production. The A1.4 SQL is not applied, nothing is
+  deployed, all flags are off.
+- Deployment dependencies and activation order (owner only): the runbook "A1.4 deployment and activation runbook" in
+  docs/SHARED_AUTONOMY_A1_PLAN.md. In short:
+  1. prerequisites already in production: missions v5, agent messages, A0 v1 guard, A1.3/A1.3.1 registry and v2
+     guard, paperworld_luna_execution_v1 (claim v1);
+  2. SQL: sql/paperworld_owner_proposals_v1.sql, then sql/paperworld_diagnostic_capability_v1.sql (inert, flags off);
+  3. deploy paperworld-watch and paperworld-luna-health (paperworld-task-dispatch optional: no behaviour change), then
+     Render, all with flags off;
+  4. gate: every flag stays off until retry/redo compatibility for contract missions is verified (A1.5 review);
+  5. PAPERWORLD_A1_CONTRACTS=on on Render first, then on paperworld-luna-health (the reverse order breaks diagnostics
+     with mission_required);
+  6. PAPERWORLD_A1_CONFIRMATIONS=on on Render. Rollback: unset in reverse order.
