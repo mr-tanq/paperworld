@@ -2,17 +2,17 @@
  * AI output is untrusted; only registry policies can grant project permissions.
  */
 'use strict';
-const REGISTRY=Object.freeze({
- listening:Object.freeze({director:'listening-director',repo:'mr-tanq/concerts',
-  paths:Object.freeze(['js/','css/','scripts/','tests/','workers/','server/']),
-  testIds:Object.freeze(['festival_revisit','festival_discovery','identity_profile','setlist_resolver']),
-  // Where this repository keeps its tests: always allowed, so a Developer who
-  // adds a test next to the fix is never stopped as "out of scope".
-  testPaths:Object.freeze(['scripts/','tests/'])}),
- pokemon:Object.freeze({director:'pokemon-director',repo:'mr-tanq/pokemon-echoes',
-  paths:Object.freeze(['scripts/','scenes/','tests/']),
-  testIds:Object.freeze(['godot_smoke','battle_damage']),testPaths:Object.freeze(['tests/'])})
-});
+// A1.R1: the coding-task registry is DERIVED from the shared Capability Registry (repository, Director, allowed paths,
+// test ids, test paths and the file limit), in the same shape and key order this file held before the migration
+// (pinned by tests/fixtures/a1-r1-engine-lists.json). Test paths are where a repository keeps its tests: always allowed,
+// so a Developer who adds a test next to the fix is never stopped as "out of scope".
+const {ENGINE_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const REGISTRY=Object.freeze(Object.fromEntries(ENGINE_VIEWS.engineProjectIds.map(id=>{
+ const p=ENGINE_VIEWS.engineProjects[id];
+ return [id,Object.freeze({director:p.director,repo:p.repository,paths:p.allowedPaths,testIds:p.testIds,testPaths:p.testPaths})];
+})));
+// Every engine project shares one file limit (the database enforces the same bound); a registry change cannot raise it.
+const MAX_FILES=Math.min(10,...ENGINE_VIEWS.engineProjectIds.map(id=>ENGINE_VIEWS.engineProjects[id].maxFiles));
 const forbidden=['.github/','.paperworld/','node_modules/','addons/','assets/'];
 function safePath(p){return typeof p==='string'&&p.length<160&&p.length>1&&
  !p.startsWith('/')&&!p.includes('\\')&&!p.split('/').includes('..')&&
@@ -32,7 +32,7 @@ function normalizedSpec(input,{projectId,directorId}={}){
   throw Error('unexpected_spec_field');
  const short=(s,n)=>typeof s==='string'&&s.trim().length>0&&s.trim().length<=n;
  if(!short(input.title,120)||!short(input.summary,800))throw Error('invalid_task_text');
- if(!Number.isInteger(input.maxFiles)||input.maxFiles<1||input.maxFiles>10)
+ if(!Number.isInteger(input.maxFiles)||input.maxFiles<1||input.maxFiles>MAX_FILES)
   throw Error('unsafe_file_count');
  const stringList=(items,min,max,len)=>Array.isArray(items)&&items.length>=min&&
   items.length<=max&&items.every(x=>short(x,len))&&
@@ -52,4 +52,4 @@ function normalizedSpec(input,{projectId,directorId}={}){
   maxFiles:input.maxFiles,
   noAutoMerge:true,noAutoDeploy:true});
 }
-module.exports=Object.freeze({REGISTRY,normalizedSpec,safePath,withTestPaths});
+module.exports=Object.freeze({REGISTRY,MAX_FILES,normalizedSpec,safePath,withTestPaths});

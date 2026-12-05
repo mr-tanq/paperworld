@@ -9,6 +9,8 @@ import {taskWritesAllowed,STEP_CAPABILITY,legacyDescendantAllowed,hasContract} f
 import {inheritPolicy,sameMissionRow,resumableMission} from './authority-contract.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
+// A1.R1: the engine project list (failed-task sweep) is derived from the shared Capability Registry.
+import {isEngineProject} from './capability-registry.mjs';
 // A1.7: the boundaries a mission must keep come from its owner authority (A0) or, for rows written by a trusted
 // source (CI initiative, routine), from its v2 contract. Rows with neither keep the pre-A1.7 reading (none).
 export function ownerScope(mission){
@@ -296,7 +298,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    updated_at:'gte.'+new Date(clock()-48*3600e3).toISOString(),order:'updated_at.desc',limit:'5'}));
   let queued=0;
   for(const m of Array.isArray(rows)?rows:[]){
-   if(retryDepth(m)>=2||!['listening','pokemon'].includes(m.project_id))continue;
+   if(retryDepth(m)>=2||!isEngineProject(m.project_id))continue;
    const r=await queueRetry(m,m.last_error);if(r.state==='retry_queued')queued++;
   }
   return queued;

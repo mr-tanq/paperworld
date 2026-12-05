@@ -1,5 +1,8 @@
 /* Paperworld Task Engine v1 trusted project registry.
  * This file—not model output—defines repository, test and path authority.
+ * A1.R1: the shared Capability Registry reads its engine projects from here, and every engine project
+ * list (the autonomous policy, the task spec, github.mjs, the mission API redo and the dispatcher) is derived from the
+ * registry. supabase/functions/paperworld-watch/projects.mjs is a byte-identical copy (deployed with that function).
  */
 const REGISTRY=Object.freeze({
  listening:Object.freeze({
@@ -8,6 +11,8 @@ const REGISTRY=Object.freeze({
   workflowBlob:'5ef7f441cd5d4efc71ab715d7616360d8f78d1b9',
   allowedPaths:Object.freeze(['js/','css/','scripts/','tests/','workers/','server/']),
   testIds:Object.freeze(['festival_revisit','festival_discovery','identity_profile','setlist_resolver']),
+  // where the repository keeps its tests (inside allowedPaths): always allowed in a task spec (v5-task-spec.cjs)
+  testPaths:Object.freeze(['scripts/','tests/']),
   maxFiles:10
  }),
  pokemon:Object.freeze({
@@ -15,7 +20,7 @@ const REGISTRY=Object.freeze({
   workflow:'paperworld-verify.yml',
   workflowBlob:'5ef7f441cd5d4efc71ab715d7616360d8f78d1b9',
   allowedPaths:Object.freeze(['scripts/','scenes/','tests/']),
-  testIds:Object.freeze(['godot_smoke','battle_damage']),maxFiles:10
+  testIds:Object.freeze(['godot_smoke','battle_damage']),testPaths:Object.freeze(['tests/']),maxFiles:10
  })
 });
 function taskProject(id){if(!Object.hasOwn(REGISTRY,id))throw Error('project_not_enabled');return REGISTRY[id]}

@@ -1,0 +1,135 @@
+{
+ "policyProjects": {
+  "listening": {
+   "director": "listening-director",
+   "role": "Luna",
+   "output": "draft_pr",
+   "allowed": [
+    "plan",
+    "read_repo",
+    "write_branch",
+    "run_tests",
+    "draft_pr"
+   ],
+   "repository": "mr-tanq/concerts"
+  },
+  "pokemon": {
+   "director": "pokemon-director",
+   "role": "Joey",
+   "output": "draft_pr",
+   "allowed": [
+    "plan",
+    "read_repo",
+    "write_branch",
+    "run_tests",
+    "draft_pr"
+   ],
+   "repository": "mr-tanq/pokemon-echoes"
+  },
+  "studio": {
+   "director": "studio-director",
+   "role": "Crow",
+   "output": "private_draft",
+   "allowed": [
+    "plan",
+    "draft_lyrics",
+    "draft_brief",
+    "research_public"
+   ],
+   "repository": null
+  },
+  "wellbeing": {
+   "director": "wellbeing-director",
+   "role": "Dave",
+   "output": "private_draft",
+   "allowed": [
+    "plan",
+    "draft_plan",
+    "research_public"
+   ],
+   "repository": null
+  }
+ },
+ "policyRestricted": [
+  "merge",
+  "deploy",
+  "publish",
+  "send_email",
+  "send_message",
+  "external_health_data",
+  "paid_suno",
+  "purchase",
+  "unlimited_ai",
+  "run_untrusted_code_with_secrets"
+ ],
+ "taskSpecRegistry": {
+  "listening": {
+   "director": "listening-director",
+   "repo": "mr-tanq/concerts",
+   "paths": [
+    "js/",
+    "css/",
+    "scripts/",
+    "tests/",
+    "workers/",
+    "server/"
+   ],
+   "testIds": [
+    "festival_revisit",
+    "festival_discovery",
+    "identity_profile",
+    "setlist_resolver"
+   ],
+   "testPaths": [
+    "scripts/",
+    "tests/"
+   ]
+  },
+  "pokemon": {
+   "director": "pokemon-director",
+   "repo": "mr-tanq/pokemon-echoes",
+   "paths": [
+    "scripts/",
+    "scenes/",
+    "tests/"
+   ],
+   "testIds": [
+    "godot_smoke",
+    "battle_damage"
+   ],
+   "testPaths": [
+    "tests/"
+   ]
+  }
+ },
+ "githubProjects": {
+  "pokemon": {
+   "repo": "mr-tanq/pokemon-echoes"
+  },
+  "listening": {
+   "repo": "mr-tanq/concerts"
+  }
+ },
+ "redoAllowlist": [
+  "listening",
+  "pokemon"
+ ],
+ "sweepAllowlist": [
+  "listening",
+  "pokemon"
+ ],
+ "trustedRoutineProjects": [
+  "listening",
+  "pokemon"
+ ],
+ "linkedIssueRepositories": "mr-tanq/(?:pokemon-echoes|concerts)",
+ "taskSpecMaxFiles": 10,
+ "missionDraftDirectors": {
+  "listening": "listening-director",
+  "pokemon": "pokemon-director"
+ },
+ "missionPrivateDirectors": {
+  "studio": "studio-director",
+  "wellbeing": "wellbeing-director"
+ }
+}

@@ -2406,3 +2406,19 @@ routine acceptance (the next due slot on a coding project) is still pending.
   writer could otherwise send its own era). (2) Initiative standing classifies by `ci_initiative` contract provenance;
   only the owner's redo itself (redoOf without retryOf, same owner/project/thread/contract) is exempt; the dispatcher's
   early answer matches. Real PostgreSQL regressions for both; rollback restores the A1.7 standing guard byte for byte.
+
+**Shared Autonomy A1.R1: registry consumers, engine project lists (implemented; no SQL, nothing deployed or activated).**
+- Production context at start: A1.8 merged and installed, Render live on 3516478, cut-over inactive, 29 open legacy
+  records (untouched; A1.9 stays gated on activation and legacy drain).
+- `capability-registry.mjs` derives the engine lists once (`ENGINE_VIEWS`, `isEngineProject`, `engineProject`);
+  `build()` is pure and checks the engine project shape; `projects.mjs` (both byte-identical copies) gained `testPaths`.
+- Migrated, behaviour unchanged: `v5-autonomous-policy.cjs` `PROJECTS`/`RESTRICTED`, `v5-task-spec.cjs` `REGISTRY` and
+  file limit (`MAX_FILES`, capped at 10), `github.mjs` `PROJECTS` and linked-issue repository pattern, mission API redo
+  allowlist and both draft Director maps, dispatcher failed-task sweep, `trustedRoutine` project list. Permissions,
+  repository boundaries and budgets are the same values, now from one source.
+- Tests: `tests/a1-r1-registry-consumers.test.cjs` (snapshot parity from main 3516478; old policy/task-spec modules
+  run side by side as fixtures; github/sweep/routine/redo boundaries; projects.mjs copies identical; ratchet; Alex-lite
+  readiness through `deriveEngineViews()` without registering). Import test: consumers import only the views.
+- Director-id literal ratchet: `scripts/director-literal-ratchet.cjs`, baseline 814 literals in 117 files (main: 824).
+- Deploy note (when the owner chooses): edge functions `paperworld-task-dispatch` and `paperworld-watch` and the
+  Render server pick this up on their next normal deploy; no SQL, no settings, no new secrets.
