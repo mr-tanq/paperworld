@@ -2338,4 +2338,13 @@ was queued.
   routines, legacy rows, unauthorized attempts); tests/a1-routine-contracts.test.cjs. The A1.4/A1.5 PostgreSQL stacks
   now use the real routine tables and writers. Mutations of the new dispatch checks are caught.
 - Rollout (owner): deploy `paperworld-task-dispatch`, apply the SQL, then a read-only check after the next routine slot.
-  Rollback: re-apply `sql/paperworld_phase5_routines_do_work.sql`.
+  Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (restores the Phase 5 writer byte for byte, removes the
+  A1.6 objects, never changes the controller; re-applying the Phase 5 file would turn routines_start_work on).
+- Review of #393: automatic routine retries now need routines_start_work too (dispatch early read), and the database
+  enforces the standing decision at every later execution boundary (trigger `paperworld_routine_standing_v1`: routine
+  enabled + switch on, controller locked FOR UPDATE at queue, routine FOR SHARE NOWAIT; busy = fail closed, the sweep
+  tries again). A draft left by a failed staging cannot start under revoked standing, even attested. Owner redo and
+  in-flight transitions unchanged; routine lineage immutable. PostgreSQL tests: switch-off and pause races in both
+  orders (the losing revocation waits, measured in the database), stale dispatcher reads, a staging racing a
+  revocation, redo under pause/switch-off, retries of redos, in-flight budget resume, the dedicated rollback.
+  All 10 mutations of the new checks are caught.

@@ -33,8 +33,13 @@
 -- Rows staged before this file (no contract) are unchanged: trustedRoutine() keeps accepting them, their retries keep
 -- their exact shape, and A1.5 inheritance carries a routine contract to retries and redos verbatim.
 --
--- ROLLBACK (owner-run): re-apply sql/paperworld_phase5_routines_do_work.sql (it replaces this function with the pre-A1.6
--- writer). Routine contract missions already stored stay guarded by the v2 trigger and keep working.
+--   6. the standing decision is enforced again, in the database, at every later execution boundary of a routine mission
+--      (paperworld_routine_standing_v1, below): automatic retries and a draft left by a failed staging become
+--      executable only while the routine is enabled and routines_start_work is on, in the same transaction.
+--
+-- ROLLBACK (owner-run): sql/paperworld_routine_contracts_v1_rollback.sql. It restores the pre-A1.6 writer and removes
+-- the A1.6 functions and trigger, and never changes the controller (do NOT re-apply paperworld_phase5_routines_do_work.sql
+-- for this: it turns routines_start_work on). Routine contract missions already stored stay guarded by the v2 trigger.
 begin;
 
 -- The routine contract, computed from trusted records only. Returns NULL when the routine's project has no Director
@@ -173,5 +178,67 @@ begin
 end $function$;
 revoke all on function public.paperworld_v1_stage_routine_draft(uuid,timestamptz) from public,anon,authenticated;
 grant execute on function public.paperworld_v1_stage_routine_draft(uuid,timestamptz) to service_role;
+
+-- The standing decision at the transactional execution boundary. A routine mission (with or without a contract) becomes
+-- executable Developer work (engine v1: draft → planned, planned → queued, or inserted as planned/queued) only while
+-- the standing decision holds NOW: its routine is enabled for the same owner, and the controller has
+-- routines_start_work, engine v1 and dispatch_enabled. This covers the routine writer, every automatic retry (also a
+-- retry of a redo) and a review-only draft left by a failed staging. It is checked in the same transaction as the
+-- transition, so a pause or revocation committed before it is always seen:
+--   • queued: the controller row is locked FOR UPDATE (queue_task already holds it: same order, no new wait), so a
+--     concurrent revocation is either committed first (refused) or waits until this mission is queued (in flight);
+--   • the routine row is locked FOR SHARE NOWAIT: a concurrent pause either commits first (refused), waits until this
+--     mission is queued (in flight), or is in progress (refused now as busy, fail closed; the dispatch sweep retries
+--     later and then sees the pause). It never waits, so it cannot deadlock with the tick (routine → controller).
+-- Unchanged on purpose: the owner's explicit redo (a row whose stored lineage is redoOf without retryOf, of a mission
+-- of the same owner and routine) and missions already queued or running (in-flight transitions are not checked).
+-- Routine lineage (source, routineId, scheduledAt, retryOf, redoOf) is immutable, so no row can change its class.
+create or replace function public.paperworld_routine_standing_v1()
+returns trigger language plpgsql security definer set search_path='' as $$
+declare p jsonb:=case when tg_op='UPDATE' then old.policy else new.policy end;
+declare standing boolean;
+declare routine_on boolean;
+begin
+ if tg_op='UPDATE' and (coalesce(old.policy->>'source','')='routine' or coalesce(new.policy->>'source','')='routine') and
+    (new.policy->'source',new.policy->'routineId',new.policy->'scheduledAt',new.policy->'retryOf',new.policy->'redoOf')
+    is distinct from
+    (old.policy->'source',old.policy->'routineId',old.policy->'scheduledAt',old.policy->'retryOf',old.policy->'redoOf')
+ then raise exception 'routine_lineage_immutable' using errcode='23514'; end if;
+ if coalesce(p->>'source','')<>'routine' then return new; end if;
+ if new.engine is distinct from 'v1' or new.status not in ('planned','queued') then return new; end if;
+ if tg_op='UPDATE' then
+  -- in-flight transitions (queued, running, stopped) and same-status updates are not execution boundaries
+  if old.status not in ('draft','planned') or old.status=new.status then return new; end if;
+  -- the owner's explicit redo: classified by its STORED lineage, and only of a mission of the same owner and routine
+  if p ? 'redoOf' and not p ? 'retryOf' and exists(select 1 from public.paperworld_autonomous_missions_v5 o
+     where o.id::text=p->>'redoOf' and o.owner_id=new.owner_id and o.policy->>'source'='routine'
+      and o.policy->>'routineId'=p->>'routineId') then return new; end if;
+ end if;
+ if new.status='queued' then
+  select routines_start_work and engine='v1' and dispatch_enabled into standing
+   from public.paperworld_autonomous_controller_v5 where singleton for update;
+ else
+  select routines_start_work and engine='v1' and dispatch_enabled into standing
+   from public.paperworld_autonomous_controller_v5 where singleton;
+ end if;
+ if coalesce(p->>'routineId','')!~'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$' then
+  raise exception 'routine_standing_revoked' using errcode='42501';
+ end if;
+ begin
+  select enabled into routine_on from public.paperworld_routines_v1
+   where id=(p->>'routineId')::uuid and owner_id=new.owner_id for share nowait;
+ exception when lock_not_available then
+  raise exception 'routine_standing_busy' using errcode='55P03';
+ end;
+ if routine_on is not true or standing is not true then
+  raise exception 'routine_standing_revoked' using errcode='42501';
+ end if;
+ return new;
+end $$;
+revoke all on function public.paperworld_routine_standing_v1() from public,anon,authenticated,service_role;
+drop trigger if exists paperworld_routine_standing_v1 on public.paperworld_autonomous_missions_v5;
+create trigger paperworld_routine_standing_v1
+ before insert or update on public.paperworld_autonomous_missions_v5
+ for each row execute function public.paperworld_routine_standing_v1();
 
 commit;

@@ -74,6 +74,7 @@ on:
       - 'tests/sql/paperworld-a1-5-retry-redo.sql'
       - 'tests/integration/retry-redo-postgres.cjs'
       - 'sql/paperworld_routine_contracts_v1.sql'
+      - 'sql/paperworld_routine_contracts_v1_rollback.sql'
       - 'tests/a1-routine-contracts.test.cjs'
       - 'tests/sql/paperworld-a1-6-routine-contracts.sql'
       - 'tests/integration/routine-contracts-postgres.cjs'

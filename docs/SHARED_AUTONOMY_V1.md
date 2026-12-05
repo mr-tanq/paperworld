@@ -724,8 +724,14 @@ byte-identical, rows without a contract unchanged.
 - The contract is attested by the database (`database_record`: enabled routine + its own slot) **before** the plan and
   queue, in the same transaction; any failure leaves only the review-only draft. Paused, disabled and deleted routines
   stage nothing and are not retried automatically; one mission per routine and slot, as before.
+- The database re-checks the standing decision (routine enabled **and** `routines_start_work`) at every later
+  execution boundary of a routine mission (`paperworld_routine_standing_v1`), in the same transaction and serialized
+  with a concurrent pause or switch-off: automatic retries and drafts left by a failed staging never start under
+  revoked standing. The owner's explicit redo is unchanged.
 - Legacy routine rows are read as before; retries and redos inherit the routine contract and attestation (A1.5).
-- A mission already queued when its routine is paused still finishes (unchanged, documented).
+- A mission already queued or running when its routine is paused or the switch is turned off still finishes
+  (unchanged, documented).
+- Rollback: `sql/paperworld_routine_contracts_v1_rollback.sql` (keeps the owner's controller settings).
 - Rollout, check and rollback: "A1.6 — Routines write v2" in `SHARED_AUTONOMY_A1_PLAN.md`.
 
 ## A2 — Bounded Evidence Discovery (not implemented)

@@ -256,7 +256,8 @@ test('paused or deleted routine: no staging, no attestation, no automatic retry;
 
 test('legacy routines: missions staged by the pre-A1.6 writer keep their exact shape through retry, with no contract added',async()=>{
  const d=await dispatcher();
- psqlFile('sql/paperworld_phase5_routines_do_work.sql');
+ // the pre-A1.6 writer, installed by the dedicated rollback (it keeps the controller as it is)
+ psqlFile('sql/paperworld_routine_contracts_v1_rollback.sql');
  let r,id;
  try{
   r=routine('pokemon','Weekly: check that the game starts');
@@ -321,4 +322,260 @@ test('unauthorized attempts: a forged contract, mission or role can never make r
  }
  assert.equal(missionsOf(r.id).length,2,'only the real mission and the inert forged draft');
  assert.equal(row(x).status,'draft');assert.equal(attestation(x),null);
+});
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Review of #393: the standing decision (routine enabled + routines_start_work) at the execution boundary.
+const controller=()=>one('select routines_start_work,engine,dispatch_enabled from public.paperworld_autonomous_controller_v5 where singleton');
+const pause=(id,on=false)=>psql("update public.paperworld_routines_v1 set enabled="+on+" where id='"+id+"'");
+// a transaction held open in its own session (it has run `sql` and sleeps before committing); resolves once it holds
+// its locks, with .done resolving when it ends
+async function hold(sql,seconds=1.5){
+ const name='a16-hold-'+crypto.randomBytes(4).toString('hex');
+ const done=session('begin;'+sql+';select pg_sleep('+seconds+');commit;',{name});
+ for(let i=0;i<400;i++){
+  if(psql("select count(*) from pg_stat_activity where application_name='"+name+"' and query like '%pg_sleep%' and wait_event='PgSleep'")==='1')
+   return {done};
+  await new Promise(ok=>setTimeout(ok,10));
+ }
+ throw Error('the held transaction did not start');
+}
+// a dispatcher whose routine/controller reads are stale "on" (its read happened before a revocation): only the
+// database check at the boundary stands between it and a queued retry
+const stale=async(url,init)=>{
+ const u=String(url);
+ if(u.includes('/paperworld_routines_v1?'))return new Response(JSON.stringify([{id:'x',enabled:true}]),{status:200});
+ if(u.includes('/paperworld_autonomous_controller_v5?'))
+  return new Response(JSON.stringify([{routines_start_work:true,engine:'v1',dispatch_enabled:true}]),{status:200});
+ return base(url,init);
+};
+const waited=async sql=>{
+ const r=await session('begin;'+sql+';select extract(epoch from clock_timestamp()-now());commit;');
+ assert.equal(r.code,0,r.err);return Number(r.out);
+};
+const stopped=async(project='listening',goal='Weekly: check the Self tab')=>{
+ const r=routine(project,goal);const id=await stage(r);
+ assert.equal(row(id).status,'queued');stop(id);return {r,id};
+};
+const childOf=parent=>one("select id,status,engine from public.paperworld_autonomous_missions_v5 where policy->>'retryOf'='"+parent+"'");
+const executable=id=>['planned','queued','running'].includes(row(id)?.status);
+
+test('switch off: an automatic retry is not made, and a stale reader is refused by the database at plan and queue',async()=>{
+ const {r,id}=await stopped();
+ switchOn(false);
+ try{
+  assert.deepEqual(controller(),{routines_start_work:false,engine:'v1',dispatch_enabled:true});
+  assert.deepEqual(await (await dispatcher()).queueRetry(row(id),'trusted_verification_failed'),{state:'not_retried'});
+  assert.equal(childOf(id),null);
+  // the early read said "on" (stale): the database refuses at the boundary; nothing executable exists
+  const res=await (await dispatcher(stale)).queueRetry(row(id),'trusted_verification_failed');
+  assert.equal(res.state,'retry_failed',JSON.stringify(res));
+  const child=childOf(id);
+  assert.equal(child.status,'draft');assert.equal(steps(child.id),0);
+  // and directly, as service_role: plan and queue are refused while the switch is off
+  await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:child.id,p_spec:row(id).spec}),/routine_standing_revoked/);
+  // paused routine with the switch on: the same
+  switchOn(true);pause(r.id);
+  await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:child.id,p_spec:row(id).spec}),/routine_standing_revoked/);
+  assert.equal(row(child.id).status,'draft');
+  // standing restored: the interrupted retry resumes on exactly its row, once
+  pause(r.id,true);
+  const again=await (await dispatcher()).queueRetry(row(id),'trusted_verification_failed');
+  assert.equal(again.state,'retry_queued');assert.equal(again.missionId,child.id);assert.equal(row(child.id).status,'queued');
+ }finally{switchOn(true)}
+});
+
+test('concurrent revocation: a retry racing a switch-off is never queued after it; a queue that wins is in flight first',async()=>{
+ const {id}=await stopped();
+ // the revocation is in progress (uncommitted) while the retry runs: the retry's reads still see "on"
+ const revoke=await hold("update public.paperworld_autonomous_controller_v5 set routines_start_work=false where singleton");
+ const res=await (await dispatcher()).queueRetry(row(id),'trusted_verification_failed');
+ await revoke.done;
+ assert.equal(controller().routines_start_work,false);
+ // queue_task waited for the revocation, then the database saw it: no queued retry exists
+ assert.equal(res.state,'retry_failed',JSON.stringify(res));
+ const child=childOf(id);
+ assert.ok(['draft','planned'].includes(child.status),child.status);assert.equal(steps(child.id),0);
+ await assert.rejects(rpc('paperworld_v5_queue_task',{p_mission:child.id}),/routine_standing_revoked/);
+ switchOn(true);
+ // the other order: the queueing transaction holds the controller first; the revocation waits for it to commit
+ const b=await stopped('pokemon','Weekly: check the battle scene');
+ const p=await (await dispatcher(stale)).queueRetry(row(b.id),'trusted_verification_failed').catch(e=>e);
+ assert.equal(p.state,'retry_queued');
+ const queued=childOf(b.id);
+ // a queue in progress (planned → queued, held open) and a switch-off issued meanwhile
+ const c=await stopped('listening','Weekly: check the map');
+ psql("update public.paperworld_autonomous_controller_v5 set routines_start_work=true where singleton");
+ const d=await dispatcher();
+ // prepare a planned retry (as an interrupted writer leaves it), then queue it in a held transaction
+ const first=await (await dispatcher(async(url,init)=>String(url).includes('paperworld_v5_queue_task')?
+  new Response('{"message":"interrupted"}',{status:500}):base(url,init))).queueRetry(row(c.id),'trusted_verification_failed');
+ assert.equal(first.state,'retry_failed');
+ const planned=childOf(c.id);assert.equal(planned.status,'planned');
+ const q=await hold("select public.paperworld_v5_queue_task('"+planned.id+"')");
+ const off=await waited("update public.paperworld_autonomous_controller_v5 set routines_start_work=false where singleton");
+ await q.done;
+ assert.ok(off>=1,'the switch-off waited for the queueing transaction: '+off);
+ // queued before the revocation took effect: in flight, and it keeps running
+ assert.equal(row(planned.id).status,'queued');assert.equal(steps(planned.id),5);
+ psql("update public.paperworld_autonomous_missions_v5 set status='running' where id='"+planned.id+"'");
+ assert.equal(row(planned.id).status,'running');
+ assert.equal(row(queued.id).status,'queued','missions queued before the switch-off stay queued');
+ // with nothing in flight, a switch-off does not wait
+ assert.ok(await waited("update public.paperworld_autonomous_controller_v5 set routines_start_work=false where singleton")<0.5);
+ // after the switch-off returned, nothing new is queued
+ assert.deepEqual(await d.queueRetry(row(b.id),'trusted_verification_failed'),{state:'not_retried'});
+ switchOn(true);
+ // any other writer that queues a routine mission (not queue_task) is serialized the same way by the database: a
+ // switch-off issued while it is uncommitted waits, so it can never return before that mission is queued
+ const e=await stopped('pokemon','Weekly: check the shop screen');
+ await (await dispatcher(async(url,init)=>String(url).includes('paperworld_v5_queue_task')?
+  new Response('{"message":"interrupted"}',{status:500}):base(url,init))).queueRetry(row(e.id),'trusted_verification_failed');
+ const direct=childOf(e.id);assert.equal(direct.status,'planned');
+ const w=await hold("update public.paperworld_autonomous_missions_v5 set status='queued' where id='"+direct.id+"'");
+ const off2=await waited("update public.paperworld_autonomous_controller_v5 set routines_start_work=false where singleton");
+ await w.done;
+ assert.ok(off2>=1,'the switch-off waited for the direct queueing transaction: '+off2);
+ assert.equal(row(direct.id).status,'queued');
+ switchOn(true);
+});
+
+test('in-flight missions keep their behaviour after a revocation: budget pauses resume, running work continues',async()=>{
+ const {id}=await stopped('listening','Weekly: check the setlist page');
+ psql("update public.paperworld_autonomous_missions_v5 set status='queued',last_error=null where id='"+id+"'");
+ psql("update public.paperworld_autonomous_missions_v5 set status='running' where id='"+id+"'");
+ psql("update public.paperworld_autonomous_missions_v5 set status='paused_budget' where id='"+id+"'");
+  switchOn(false);
+ try{
+  // the budget resume's transition (paperworld_v5_resume_due_budget: paused_budget → queued) is in flight, not a new
+  // execution boundary
+  psql("update public.paperworld_autonomous_missions_v5 set status='queued',updated_at=now() where id='"+id+"' and status='paused_budget'");
+  assert.equal(row(id).status,'queued');
+  psql("update public.paperworld_autonomous_missions_v5 set status='running' where id='"+id+"'");
+  assert.equal(row(id).status,'running');
+ }finally{switchOn(true)}
+});
+
+test('concurrent pause: a retry racing a pause is refused (busy, fail closed); a pause waits for a queue in progress',async()=>{
+ const {r,id}=await stopped('pokemon','Weekly: check the save screen');
+ const p=await hold("update public.paperworld_routines_v1 set enabled=false where id='"+r.id+"'");
+ // the pause is uncommitted: the dispatcher still reads "enabled", the database refuses without waiting
+ const res=await (await dispatcher()).queueRetry(row(id),'trusted_verification_failed');
+ await p.done;
+ assert.equal(res.state,'retry_failed',JSON.stringify(res));
+ const child=childOf(id);assert.equal(child.status,'draft');
+ // the sweep later sees the pause: no retry; and the database refuses the boundary
+ assert.deepEqual(await (await dispatcher()).queueRetry(row(id),'trusted_verification_failed'),{state:'not_retried'});
+ await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:child.id,p_spec:row(id).spec}),/routine_standing_revoked/);
+ // a queue in progress holds the routine: the pause returns only after the mission is queued (in flight)
+ const c=await stopped('listening','Weekly: check the about page');
+ await (await dispatcher(async(url,init)=>String(url).includes('paperworld_v5_queue_task')?
+  new Response('{"message":"interrupted"}',{status:500}):base(url,init))).queueRetry(row(c.id),'trusted_verification_failed');
+ const planned=childOf(c.id);assert.equal(planned.status,'planned');
+ const q=await hold("select public.paperworld_v5_queue_task('"+planned.id+"')");
+ const o=await waited("update public.paperworld_routines_v1 set enabled=false where id='"+c.r.id+"'");
+ await q.done;
+ assert.ok(o>=1,'the pause waited for the queueing transaction: '+o);
+ assert.equal(row(planned.id).status,'queued');
+});
+
+test('a draft left by a failed staging, and a staging racing a revocation, never start under revoked standing',async()=>{
+ // the queue step fails inside the writer: a review-only draft with a writes contract and no attestation
+ const f=routine('listening','QUEUE_FAILS weekly check of the archive');
+ const fid=await stage(f);
+ assert.equal(row(fid).status,'draft');assert.equal(row(fid).policy.contract.writes,true);assert.equal(attestation(fid),null);
+ const spec=JSON.parse(psql("select public.paperworld_v1_routine_task_spec('listening','x')"));
+ switchOn(false);
+ try{
+  // even attested by the database (its routine and slot are genuine), it cannot become executable
+  assert.equal(await rpc('paperworld_execution_contract_attest_v2',{p_mission:fid,p_owner:OWNER}),'database_record');
+  await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:fid,p_spec:spec}),/routine_standing_revoked/);
+  assert.equal(row(fid).status,'draft');
+ }finally{switchOn(true)}
+ pause(f.id);
+ await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:fid,p_spec:spec}),/routine_standing_revoked/);
+ assert.equal(row(fid).status,'draft');
+ // the routine writer itself racing a revocation: queue_task waits for it, sees it, and the slot stays a review draft
+ const r=routine('pokemon','Weekly: check the title screen');
+ const revoke=await hold("update public.paperworld_autonomous_controller_v5 set routines_start_work=false where singleton");
+ const id=await stage(r);
+ await revoke.done;
+ const m=row(id);
+ assert.equal(m.status,'draft');assert.equal(steps(id),0);assert.equal(attestation(id),null,'attestation rolled back');
+ assert.match(psql("select content from public.paperworld_agent_messages where id=md5('"+id+":routine_due')::uuid"),/δεν ξεκινά τίποτα χωρίς εσένα/);
+ await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:id,p_spec:JSON.parse(psql("select public.paperworld_v1_routine_task_spec('pokemon','x')"))}),
+  /execution_contract|routine_standing_revoked/);
+ switchOn(true);
+});
+
+test('the owner redo stays explicit under a paused routine and a switch-off; its automatic retries do not',async()=>{
+ const {r,id}=await stopped('pokemon','Weekly: check the battle menu');
+ pause(r.id);switchOn(false);
+ try{
+  const res=await redo(id);
+  assert.equal(res.status,200,JSON.stringify(res.body));
+  const child=row(res.body.missionId);
+  assert.equal(child.status,'queued');assert.equal(child.policy.redoOf,id);assert.equal(attestation(child.id).verified_by,'inherited');
+  // the redo's own automatic retry needs the standing decision
+  stop(child.id);
+  assert.deepEqual(await (await dispatcher()).queueRetry(row(child.id),'trusted_verification_failed'),{state:'not_retried'});
+  const s=await (await dispatcher(stale)).queueRetry(row(child.id),'trusted_verification_failed');
+  assert.equal(s.state,'retry_failed');
+  const retry=childOf(child.id);assert.equal(retry.status,'draft');
+  assert.ok(row(retry.id).policy.redoOf&&row(retry.id).policy.retryOf,'a retry of a redo is an automatic retry');
+  // its lineage cannot be rewritten into an owner redo
+  assert.throws(()=>psql("update public.paperworld_autonomous_missions_v5 set policy=policy-'retryOf' where id='"+retry.id+"'"),
+   /routine_lineage_immutable|execution_contract/);
+  for(const [k,v] of [['source','"owner"'],['routineId','"'+uuid()+'"'],['redoOf','"'+uuid()+'"']])
+   assert.throws(()=>psql("update public.paperworld_autonomous_missions_v5 set policy=jsonb_set(policy,'{"+k+"}','"+v+"') where id='"+retry.id+"'"),
+    /routine_lineage_immutable|execution_contract/,k);
+ }finally{pause(r.id,true);switchOn(true)}
+ // routine lineage is immutable also without a contract (legacy rows): no row can change its class
+ const l=uuid(),parent=uuid();
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+  values('${l}','${OWNER}','${MATT}','pokemon','Weekly: legacy retry','draft',
+  '{"executionMode":"draft_review_only","maxAiCalls":0,"additionalSpendUsd":0,"noAutoMerge":true,"noAutoDeploy":true,"source":"routine","routineId":"${r.id}","scheduledAt":"${r.slot}","retryOf":"${parent}","retryDepth":1}'::jsonb)`);
+ for(const [label,sql] of [['drop retryOf',"policy-'retryOf'"],['add redoOf',`policy||'{"redoOf":"${parent}"}'`],
+  ['other routine',`policy||'{"routineId":"${uuid()}"}'`],['other slot',`policy||'{"scheduledAt":"2026-01-01T00:00:00+00:00"}'`],
+  ['not a routine',"policy-'source'"]])
+  assert.throws(()=>psql("update public.paperworld_autonomous_missions_v5 set policy="+sql+" where id='"+l+"'"),/routine_lineage_immutable/,label);
+ // a non-routine row cannot become a routine row either
+ const n=uuid();
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+  values('${n}','${OWNER}','${MATT}','pokemon','Fix the battle scene','draft','{"executionMode":"task_v1","maxAiCalls":0,"additionalSpendUsd":0}'::jsonb)`);
+ assert.throws(()=>psql(`update public.paperworld_autonomous_missions_v5 set policy=policy||'{"source":"routine"}' where id='${n}'`),/routine_lineage_immutable/);
+ // a legacy (no contract) routine mission's redo row forged to point at another owner's mission is not an owner redo
+ const x=uuid();
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
+  values('${x}','${OWNER}','${MATT}','pokemon','Weekly: forged','draft',
+  '{"executionMode":"draft_review_only","maxAiCalls":0,"additionalSpendUsd":0,"noAutoMerge":true,"noAutoDeploy":true,"source":"routine","routineId":"${r.id}","scheduledAt":"${r.slot}","redoOf":"${uuid()}"}'::jsonb)`);
+ switchOn(false);
+ try{
+  await assert.rejects(rpc('paperworld_v5_plan_task',{p_mission:x,p_spec:JSON.parse(psql("select public.paperworld_v1_routine_task_spec('pokemon','x')"))}),
+   /routine_standing_revoked/);
+ }finally{switchOn(true)}
+});
+
+test('dedicated rollback: restores the pre-A1.6 writer, removes the A1.6 objects and keeps the owner\'s controller',async()=>{
+ const def="select md5(pg_get_functiondef('public.paperworld_v1_stage_routine_draft(uuid,timestamptz)'::regprocedure))";
+ const objects="select (to_regprocedure('public.paperworld_v1_routine_contract(uuid,text,uuid,timestamptz,uuid,boolean,integer)') is not null)::text||','||"+
+  "(to_regprocedure('public.paperworld_routine_standing_v1()') is not null)::text||','||"+
+  "exists(select 1 from pg_trigger where tgname='paperworld_routine_standing_v1')::text";
+ assert.equal(psql(objects),'true,true,true');
+ switchOn(false);
+ try{
+  const before=controller();
+  psqlFile('sql/paperworld_routine_contracts_v1_rollback.sql');
+  psqlFile('sql/paperworld_routine_contracts_v1_rollback.sql');// re-runnable
+  assert.deepEqual(controller(),before,'the controller is untouched');
+  assert.equal(psql(objects),'false,false,false');
+  const restored=psql(def);
+  // exactly the Phase 5 writer (re-applying that file would also turn routines_start_work on: shown here)
+  psqlFile('sql/paperworld_phase5_routines_do_work.sql');
+  assert.equal(psql(def),restored);
+  assert.equal(controller().routines_start_work,true,'the full Phase 5 file is not a safe rollback');
+ }finally{
+  psqlFile('sql/paperworld_routine_contracts_v1.sql');switchOn(true);
+ }
+ assert.equal(psql(objects),'true,true,true');
 });
