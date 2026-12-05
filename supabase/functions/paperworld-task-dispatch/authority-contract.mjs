@@ -40,7 +40,7 @@
 // activated until the SQL guard (A1.3), the binding check in the writers (A1.4) and the execution boundaries exist.
 import {AUTHORITY_VERSION as V1,protectablePath} from './luna-mode.mjs';
 import {isIssued,validateIntent,decisionMismatch} from './intent.mjs';
-import {REGISTRY_VERSION,director as registryDirector,capability as registryCapability,check} from './capability-registry.mjs';
+import {REGISTRY_VERSION,director as registryDirector,capability as registryCapability,check,legacyProject} from './capability-registry.mjs';
 
 export const CONTRACT_VERSION=2;
 export const MODES=Object.freeze(['code_change','maintenance','read_only','conversation']);
@@ -83,6 +83,30 @@ function validProvenance(p,d){
 }
 
 // ---------------------------------------------------------------------------------------------------
+// A1.8 — a PRIVATE contract: a Director without an engine project (Studio, Wellbeing) records the owner's draft or a
+// routine reminder. It is non-executable by its shape (the SQL guard checks the same): its project is the registry's
+// legacy project of that Director, no repository, conversation mode, no writes, no capability, no protected path, zero
+// files, never merge or deploy, no spend; basis owner_draft or routine only.
+const PRIVATE_BASES=Object.freeze(['owner_draft','routine']);
+const PRIVATE_BOUNDARIES=Object.freeze({maxFiles:0,merge:'never',deploy:'never',additionalSpendUsd:0});
+function validPrivate(c,d){
+ const no=reason=>Object.freeze({valid:false,reason});
+ const project=legacyProject(d.id);
+ if(!project||c.project!==project||c.repository!==null)return no('director_without_project');
+ if(c.mode!=='conversation'||c.writes!==false||!Array.isArray(c.capabilities)||c.capabilities.length!==0||
+  !Array.isArray(c.protectedPaths)||c.protectedPaths.length!==0||Object.hasOwn(c,'finding')||
+  !sameKeys(c.boundaries,Object.keys(PRIVATE_BOUNDARIES))||
+  Object.entries(PRIVATE_BOUNDARIES).some(([k,v])=>c.boundaries[k]!==v))return no('private_contract_invalid');
+ if(!validSubject(c.subject))return no('subject_invalid');
+ if(!sameKeys(c.provenance,['basis','ref'])||!PRIVATE_BASES.includes(c.provenance.basis))return no('provenance_invalid');
+ const shape=REF[c.provenance.basis];
+ if(!sameKeys(c.provenance.ref,shape.keys)||!shape.keys.every(k=>typeof c.provenance.ref[k]==='string')||!shape.ok(c.provenance.ref,d))
+  return no('provenance_invalid');
+ return Object.freeze({valid:true,reason:'valid'});
+}
+export function isPrivateContract(c){return isObject(c)&&c.repository===null&&validateContract(c).valid}
+
+// ---------------------------------------------------------------------------------------------------
 // The deterministic validator. Never throws; returns the first reason a contract is refused.
 export function validateContract(c){
  const no=reason=>Object.freeze({valid:false,reason});
@@ -92,7 +116,7 @@ export function validateContract(c){
  if(c.registry!==REGISTRY_VERSION)return no('contract_registry_version');
  const d=registryDirector(c.director);
  if(!d)return no('director_unknown');
- if(!d.project)return no('director_without_project');
+ if(!d.project)return validPrivate(c,d);
  if(c.project!==d.project.id||c.repository!==d.project.repository)return no('project_scope_mismatch');
  if(!MODES.includes(c.mode)||typeof c.writes!=='boolean')return no('mode_invalid');
  if(c.writes&&!WRITE_MODES.includes(c.mode))return no('writes_without_write_mode');
@@ -226,6 +250,19 @@ export function buildInitiativeContract({directorId,owner,mission,initiativeKey,
 export function buildDraftContract({directorId,owner,mission,maxFiles=6}={}){
  return sourceContract({directorId,owner,mission,basis:'owner_draft',ref:{missionId:mission},writes:false,maxFiles,
   merge:'never'});
+}
+// A1.8 — the private contract of an owner draft or a routine reminder of Studio or Wellbeing (never executable).
+export function buildPrivateContract({directorId,owner,mission,basis='owner_draft',ref}={}){
+ const d=registryDirector(directorId);
+ if(!d)fail('director_unknown');
+ if(d.project)fail('director_has_project');
+ const contract={v:CONTRACT_VERSION,registry:REGISTRY_VERSION,director:d.id,project:legacyProject(d.id),repository:null,
+  mode:'conversation',writes:false,capabilities:[],subject:{owner,mission},
+  provenance:{basis,ref:basis==='owner_draft'&&ref===undefined?{missionId:mission}:{...ref}},protectedPaths:[],
+  boundaries:{...PRIVATE_BOUNDARIES}};
+ const verdict=validateContract(contract);
+ if(!verdict.valid)fail(verdict.reason);
+ return deepFreeze(contract);
 }
 // Retry and redo carry their parent's contract verbatim; they never rebuild it.
 export function inheritContract(parent){

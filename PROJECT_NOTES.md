@@ -2384,3 +2384,25 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Rollout (owner): re-apply the v2 file, apply `sql/paperworld_source_contracts_v1.sql`, deploy
   `paperworld-task-dispatch`, `paperworld-watch`, Render. Rollback: redeploy the functions first, then
   `sql/paperworld_source_contracts_v1_rollback.sql` (L8 writer byte for byte; controller untouched).
+
+**Shared Autonomy A1.8: authority cut-over (implemented; not applied, not deployed, not activated).**
+- Production audit (read-only, 2026-12-05): 8 mission triggers, no authority columns, recent rows without contracts
+  (the A1.4 contracts flag reads as off for those writers): the flag must be on before activation.
+- SQL `paperworld_authority_cutover_v1.sql`: settings singleton (FOR SHARE in the guard, FOR UPDATE in activation, so
+  inserts and activation are serialized); trusted `authority_inserted_at`/`authority_era` (NOT NULL, no default,
+  immutable); guard `paperworld_authority_cutover_v1` (first by name); append-only events; owner-only activate and
+  deactivate (refuse unless `paperworld_authority_cutover_prerequisites_v1()` is empty); service-role state RPC;
+  read-only view `paperworld_authority_legacy_open_v1`; private contract builder; routine writer = A1.6 + private branch.
+- v2 guard: a private contract (`repository:null`) only on an inert row, never attested or queued.
+- Readers: `execution-authority.mjs` (`executionDecision`, `STEP_CAPABILITY`, `legacyDescendantAllowed`) at every
+  boundary; legacy retries and redos only on the exact inactive answer.
+- Tests: SQL (bypass, forgery, roles, disabled guard, missing settings, rollback), PostgreSQL integration (concurrent
+  cut-over both orders, real writers/readers, fail closed), unit + writer registry. Earlier integrations now run with
+  A1.8 installed (inactive), as in production. Install order: v2 re-apply → cut-over SQL → functions → Render.
+- A1.8 review (PR #395): (1) while active the cut-over guard re-checks structure and attestation itself and refuses
+  every INSERT/execution boundary unless `paperworld_authority_guards_intact_v1()` is empty (each authority trigger
+  enabled and bound to its own function, no v2 freeze, every guard function and helper matching the digest recorded at
+  installation); the v2 guard refuses inserts/boundaries while the cut-over trigger is disabled or rebound (found: a
+  writer could otherwise send its own era). (2) Initiative standing classifies by `ci_initiative` contract provenance;
+  only the owner's redo itself (redoOf without retryOf, same owner/project/thread/contract) is exempt; the dispatcher's
+  early answer matches. Real PostgreSQL regressions for both; rollback restores the A1.7 standing guard byte for byte.

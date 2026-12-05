@@ -38,8 +38,9 @@ test('A1.6 dispatch: a routine contract mission is trusted only when its contrac
   const m=mission({contract:c});
   assert.equal(trustedRoutine(m),false,label);assert.equal(taskWritesAllowed(m),false,label);
  }
- // legacy rows (no contract key) keep the pre-A1.6 reading exactly
- assert.equal(trustedRoutine(mission()),true);assert.equal(taskWritesAllowed(mission({},'pokemon')),true);
+ // legacy rows (no contract key) keep the pre-A1.6 reading exactly, when the database classified them as legacy (A1.8)
+ assert.equal(trustedRoutine(mission()),true);assert.equal(taskWritesAllowed({...mission({},'pokemon'),authority_era:'legacy'}),true);
+ assert.equal(taskWritesAllowed(mission({},'pokemon')),false,'A1.8: no contract and no legacy era: refused');
  assert.equal(trustedRoutine(mission({},'studio')),false);
  assert.equal(trustedRoutine(mission({routineId:'not-a-uuid'})),false);
 });

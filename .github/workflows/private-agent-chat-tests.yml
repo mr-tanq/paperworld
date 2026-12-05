@@ -84,6 +84,12 @@ on:
       - 'tests/a1-source-contracts.test.cjs'
       - 'tests/sql/paperworld-a1-7-source-contracts.sql'
       - 'tests/integration/source-contracts-postgres.cjs'
+      - 'sql/paperworld_authority_cutover_v1.sql'
+      - 'sql/paperworld_authority_cutover_v1_rollback.sql'
+      - 'supabase/functions/paperworld-task-dispatch/execution-authority.mjs'
+      - 'tests/a1-authority-cutover.test.cjs'
+      - 'tests/sql/paperworld-a1-8-authority-cutover.sql'
+      - 'tests/integration/authority-cutover-postgres.cjs'
       - 'sql/paperworld_luna_finding_tasks_v1.sql'
       - 'docs/SHARED_AUTONOMY_A1_PLAN.md'
       - 'docs/SHARED_AUTONOMY_V1.md'
@@ -400,6 +406,7 @@ jobs:
             tests/a1-retry-redo.test.cjs \
             tests/a1-routine-contracts.test.cjs \
             tests/a1-source-contracts.test.cjs \
+            tests/a1-authority-cutover.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -671,6 +678,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a17_synthetic \
             -f tests/sql/paperworld-a1-7-source-contracts.sql
+      - name: Shared Autonomy A1.8 — authority cut-over (trusted era, bypass attempts, activation, rollback) (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a18_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a18_synthetic \
+            -f tests/sql/paperworld-a1-8-authority-cutover.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -786,7 +801,11 @@ jobs:
           PGPORT: '5432'
           PGUSER: postgres
           PGDATABASE: a14_synthetic
-        run: node --test tests/integration/director-integration-postgres.cjs
+        run: |
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          node --test tests/integration/director-integration-postgres.cjs
       - name: Shared Autonomy A1.5 — real retry, redo and CI initiative writers inherit exactly (PostgreSQL 17, synthetic)
         env:
           PGPASSWORD: synthetic-only
@@ -794,7 +813,11 @@ jobs:
           PGPORT: '5432'
           PGUSER: postgres
           PGDATABASE: a15_synthetic
-        run: node --test tests/integration/retry-redo-postgres.cjs
+        run: |
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          node --test tests/integration/retry-redo-postgres.cjs
       - name: Shared Autonomy A1.6 — routine writer, concurrency, interruption, retry and redo (PostgreSQL 17, synthetic)
         env:
           PGPASSWORD: synthetic-only
@@ -802,7 +825,11 @@ jobs:
           PGPORT: '5432'
           PGUSER: postgres
           PGDATABASE: a16_synthetic
-        run: node --test tests/integration/routine-contracts-postgres.cjs
+        run: |
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          node --test tests/integration/routine-contracts-postgres.cjs
       - name: Shared Autonomy A1.7 — real watcher, dispatcher and mission API, concurrency, revoked authorization (PostgreSQL 17, synthetic)
         env:
           PGPASSWORD: synthetic-only
@@ -810,7 +837,19 @@ jobs:
           PGPORT: '5432'
           PGUSER: postgres
           PGDATABASE: a17_synthetic
-        run: node --test tests/integration/source-contracts-postgres.cjs
+        run: |
+          # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          node --test tests/integration/source-contracts-postgres.cjs
+      - name: Shared Autonomy A1.8 — concurrent cut-over, real writers and readers, legacy descendants, fail closed (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: a18_synthetic
+        run: node --test tests/integration/authority-cutover-postgres.cjs
       - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
         env:
           PGPASSWORD: synthetic-only

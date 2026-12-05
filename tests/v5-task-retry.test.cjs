@@ -31,6 +31,7 @@ function fixture({policy={},existingRetry=null,runConclusion='failure'}={}){
     const name=u.pathname.split('/').pop(),args=JSON.parse(opts.body||'{}');
     rpcs.push({name,args});
     if(name==='paperworld_v5_resume_due_budget')return json(0);
+    if(name==='paperworld_v5_authority_cutover_state')return json({active:false,cutoverAt:null});
     if(name==='paperworld_v5_claim_task_step')return json([{step_id:steps[3].id,mission_id:mission,capability:'verify'}]);
     if(name==='paperworld_v5_fail_step')return json(true);
     if(name==='paperworld_v5_plan_task'){retryRow.status='planned';return json(true)}
@@ -48,7 +49,7 @@ function fixture({policy={},existingRetry=null,runConclusion='failure'}={}){
     const id=u.searchParams.get('id');
     if(method==='POST'){retryRow={...calls.at(-1).body};return json([retryRow])}
     if(id==='eq.'+mission)return json([{id:mission,owner_id:owner,thread_id:thread,goal:'Εγκρίνω αλλαγές κώδικα: διόρθωσε τις ελλείψεις',
-     engine:'v1',project_id:'listening',status:'verifying',spec,policy:{lunaExecution:'code_change',...policy}}]);
+     engine:'v1',project_id:'listening',status:'verifying',authority_era:'legacy',spec,policy:{lunaExecution:'code_change',...policy}}]);
     return json(retryRow?[{id:retryRow.id,status:retryRow.status}]:[]);
    }
    if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);
@@ -121,10 +122,11 @@ test('a PR with no changes stops cleanly as agent_no_changes (no loop, no retry)
  const fetcher=async(url,opts={})=>{const u=new URL(url);
   if(u.pathname.includes('/rpc/')){const name=u.pathname.split('/').pop();rpcs.push({name,args:JSON.parse(opts.body||'{}')});
    if(name==='paperworld_v5_claim_task_step')return json([{step_id:steps[3].id,mission_id:mission,capability:'verify'}]);
+   if(name==='paperworld_v5_authority_cutover_state')return json({active:false,cutoverAt:null});
    return json(name==='paperworld_v5_resume_due_budget'?0:true)}
   if(u.pathname.endsWith('/paperworld_autonomous_controller_v5'))return json([{engine:'v1',dispatch_enabled:true,live_adapters:['copilot_agent']}]);
   if(u.pathname.endsWith('/paperworld_autonomous_effects_v5'))return json([]);
-  if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))return json([{id:mission,owner_id:mission,thread_id:mission,goal:'Authorize code changes: fix the fixture',engine:'v1',project_id:'listening',status:'verifying',
+  if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))return json([{id:mission,owner_id:mission,thread_id:mission,goal:'Authorize code changes: fix the fixture',engine:'v1',project_id:'listening',status:'verifying',authority_era:'legacy',
    spec:{projectId:'listening',directorId:'listening-director',repository:'mr-tanq/concerts',title:'t',summary:'s',acceptance:['a'],
     requiredTests:['festival_discovery'],allowedPaths:['js/'],maxFiles:3,noAutoMerge:true,noAutoDeploy:true},policy:{lunaExecution:'code_change'}}]);
   if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);

@@ -138,6 +138,11 @@ test('error names: every refusal the guard raises is covered by the PostgreSQL t
  const raised=[...new Set([...(V2_SQL+ROLLBACK_SQL).matchAll(/raise exception '([a-z0-9_]+)/g)].map(m=>m[1]))];
  assert.ok(raised.length>=9);
  for(const name of raised){
+  // A1.8 review: the v2 guard's cross-check of the cut-over guard (tested in the A1.8 SQL and PostgreSQL tests)
+  if(name==='authority_guards_unavailable'){
+   assert.match(fs.readFileSync(path.join(__dirname,'sql','paperworld-a1-8-authority-cutover.sql'),'utf8'),/authority_guards_unavailable:trigger:paperworld_authority_cutover_v1/);
+   continue;
+  }
   assert.ok(name.startsWith('execution_contract_'),name);
   if(name==='execution_contract_invalid')continue;
   assert.ok(SQL_TEST.includes("'"+name+"'")||PG_TEST.includes(name),'untested refusal '+name);
@@ -174,11 +179,20 @@ test('A1.4-A1.7 scope: each writer builds only its own source contract; retries 
   const f='server/v5-autonomous-mission-api.cjs',s=read(f);
   assert.match(s,/inheritPolicy\(/,f);
   assert.doesNotMatch(s,/dualWrite|buildContract|buildInitiativeContract|inheritContract|confirmation:|authority:|authority\/a1-contracts/,f);
-  assert.equal(s.split('contract:').length-1,1,'one contract written: the owner draft');
+  // A1.8: two non-executable contracts written: the coding owner draft and the private (Studio, Wellbeing) draft
+  assert.equal(s.split('contract:').length-1,2,'two contracts written: the owner draft and the private draft');
+  assert.match(s,/policy=\{\.\.\.spec\.policy,contract:buildPrivateContract\(\{directorId:PRIVATE_DIRECTORS\[spec\.projectId\],owner:ownerId,mission:spec\.id\}\)\}/);
   // one read: the simulation and the pilot refuse every contract mission
   assert.equal(s.split('policy.contract').length-1,1,'one read of policy.contract');
   assert.match(s,/const contractRefusal=policy=>[^\n]*\n policy\.contract\?\.provenance\?\.basis==='owner_draft'\?'owner_draft_not_executable':'contract_mission_not_executable';/);
   assert.match(s,/policy=\{\.\.\.spec\.policy,contract:buildDraftContract\(\{directorId:DRAFT_DIRECTORS\[spec\.projectId\],owner:ownerId,mission:spec\.id\}\)\}/);
+ }
+ {
+  // A1.8: the execution-authority reader only reads: it validates and authorizes stored contracts and never builds one
+  const f='supabase/functions/paperworld-task-dispatch/execution-authority.mjs',s=read(f);
+  assert.doesNotMatch(s,/dualWrite|buildContract|buildDraftContract|buildInitiativeContract|buildPrivateContract|inheritContract|inheritPolicy|contract:|authority:|confirmation:/,f);
+  assert.match(s,/const grant=authorize\(c,capability\);/);
+  assert.match(s,/if\(mission\.authority_era!=='legacy'\)return refuse\('contract_required'\);/);
  }
  {
   const f='supabase/functions/paperworld-watch/index.mjs',s=read(f);

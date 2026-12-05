@@ -259,10 +259,16 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // they carry the parent's authorization verbatim and never build one.
  // A1.7: the CI watcher builds only its ci_initiative contract (buildInitiativeContract) and the mission API only the
  // non-executable owner_draft contract (buildDraftContract); neither can build an owner or writing-draft contract.
+ // A1.8: the one execution-authority reader (execution-authority.mjs) reads stored contracts (validate, authorize, the v1
+ // view) and never builds one; the mission API also builds the non-executable PRIVATE draft contract (Studio, Wellbeing).
  assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','server/authority/a1-contracts.cjs',
-  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs',
-  'supabase/functions/paperworld-watch/index.mjs']);
- for(const [f,names] of [['server/v5-autonomous-mission-api.cjs','inheritPolicy,sameMissionRow,resumableMission,buildDraftContract'],
+  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/execution-authority.mjs',
+  'supabase/functions/paperworld-task-dispatch/index.mjs','supabase/functions/paperworld-watch/index.mjs']);
+ const reader=fs.readFileSync(path.join(ROOT,'supabase/functions/paperworld-task-dispatch/execution-authority.mjs'),'utf8').replace(/\/\/.*$/gm,'');
+ for(const banned of ['fetch(','Deno.','process.env','Date.now','new Date(','Math.random','require(','XMLHttpRequest'])
+  assert.ok(!reader.includes(banned),'execution-authority.mjs uses '+banned);
+ for(const [f,names] of [['server/v5-autonomous-mission-api.cjs','inheritPolicy,sameMissionRow,resumableMission,buildDraftContract,buildPrivateContract'],
+  ['supabase/functions/paperworld-task-dispatch/execution-authority.mjs','authorize,toV1,sameContract,validateContract'],
   ['supabase/functions/paperworld-task-dispatch/index.mjs','inheritPolicy,sameMissionRow,resumableMission'],
   ['supabase/functions/paperworld-watch/index.mjs','buildInitiativeContract,verifyBinding,sameMissionRow,resumableMission']]){
   const s=fs.readFileSync(path.join(ROOT,f),'utf8');

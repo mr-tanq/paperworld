@@ -642,44 +642,149 @@ code after them was never reached. Now `paperworld-watch` runs a **bounded recon
   reconciliation, the exact-row check, the GitHub check, the owner check, the window bound, the legacy check, the
   notices) are all caught.
 
-### A1.8 — Cut-over: every new row must carry a contract
+### A1.8 — Authority cut-over (implemented; installed inactive, activation is a separate owner step)
 
-- **Changes:**
-  - the SQL trigger refuses an `INSERT` without a contract **when `created_at` is after the cut-over timestamp**
-    stored in a settings row;
-  - readers switch: `taskWritesAllowed` enforces `policy.contract` through `authorize()` (and its v1 view for older
-    rows); its fallbacks apply only to rows created before the cut-over;
-  - a read-only SQL view `paperworld_authority_legacy_open_v1` counts legacy rows that are still open.
-- **Tests:**
-  - a row without authority after cut-over is refused;
-  - a pre-cut-over row still follows the A0 fallback;
-  - the view counts correctly.
-- **Rollout:** the owner sets the cut-over timestamp when applying the SQL. **Rollback:** clear the timestamp.
+**What it does.** After the owner activates the cut-over, every new mission row must carry `policy.contract` (v2), and
+every execution boundary reads a mission through one reader, `executionDecision()` in
+`supabase/functions/paperworld-task-dispatch/execution-authority.mjs`. Installation changes no behaviour: until
+activation every row is classified `legacy` exactly as before.
+
+- **Trusted, database-controlled era** (`sql/paperworld_authority_cutover_v1.sql`):
+  - two new columns on `paperworld_autonomous_missions_v5`: `authority_inserted_at` and `authority_era`
+    (`legacy` | `contract`), `NOT NULL`, **no default** after installation. Existing rows get the install time and
+    `legacy` (fast default, then dropped).
+  - the trigger `paperworld_authority_cutover_v1` (BEFORE INSERT OR UPDATE; by name it runs before every other mission
+    trigger) sets both on INSERT from `clock_timestamp()` and the switch. Whatever a writer sends (a backdated
+    `created_at`, a forged era or time) is replaced. `created_at` is never read.
+  - the switch is a singleton settings row (`paperworld_authority_cutover_v1`). The guard reads it `FOR SHARE`, and
+    activation locks it `FOR UPDATE`, so an insert and an activation are serialized: an insert that began before
+    activation commits as `legacy`, every insert after it is `contract`. A missing settings row refuses every insert
+    (`authority_cutover_unavailable`): fail closed.
+  - UPDATE can never change either column (`authority_cutover_immutable`), and a `contract`-era row can never lose or
+    lack its contract (`authority_contract_required`), even with the v2 guard disabled.
+  - the settings table refuses DELETE and any UPDATE outside the activation functions. Every change is recorded in the
+    append-only `paperworld_authority_cutover_events_v1`. Both tables have RLS on and no API role has any right.
+- **Private contracts instead of exemptions.** Studio and Wellbeing drafts (mission API) and their routine reminders
+  (routine writer) now carry a v2 contract with `repository:null`, `mode:"conversation"`, `writes:false`, no
+  capabilities, `maxFiles:0`, merge and deploy `never`, basis `owner_draft` or `routine`. The v2 guard accepts it only on
+  an inert row (no engine, no spec), refuses to attest or queue it, and `authorize()` grants nothing. There is no
+  exemption list.
+- **Readers.** `executionDecision(mission,{capability})`:
+  - a row **with** a contract: `validateContract`, `authorize()` for the exact capability of the boundary (dispatch
+    steps map through `STEP_CAPABILITY`: issue→`plan`, agent→`write_branch`, verify→`run_tests`, report→`draft_pr`),
+    writes granted, owner and project bound, basis bound (owner bases: the stored v1 view equals the contract's; routine
+    and CI: their trusted records), the spec inside the protected paths and file limit;
+  - a row **without** a contract: the A0 rules, only when the database classified it `legacy`; a missing, unknown or
+    `contract` era refuses (`contract_required`).
+  - Used by the dispatch claim of every step, recovery, the sweep, automatic retries, the owner's redo, intake replays
+    and the mission list (`server/luna/execution.cjs` re-exports it).
+- **No new legacy descendants.** An automatic retry or owner redo of a contract-less row is allowed only when
+  `paperworld_v5_authority_cutover_state()` answers exactly `{"active":false,"cutoverAt":null}`. Active, an error or
+  any other shape refuses (`legacy_after_cutover`, `409 legacy_redo_after_cutover`). The database also refuses that
+  insert on its own. Existing legacy rows still run, can still be cancelled and still complete.
+- **Fail closed when a guard is missing (A1.8 review).** While active, the cut-over guard does not rely on the other
+  guards. At every INSERT and every execution boundary (an UPDATE that sets or changes the engine or spec, or moves a
+  row into an executable status) it:
+  - refuses with `authority_guards_unavailable:<items>` unless `paperworld_authority_guards_intact_v1()` is empty:
+    every authority trigger (cut-over, v1, v2, inherit, initiative and routine standing, Luna task guard, attestation
+    immutability) exists, is enabled and runs exactly its own function, the v2 guard is not frozen, and every guard
+    function (and each helper it calls: structure, attestation, inert status, lineage keys, goal hash, initiative id)
+    still has the digest recorded when the cut-over file was applied (a replaced or altered function is a missing
+    guard);
+  - re-checks a contract's structure itself (`authority_contract_invalid:<reason>`) and its attestation for exactly
+    this row (`authority_contract_unverified`; an executable row at INSERT only through an attested parent bound to it).
+  The v2 guard checks the cut-over guard in turn: once the cut-over is installed, no INSERT and no execution boundary
+  passes while the cut-over trigger is disabled, dropped or rebound (otherwise a writer could send its own era and
+  time). Cancelling, failing or completing a mission stays possible (not a boundary).
+- **Initiative standing by contract provenance (A1.8 review).** `paperworld_initiative_standing_v1` now treats a row
+  as initiative work when `policy.initiative` is set **or** its immutable, attested contract's provenance is
+  `ci_initiative`. Only the owner's explicit redo itself is exempt (stored lineage `redoOf` without `retryOf`, of the
+  same owner's mission in the same project and thread with exactly this contract). An automatic retry of that redo
+  carries `retryOf` and needs `initiatives_paused=false`, engine v1 and dispatch on, at plan and at queue; the
+  dispatcher's early answer reads the same provenance. Before, such a retry carried no initiative flag and was not held
+  to the switch. The lineage and contract of every such row are immutable.
+- **Monitoring.** The read-only view `paperworld_authority_legacy_open_v1` (service role only) counts open legacy
+  rows by project and status, with the oldest and newest insertion times. A1.9 waits for it to reach 0.
+
+**Tests.** `tests/sql/paperworld-a1-8-authority-cutover.sql` (bypass attempts as every role, a disabled or missing guard
+or settings row, timestamp forgery and mutation, private contracts, the view, activation, deactivation, rollback and
+reinstall; after activation: forged contracts, executable inserts without an attested parent, every guard disabled,
+dropped, rebound or replaced in turn, the initiative redo/retry lineage); `tests/integration/authority-cutover-postgres.cjs`
+(concurrent cut-over in both lock orders, the real dispatcher, retry, redo, mission API and intake with the switch
+inactive, active and unreadable; the real owner redo of a CI initiative and the real retry of it while paused, also with
+a stale controller read; forged contracts through the service-role API, guards disabled and a helper replaced after
+activation);
+`tests/a1-authority-cutover.test.cjs` (the reader, descendants, private contracts, the SQL source, and the **writer
+registry**: it scans `server/`, `supabase/`, `js/`, `scripts/` and `sql/` for every insert shape and fails when a writer
+is added, removed or moved without being registered here).
 
 #### A1.8 writer inventory (every path that inserts into `paperworld_autonomous_missions_v5`)
 
-Found by searching `server/`, `supabase/`, `js/`, `scripts/` and `sql/` for `POST` and `INSERT` on the table. The
-browser cannot write it (RLS: `authenticated` has `select` only), so every writer runs with the service role. Rows are
-also created by **no** other path: the Copilot pilot and simulation, `paperworld-copilot-dispatch`, `mike-watch`,
-`system-health` and `js/cloud.js` only read or queue existing rows.
+The browser cannot write the table (RLS: `authenticated` has `select` only), so every writer runs with the service role.
+No other path creates rows: the Copilot pilot and simulation, `paperworld-copilot-dispatch`, `mike-watch`,
+`system-health` and `js/cloud.js` only read or queue existing rows. `tests/a1-authority-cutover.test.cjs` enforces
+this table.
 
-| # | Writer (file) | Projects | Contract today | Executable | What A1.8 must do |
-|---|---|---|---|---|---|
-| 1 | Matt task intake, submit (`server/v5-matt-task-intake.cjs`) | listening, pokemon | `owner_message` / `director_route` when the A1.4 contracts flag is on; none when off | yes, after attest | Turn the flag on before the cut-over; refuse when off after it |
-| 2 | Matt intake, investigate (same file) | listening | `owner_message` diagnostic contract when the flag is on; none when off | diagnostics only | Same as 1 |
-| 3 | Mission API create (`server/v5-autonomous-mission-api.cjs`) | listening, pokemon | `owner_draft` (A1.7) | never (`owner_draft_not_executable`) | None for coding projects |
-| 3b | Mission API create | **studio, wellbeing** | **none** (private drafts) | not by the Task Engine (no repository) | Give them an `owner_draft` contract, or exempt non-executable private drafts explicitly; otherwise the cut-over refuses them |
-| 4 | Mission API redo (same file) | listening, pokemon | inherits the original's contract verbatim (A1.5) | as the original | A redo of a pre-cut-over row without a contract is refused (the owner starts a new request) |
-| 5 | Dispatcher automatic retry, `queueRetry` and the sweep (`supabase/functions/paperworld-task-dispatch/index.mjs`) | listening, pokemon | inherits verbatim (A1.5) | as the original | Same as 4: no automatic retry of a legacy row after the cut-over (report to the owner instead) |
-| 6 | Routine writer `paperworld_v1_stage_routine_draft` (`sql/paperworld_routine_contracts_v1.sql`, A1.6; older versions in `paperworld_phase5_routines_do_work.sql`, `paperworld_routine_loop_release_v1.sql` are superseded) | listening, pokemon | `routine` | yes, while the routine is enabled | None |
-| 6b | Same routine writer | **studio, wellbeing** | **none** (review-only or reminder) | never | Give them a non-executable routine contract, or exempt them explicitly |
-| 7 | CI initiatives (`supabase/functions/paperworld-watch/index.mjs`) | listening, pokemon | `ci_initiative` (A1.7) | yes, while initiatives are on | None (reconciliation never inserts) |
-| 8 | Luna finding task `paperworld_luna_create_finding_task_v1` (`sql/paperworld_source_contracts_v1.sql`; L8 version in `paperworld_luna_finding_tasks_v1.sql` is superseded) | listening | `luna_finding` (A1.7) | never queued | None |
-| — | Rollback files (`*_rollback.sql`) | — | restore older writers without contracts | — | Never apply a writer rollback after the cut-over without clearing the timestamp first |
+| # | Writer (file) | Projects | Contract after A1.8 | Executable |
+|---|---|---|---|---|
+| 1 | Matt task intake, submit (`v5-matt-task-intake.cjs`) | listening, pokemon | `owner_message` / `director_route` (flag `PAPERWORLD_A1_CONTRACTS` **must be on**) | yes, after attest |
+| 2 | Matt intake, investigate (same file) | listening | `owner_message` diagnostic (same flag) | diagnostics only |
+| 3 | Mission API create (`v5-autonomous-mission-api.cjs`) | listening, pokemon | `owner_draft` | never |
+| 3b | Mission API create | studio, wellbeing | **private** `owner_draft` (A1.8) | never |
+| 4 | Mission API redo (same file) | all | inherited verbatim; a legacy original only while inactive | as the original |
+| 5 | Dispatcher automatic retry (`paperworld-task-dispatch/index.mjs`) | listening, pokemon | inherited verbatim; a legacy parent only while inactive | as the original |
+| 6 | Routine writer `paperworld_v1_stage_routine_draft` (`paperworld_authority_cutover_v1.sql`; superseded versions: `paperworld_routine_contracts_v1.sql`, `paperworld_routine_loop_release_v1.sql`, `paperworld_phase5_routines_do_work.sql`) | listening, pokemon | `routine` | while the routine is enabled |
+| 6b | Same routine writer | studio, wellbeing | **private** `routine` (A1.8) | never |
+| 7 | CI initiatives (`paperworld-watch/index.mjs`) | listening, pokemon | `ci_initiative` | while initiatives are on |
+| 8 | Luna finding task (`paperworld_source_contracts_v1.sql`; superseded: `paperworld_luna_finding_tasks_v1.sql`) | listening | `luna_finding` | never queued |
+| — | Rollback files (`*_rollback.sql`) | — | restore older writers | — |
 
-Before the owner sets the cut-over timestamp: rows 1–2 need the contracts flag on, and rows 3b and 6b (the only
-non-coding writers) need a contract or an explicit, tested exemption. A1.8 adds a test that repeats this search and
-fails when a new writer appears that is not in this table.
+Superseded files are never re-applied after their replacements. A writer rollback (A1.6, A1.7) must never be applied
+while the cut-over is active: deactivate first.
+
+#### A1.8 installation (owner; nothing activates)
+
+1. Re-apply `sql/paperworld_execution_authority_v2.sql` (adds the private-contract rule; re-runnable).
+2. Apply `sql/paperworld_authority_cutover_v1.sql` (re-runnable). It must come **before** step 3: the new readers
+   select `authority_era`.
+3. Deploy `paperworld-task-dispatch`, then `paperworld-watch`, then Render on the merged commit.
+4. Read-only check: `select public.paperworld_v5_authority_cutover_state()` → `{"active":false,"cutoverAt":null}`;
+   `select count(*) from paperworld_autonomous_missions_v5 where authority_era<>'legacy'` → 0; new missions keep
+   working exactly as before.
+
+#### A1.8 activation prerequisites (all required; a separate owner decision after installation)
+
+1. Installation steps 1–4 done, and the A1.7 live acceptance of the new source paths passed.
+2. `PAPERWORLD_A1_CONTRACTS=on` on Render and on `paperworld-luna-health`, verified: the latest owner-message missions
+   carry `policy.contract` (otherwise rows 1–2 are refused after activation).
+3. `select public.paperworld_authority_cutover_prerequisites_v1()` (SQL editor, owner) returns `{}`. It checks: the
+   cut-over, v1, v2, inherit, initiative, routine and Luna-task triggers enabled; the settings protection; the v2 guard
+   not frozen; the trusted columns `NOT NULL` without default; the private contracts for Studio and Wellbeing; the v2
+   private rule; the routine and finding writers emit contracts. It includes `paperworld_authority_guards_intact_v1()` (see "Fail closed when a guard
+   is missing").
+4. Review `select * from public.paperworld_authority_legacy_open_v1`. Those rows keep running, but after activation
+   they get no automatic retry and no redo (the owner starts a new request instead).
+5. Accept the behaviour change: new Studio and Wellbeing drafts cannot be piloted or simulated (they were never
+   executable), and legacy retries and redos stop.
+
+**Activate:** `select public.paperworld_authority_cutover_activate_v1();` (owner only; it refuses with
+`authority_cutover_prerequisites:<items>` if anything is missing; idempotent). Verify with the state function and one
+new owner message (its row has `authority_era='contract'`).
+
+#### A1.8 rollback (safe order)
+
+- **Turn off** (the normal rollback): `select public.paperworld_authority_cutover_deactivate_v1();`. New rows are
+  `legacy` again at once. Rows written while active keep the `contract` era (and their contracts).
+- **Uninstall:** first redeploy the pre-A1.8 `paperworld-task-dispatch` and Render, then apply
+  `sql/paperworld_authority_cutover_v1_rollback.sql`. It deactivates, removes the guard, state, view, prerequisites
+  and activation functions, restores the A1.6 routine writer byte for byte, and keeps the columns (with defaults again)
+  and both tables. It never changes a mission row.
+- Never roll back the v2 guard, A1.6 or A1.7 while the cut-over is active: deactivate first.
+- **Re-applying a guard file** (v2, A1.6, A1.7) after the cut-over file changes the recorded guard functions: re-apply
+  `sql/paperworld_authority_cutover_v1.sql` right after it, in the installation order. While active, executable work is
+  refused (`authority_guards_unavailable:function:…`) until it is re-applied; nothing unsafe runs in between.
+- The uninstall restores the A1.7 initiative standing guard byte for byte as well and removes the integrity check and
+  its digests.
 
 ### A1.9 — Remove the legacy fallback (after drain)
 
@@ -745,7 +850,7 @@ capability integration is step 7 work and is not part of A1.
 | A1.5 | **Done (deployed).** Deployed `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
 | A1.4 hotfix (PR #392) | **Done (deployed).** The Self contextual-confirmation benchmark passed: the proposal was consumed and exactly one attested mission was queued |
 | R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
-| A1.8 | Set the cut-over timestamp |
+| A1.8 | Install (A1.8 installation), then, separately, activate after the prerequisites (A1.8 activation prerequisites). Rollback: deactivate |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
 | Each PR | Merge after the independent review. A1 PRs are never auto-merged |
 
@@ -757,7 +862,7 @@ capability integration is step 7 work and is not part of A1.
 | Model output widens authority | The model reader has no input for decision fields; only issued deterministic intents reach `buildContract`; unknown or non-evidence ids reject the whole proposal; tests and mutations in A1.2 |
 | A contract is replayed on another owner or mission | `subject` plus `verifyBinding` against server-fetched records (A1.2); the A1.3 SQL guard checks `subject`, provenance and inheritance against the row (implemented) |
 | A planned capability is treated as available | Status is part of the registry; `check()` and `validateContract()` refuse anything not `implemented`; the read-only interfaces have no executor. Making one executable needs its implementation, tests and a reviewed status change |
-| The cut-over trigger blocks an unexpected writer | A1.7 covers every known writer. A1.8 rolls back by clearing the timestamp. A grep-based test lists every `INSERT` path |
+| The cut-over trigger blocks an unexpected writer | Every known writer carries a contract (private ones for Studio and Wellbeing). The writer-registry test fails on a new `INSERT` path. Rollback: deactivate |
 | Changes to the SQL plan check (R2) break Joey or Luna planning | Separate PR, full SQL integrations, rollback to the literal version |
 | Contract fields leak private data into the public repo | Contracts live only in Supabase. Tests use synthetic ids. provenance references are ids only, never free text |
 | A short confirmation ("yes") is detached from the proposal, or authorizes something else | Self benchmark: proposal-bound, expiring, single-use confirmation before Structured Intent activates (A1.4) |

@@ -3,7 +3,9 @@
  * reservation. A verified PR is merged ONLY when the owner switched on
  * controller.auto_merge_verified and the trusted workflow proved its exact head.
  */
-import {taskWritesAllowed} from './luna-mode.mjs';
+// A1.8: every execution boundary reads the mission through the one execution-authority reader (contract via
+// authorize(), legacy rows only when the database classified them as legacy).
+import {taskWritesAllowed,STEP_CAPABILITY,legacyDescendantAllowed,hasContract} from './execution-authority.mjs';
 import {inheritPolicy,sameMissionRow,resumableMission} from './authority-contract.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
@@ -78,7 +80,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
  }
  async function readMission(id){
   const mission=await fetchOne('paperworld_autonomous_missions_v5',{
-   select:'id,owner_id,thread_id,goal,project_id,status,engine,spec,policy',id:'eq.'+id});
+   select:'id,owner_id,thread_id,goal,project_id,status,engine,spec,policy,authority_era',id:'eq.'+id});
   if(!mission||mission.engine!=='v1')throw Error('mission_scope_invalid');
   verifyBoundedSpec(mission.spec,mission.project_id);
   return mission;
@@ -200,6 +202,13 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   // Luna L8 finding tasks are not executable (the database also refuses it): never retried.
   if(!taskWritesAllowed(mission)||mission?.policy?.source==='luna_finding')return {state:'not_retried'};
   if(!UUID.test(mission.thread_id||'')||typeof mission.goal!=='string')return {state:'not_retried'};
+  // A1.8: a retry of a legacy (contract-less) mission is a new legacy row: only while the database says the cut-over is
+  // inactive. An unreadable answer refuses (the database refuses the insert as well).
+  if(!hasContract(mission)){
+   let state=null;
+   try{state=await rpc('paperworld_v5_authority_cutover_state')}catch(_){}
+   if(!legacyDescendantAllowed(state))return {state:'not_retried',reason:'legacy_after_cutover'};
+  }
   // A1.6: a routine's standing decision ends when the owner pauses or deletes the routine or turns routines_start_work
   // off: an automatic retry of its mission needs both now (the owner's own redo stays an explicit owner action). This
   // is the early answer; the database enforces the same in the queueing transaction (paperworld_routine_standing_v1).
@@ -214,8 +223,10 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
     return {state:'not_retried'};
   }
   // A1.7: a CI initiative's retry is new automatic work; it needs the owner's initiatives switch on now (the database
-  // re-checks it in the queueing transaction: paperworld_initiative_standing_v1).
-  if(mission.policy?.initiative===true){
+  // re-checks it in the queueing transaction: paperworld_initiative_standing_v1). A1.8 review: classified by the
+  // trusted ci_initiative contract provenance too, so a retry of the owner's redo of an initiative (which drops the
+  // initiative keys but keeps the contract) is held to the switch as well.
+  if(mission.policy?.initiative===true||mission.policy?.contract?.provenance?.basis==='ci_initiative'){
    let ctrl;
    try{ctrl=await fetchOne('paperworld_autonomous_controller_v5',{select:'engine,dispatch_enabled,initiatives_paused',singleton:'eq.true'})}
    catch(_){return {state:'retry_failed'}}
@@ -280,7 +291,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
   const ctrl=await fetchOne('paperworld_autonomous_controller_v5',{select:'engine,dispatch_enabled',singleton:'eq.true'});
   if(ctrl?.engine!=='v1'||ctrl.dispatch_enabled!==true)return 0;
   const rows=await db('paperworld_autonomous_missions_v5?'+new URLSearchParams({
-   select:'id,owner_id,thread_id,goal,project_id,status,spec,policy,last_error',engine:'eq.v1',
+   select:'id,owner_id,thread_id,goal,project_id,status,spec,policy,last_error,authority_era',engine:'eq.v1',
    status:'in.(needs_you,failed)',last_error:'in.('+AUTO_RETRY.join(',')+')',
    updated_at:'gte.'+new Date(clock()-48*3600e3).toISOString(),order:'updated_at.desc',limit:'5'}));
   let queued=0;
@@ -307,7 +318,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    !['create_issue','start_agent','await_agent','verify','report'].includes(step.capability))
    throw Error('invalid_task_claim');
   const mission=await readMission(step.mission_id);
-  if(!taskWritesAllowed(mission))return fail(step.step_id,worker,'write_authorization_required');
+  if(!taskWritesAllowed(mission,{capability:STEP_CAPABILITY[step.capability]}))return fail(step.step_id,worker,'write_authorization_required');
   const project=mission.project_id,spec=mission.spec;
   const config=taskProject(project);
   const steps=await readSteps(mission.id);

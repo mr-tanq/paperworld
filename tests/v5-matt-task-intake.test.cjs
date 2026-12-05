@@ -22,7 +22,8 @@ function setup({engine='v1',enabled=true,queue=true}={}){
    if(method==='POST'){
     const payload=JSON.parse(opts.body);
     if(saved)throw Error('duplicate_mission');
-    saved={...payload};return response([{...payload}]);
+    // the database classifies every row it inserts (A1.8: inactive cut-over → legacy)
+    saved={...payload,authority_era:'legacy'};return response([{...saved}]);
    }
   }
   if(path.endsWith('/paperworld_v5_plan_task')){

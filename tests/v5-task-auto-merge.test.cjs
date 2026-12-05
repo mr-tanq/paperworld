@@ -35,6 +35,7 @@ function fixture({autoMerge=true,head=HEAD,draft=true,merged=false,mergeStatus=2
    if(u.pathname.includes('/rpc/')){
     const name=u.pathname.split('/').pop(),args=JSON.parse(opts.body||'{}');
     if(name==='paperworld_v5_resume_due_budget')return json(0);
+    if(name==='paperworld_v5_authority_cutover_state')return json({active:false,cutoverAt:null});
     if(name==='paperworld_v5_claim_task_step')return json([{step_id:steps[4].id,mission_id:mission,capability:'report'}]);
     if(name==='paperworld_v5_finish_task_step'){finished.push(args.p_result);return json(true)}
     if(name==='paperworld_v5_fail_step'){failed.push(args.p_reason);return json(true)}
@@ -44,7 +45,7 @@ function fixture({autoMerge=true,head=HEAD,draft=true,merged=false,mergeStatus=2
     return json([{engine:'v1',dispatch_enabled:true,live_adapters:['copilot_agent'],auto_merge_verified:autoMerge}]);
    if(u.pathname.endsWith('/paperworld_autonomous_effects_v5'))return json([]);
    if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))
-    return json([{id:mission,owner_id:owner,engine:'v1',project_id:'listening',status:'running',goal:'Authorize code changes: fix the fixture',spec,policy:{lunaExecution:'code_change'}}]);
+    return json([{id:mission,owner_id:owner,engine:'v1',project_id:'listening',status:'running',authority_era:'legacy',goal:'Authorize code changes: fix the fixture',spec,policy:{lunaExecution:'code_change'}}]);
    if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))return json(steps);
   }
   if(u.hostname==='api.github.com'){

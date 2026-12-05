@@ -25,7 +25,7 @@ const JOEY_SPEC={title:'Fix the battle scene freeze',summary:'Stop the battle sc
 const psql=sql=>execFileSync('psql',['--no-psqlrc','-X','-q','-At','-v','ON_ERROR_STOP=1','-c',sql],
  {encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
 const one=sql=>{const out=psql('select coalesce(to_jsonb(x),\'null\'::jsonb) from ('+sql+') x limit 1');return out?JSON.parse(out):null};
-const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
+const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,authority_era from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
 const attestation=id=>one("select verified_by,parent_id,goal_sha256,thread_id,project_id from public.paperworld_contract_attestations_v2 where mission_id='"+id+"'");
 const steps=id=>Number(psql("select count(*) from public.paperworld_autonomous_steps_v5 where mission_id='"+id+"'"));
 const count=()=>Number(psql('select count(*) from public.paperworld_autonomous_missions_v5'));
