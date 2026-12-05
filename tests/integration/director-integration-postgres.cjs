@@ -654,9 +654,9 @@ test('retries, redo and CI initiatives keep working with contract missions (A1.5
  assert.deepEqual(mission(retry2.missionId).policy.confirmation,mission(yes.requestId).policy.confirmation);
  // the CI initiative writer (paperworld-watch) copies the project's latest policy: without an owner's contract or confirmation
  const src=require('node:fs').readFileSync(require('node:path').join(__dirname,'../../supabase/functions/paperworld-watch/index.mjs'),'utf8');
- assert.match(src,/const \{retryOf,retryReason,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
+ assert.match(src,/const \{retryOf,retryReason,redoOf,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
  const last=mission(yes.requestId).policy;
- const {retryOf,retryReason,contract,confirmation,...base}=last;
+ const {retryOf,retryReason,redoOf,contract,confirmation,...base}=last;
  const key='ci:42:'+'a'.repeat(40);
  const ciId=psql("select public.paperworld_initiative_mission_id_v2('listening','"+key+"')");
  const ci={id:ciId,owner_id:OWNER,thread_id:MATT,project_id:'listening',goal:'Fix the failing CI run',status:'draft',

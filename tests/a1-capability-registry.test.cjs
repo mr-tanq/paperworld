@@ -255,6 +255,14 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // A1.3: the offline generator of the SQL registry seed is a build tool (no IO beyond its own SQL file), not a caller.
  // A1.4: the owner-message writers reach the contract only through server/authority/ (dual-write, binding,
  // attestation and server-issued proposals); no other production file imports these modules.
+ // A1.5: the retry writer (dispatcher) and the owner redo (mission API) import ONLY inheritPolicy and sameMissionRow:
+ // they carry the parent's authorization verbatim and never build one.
  assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','server/authority/a1-contracts.cjs',
-  'server/authority/owner-proposals.cjs']);
+  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs']);
+ for(const f of ['server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/index.mjs']){
+  const s=fs.readFileSync(path.join(ROOT,f),'utf8');
+  const imports=[...s.matchAll(/(?:import|const)\s*\{([^}]*)\}\s*(?:from|=\s*require\()\s*'[^']*authority-contract\.mjs'/g)].map(m=>m[1].replace(/\s/g,''));
+  assert.deepEqual(imports,['inheritPolicy,sameMissionRow'],f);
+  assert.doesNotMatch(s,/capability-registry\.mjs|\/intent\.mjs/,f);
+ }
 });

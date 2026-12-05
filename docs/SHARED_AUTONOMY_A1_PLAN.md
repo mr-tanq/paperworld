@@ -19,8 +19,10 @@ Status:
   `paperworld_execution_authority_v2.sql`, applied by the owner). They are inert until a writer emits
   `policy.contract` (A1.4, flags off). The owner added a benchmark for activation: contextual authorization of a
   proposal ("Self"), see A1.4.
-- **A1.4 is implemented behind flags, all off.** Its SQL is not applied and nothing is deployed. The exact deployment
+- **A1.4 is merged behind flags, all off.** Its SQL is not applied and nothing is deployed. The exact deployment
   dependencies and activation order are in "A1.4 deployment and activation runbook" below.
+- **A1.5 (retry and redo inheritance) is implemented** (see "A1.5" below). It is the retry/redo gate of the A1.4
+  runbook, met once A1.5 is merged and deployed with the flags off and the post-deploy check passes.
 
 Roadmap: [`SHARED_AUTONOMY_V1.md`](SHARED_AUTONOMY_V1.md), step 2.
 
@@ -265,14 +267,14 @@ saved and the database armed it (publication fails: no notice; save fails: withd
 withdrawn and a correction is shown and stored); the confirmation trigger and the diagnostic permission fail closed on
 SQL NULL. Rollout: see the runbook below. **All flags stay off until retry/redo compatibility is verified.**
 
-#### A1.4 deployment and activation runbook (owner only; nothing here is done by this PR)
+#### A1.4 deployment and activation runbook (owner only; nothing here is done by the A1.4 or A1.5 PR)
 
-**Gate.** Every flag stays off until the owner has verified retry/redo compatibility for contract missions (the A1.5
-review: the automatic retry in `paperworld-task-dispatch` and the owner redo in the Render mission API must carry the
-parent's contract, attestation and confirmation). The synthetic PostgreSQL test
-`retries, redo and CI initiatives keep working with contract missions` passes, but it is not a production
-verification. Steps 1–3 below change nothing visible with the flags off and may be done before the gate; steps 4–6
-only after it.
+**Gate.** Every flag stays off until retry/redo compatibility for contract missions is verified. A1.5 provides it:
+the automatic retry (`paperworld-task-dispatch` `queueRetry`), the owner redo (Render mission API) and the CI
+initiative (`paperworld-watch`) are tested against PostgreSQL with the production trigger set
+(`tests/integration/retry-redo-postgres.cjs`). The gate is met only when A1.5 is **merged and deployed** (steps 2–3
+below, with the A1.5 code) and the post-deploy check in step 4 passes. Steps 1–3 change nothing visible with the flags
+off; steps 5–6 only after the gate.
 
 **Prerequisites already in production** (check, do not re-apply):
 
@@ -296,11 +298,21 @@ only after it.
    confirmation; required before contracts are on, or the v2 guard refuses the initiative), then
    `paperworld-luna-health` (accepts the optional `missionId` and calls `paperworld_luna_diagnostic_permission_v1` /
    `claim_v2`; required before contracts are on, because the server then sends `missionId`, which the deployed
-   version rejects as `invalid_action`). `paperworld-task-dispatch` has no behaviour change in A1.4 (a test export
-   and the shared `intent.mjs` used by the server); redeploying it keeps the source in step, and is optional.
+   version rejects as `invalid_action`). Then `paperworld-task-dispatch` (A1.5: the retry inherits through
+   `inheritPolicy` and resumes only on its own row; required before contracts are on). The A1.5 `paperworld-watch`
+   also drops `redoOf` from a CI initiative (required: a CI initiative copied from a redo of a contract mission is
+   otherwise refused by the v2 guard).
 3. **Render (flags off):** deploy the server (`v5-matt-task-intake.cjs`, `director-direct-chat.cjs`,
-   `matt-delegation.cjs`, `server/authority/*`). With the flags off it behaves exactly as before.
-4. **Gate:** retry/redo compatibility verified (see above). Do not continue otherwise.
+   `matt-delegation.cjs`, `server/authority/*`, and the A1.5 `v5-autonomous-mission-api.cjs` redo). With the flags
+   off it behaves exactly as before (v1 and legacy retries and redos keep their exact policy shape).
+4. **Gate (post-deploy check, read-only):** the deployed `paperworld-task-dispatch`, `paperworld-watch` and Render
+   are the A1.5 commit or later; the database functions are unchanged from the reviewed files (the A1.5 check on
+   2026-12-05 found the production bodies of A0, guard v2, inheritance, attestation, `plan_task`, `queue_task` and
+   the Luna guards byte-identical to the repository: compare
+   `select p.proname, md5(p.prosrc) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
+   and p.proname like 'paperworld_%'` with a synthetic database built from `tests/sql/paperworld-a1-5-retry-redo.sql`);
+   and the five mission triggers are exactly A0, v2, v2 inheritance and the two Luna guards, plus the A1.4
+   confirmation trigger after step 1. Do not continue otherwise.
 5. **Contracts:** set `PAPERWORLD_A1_CONTRACTS=on` on Render first, then on `paperworld-luna-health`. Never the other
    way round: `paperworld-luna-health` with the flag on refuses a diagnostic request without `missionId`
    (`mission_required`), which a Render server with the flag off does not send.
@@ -340,17 +352,45 @@ existing contract missions keep their attested contract (guard v2 still applies 
 
 ### A1.5 — Retry and redo inherit the contract
 
+**Status: implemented (A1.5 PR); no flag, nothing deployed.** With the A1.4 flags off it changes nothing: v1 and
+legacy retries and redos keep their exact previous policy shape.
+
+- **Audit (actual paths):**
+  - automatic retry: `queueRetry` in `paperworld-task-dispatch/index.mjs`, reached from `fail()`, the trusted
+    verification, the merge-conflict path, the missing-PR path and `sweepRetries` (two retries per original,
+    `retryDepth`, deterministic id `paperworld-retry:<parent>`);
+  - owner redo: `redo` in `server/v5-autonomous-mission-api.cjs` (stopped `needs_you`/`failed` v1 coding missions of
+    the owner's own thread, deterministic id `paperworld-owner-redo:<orig>`);
+  - CI initiative: `paperworld-watch` copies the project's latest mission policy (not a retry or redo, but it copied
+    `redoOf`; fixed);
+  - no other writer copies `retryOf`/`redoOf` (village, proof and resident views only read them).
 - **Changes:**
-  - `queueRetry` in `paperworld-task-dispatch/index.mjs` and `redo` in `v5-autonomous-mission-api.cjs` copy
-    `policy.authority` and `policy.contract` verbatim (`inheritContract`). They never rebuild them.
-  - The Luna-finding refusal and the `ci_repair` mapping stay as they are.
-- **Tests:**
-  - a retry chain;
-  - redo after `needs_you`;
-  - redo of a v1 row;
-  - redo of a legacy row without authority (still governed by the fallback);
-  - tampering with an inherited authority is refused in SQL.
-- **Rollout:** deploy the dispatcher and Render.
+  - one shared helper in `authority-contract.mjs`: `inheritPolicy(parentPolicy, {drop, lineage})` copies the
+    parent's policy and carries `authority`, `contract` (through `inheritContract`: validated, copied, never rebuilt)
+    and `confirmation` verbatim. Lineage can neither drop nor override them; a parent with an invalid contract, or a
+    v1 decision that disagrees with its contract, is not retried or redone (`not_retried`, `redo_authority_invalid`);
+  - `queueRetry` and `redo` use it; neither builds or names a contract;
+  - interrupted or concurrent requests: an existing row at the deterministic id is planned or queued only if it is
+    exactly the row the writer would write (`sameMissionRow`: owner, thread, project, goal, identical policy);
+    otherwise `retry_conflict` / `redo_conflict`. A lost insert race re-reads and continues on the same row;
+  - `paperworld-watch` drops `redoOf` (lineage) from a CI initiative, like `retryOf`, contract and confirmation;
+  - unchanged: retry limits (two per original, the last one narrowed to three files), budgets, protected paths,
+    the Luna-finding refusal, the `ci_repair` mapping, trusted verification. A redo keeps the original's `retryDepth`.
+- **Tests:** `tests/a1-retry-redo.test.cjs` (offline) and `tests/integration/retry-redo-postgres.cjs` against
+  PostgreSQL with the production trigger set (`tests/sql/paperworld-a1-5-retry-redo.sql` adds the L8 guard):
+  multi-generation retries with inherited attestations and the retry limit; redo after `needs_you`, redo of a redo
+  and retry of a redo; a confirmed (A1.4) mission through retry and redo; v1 and legacy rows with their exact
+  previous shapes; tampering (widened, dropped, added or moved authorization, another goal, thread or project,
+  immutable after insert, forged or invalid parents, an unattested parent left inert); concurrent retries and redo
+  taps (one mission, one run); interrupted requests (resume on the same row, refuse a foreign row); the real
+  `paperworld-watch` from a redo of a contract mission. Writer mutations: all caught.
+- **Production schema (read-only check, 2026-12-05):** A0, guard v2, inheritance, attestation, `plan_task`,
+  `queue_task` and the Luna guards are byte-identical to the repository; no row has a contract, confirmation or
+  attestation; 7 retries and 1 redo exist (all legacy, `retryDepth` ≤ 1).
+- **Rollout:** deploy `paperworld-task-dispatch`, `paperworld-watch` and Render (flags off), as in the A1.4 runbook.
+  **Rollback:** redeploy the previous versions (the database enforces exact inheritance either way).
+- **Known, unchanged (A1.7):** a CI initiative still copies the latest mission's other policy keys (for example a v1
+  `authority` or `retryDepth`); A1.7 gives CI initiatives their own decision and contract.
 
 ### A1.6 — Routines write v2
 
@@ -448,7 +488,8 @@ capability integration is step 7 work and is not part of A1.
 | A1.3, A1.3.1 | **Done:** merged, and `paperworld_capability_registry_v1.sql`, then `paperworld_execution_authority_v2.sql`, installed in production (inert until A1.4 is activated). Rollback only with `paperworld_execution_authority_v2_rollback.sql` |
 | A1.6, A1.7, A1.8, R2, R5+ | Apply the SQL file that the PR names, in order |
 | A1.4 | Follow "A1.4 deployment and activation runbook": apply `paperworld_owner_proposals_v1.sql`, then `paperworld_diagnostic_capability_v1.sql`; deploy `paperworld-watch`, `paperworld-luna-health` (and optionally `paperworld-task-dispatch`), then Render, all with flags off; **only after retry/redo compatibility is verified**, set `PAPERWORLD_A1_CONTRACTS=on` (Render, then `paperworld-luna-health`), then `PAPERWORLD_A1_CONFIRMATIONS=on` (Render) |
-| A1.5, A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
+| A1.5 | Deploy `paperworld-task-dispatch`, `paperworld-watch` and Render with the flags off (A1.4 runbook steps 2–3), then run the post-deploy check (step 4). This meets the retry/redo gate |
+| A1.7, R1, R3 | Deploy Render, `paperworld-task-dispatch` or `paperworld-watch` as the PR states |
 | A1.8 | Set the cut-over timestamp |
 | A1.9 | Confirm the legacy count is 0, or cancel the remaining legacy rows |
 | Each PR | Merge after the independent review. A1 PRs are never auto-merged |

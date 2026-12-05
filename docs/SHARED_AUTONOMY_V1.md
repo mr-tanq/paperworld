@@ -33,7 +33,7 @@ and kernel rules as any other work.
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 implemented behind flags (off); A1.5+ planned |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 merged behind flags (off); A1.5 implemented (retry/redo inheritance); A1.6+ planned |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Autonomous Execution Loop | A1, K (AL as consumer) | design only |
@@ -680,6 +680,22 @@ byte-identical, rows without a contract unchanged.
   permission fail closed on SQL NULL (empty, null, partial or mistyped records; missing or JSON-null fields).
 - **Deployment and activation.** Exact dependencies and order: "A1.4 deployment and activation runbook" in
   `SHARED_AUTONOMY_A1_PLAN.md`. All flags stay off until retry/redo compatibility is verified.
+
+### A1.5 — Retry and redo authority inheritance (implemented; nothing deployed)
+
+- The automatic retry (`paperworld-task-dispatch` `queueRetry`) and the owner redo (Render mission API) build the
+  child's policy with one shared helper, `inheritPolicy` (`authority-contract.mjs`): the parent's `authority`,
+  `contract` (through `inheritContract`) and `confirmation` are carried verbatim, never rebuilt or widened; a parent
+  with an invalid contract or a v1/v2 disagreement is not retried or redone. The database enforces the same (exact
+  inheritance, inherited attestation, the parent's confirmation).
+- Interrupted or concurrent requests resume only on exactly the row they would have written (`sameMissionRow`);
+  anything else is refused (`retry_conflict`, `redo_conflict`). One mission and one run per stop.
+- `paperworld-watch` no longer copies `redoOf` into a CI initiative (an A1.4 activation blocker: the v2 guard refused
+  an initiative copied from a redo of a contract mission).
+- Retry limits, budgets, protected paths and verification are unchanged; v1 and legacy rows keep their exact shapes.
+- Tested against PostgreSQL with the production trigger set (checked read-only against production on 2026-12-05:
+  the function bodies are byte-identical to the repository). Gate for the A1.4 flags: A1.5 merged, deployed and the
+  post-deploy check in the A1.4 runbook (`SHARED_AUTONOMY_A1_PLAN.md`).
 
 ## A2 — Bounded Evidence Discovery (not implemented)
 
