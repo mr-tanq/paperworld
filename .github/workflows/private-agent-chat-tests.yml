@@ -95,6 +95,11 @@ on:
       - 'tests/fixtures/a1-r1-director-literals.json'
       - 'tests/fixtures/a1-r1-legacy/**'
       - 'scripts/director-literal-ratchet.cjs'
+      - 'sql/paperworld_v5_plan_task_registry_v1.sql'
+      - 'sql/paperworld_v5_plan_task_registry_v1_rollback.sql'
+      - 'tests/sql/paperworld-a1-r2-plan-task-registry.sql'
+      - 'tests/integration/plan-task-registry-postgres.cjs'
+      - 'tests/a1-r2-plan-task-registry.test.cjs'
       - 'server/v5-autonomous-policy.cjs'
       - 'server/v5-task-spec.cjs'
       - 'supabase/functions/paperworld-task-dispatch/capability-registry.mjs'
@@ -419,6 +424,7 @@ jobs:
             tests/a1-source-contracts.test.cjs \
             tests/a1-authority-cutover.test.cjs \
             tests/a1-r1-registry-consumers.test.cjs \
+            tests/a1-r2-plan-task-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -698,6 +704,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a18_synthetic \
             -f tests/sql/paperworld-a1-8-authority-cutover.sql
+      - name: Shared Autonomy A1.R2 — plan_task reads the Capability Registry (parity, fail closed, rollback) (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a1r2_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a1r2_synthetic \
+            -f tests/sql/paperworld-a1-r2-plan-task-registry.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -817,6 +831,7 @@ jobs:
           # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_v5_plan_task_registry_v1.sql
           node --test tests/integration/director-integration-postgres.cjs
       - name: Shared Autonomy A1.5 — real retry, redo and CI initiative writers inherit exactly (PostgreSQL 17, synthetic)
         env:
@@ -829,6 +844,7 @@ jobs:
           # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_v5_plan_task_registry_v1.sql
           node --test tests/integration/retry-redo-postgres.cjs
       - name: Shared Autonomy A1.6 — routine writer, concurrency, interruption, retry and redo (PostgreSQL 17, synthetic)
         env:
@@ -841,6 +857,7 @@ jobs:
           # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_v5_plan_task_registry_v1.sql
           node --test tests/integration/routine-contracts-postgres.cjs
       - name: Shared Autonomy A1.7 — real watcher, dispatcher and mission API, concurrency, revoked authorization (PostgreSQL 17, synthetic)
         env:
@@ -853,6 +870,7 @@ jobs:
           # installed as in production (initiatives switch present; A1.8 installed, not active): the readers select authority_era
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -c 'alter table public.paperworld_autonomous_controller_v5 add column if not exists initiatives_paused boolean not null default false'
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_authority_cutover_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -f sql/paperworld_v5_plan_task_registry_v1.sql
           node --test tests/integration/source-contracts-postgres.cjs
       - name: Shared Autonomy A1.8 — concurrent cut-over, real writers and readers, legacy descendants, fail closed (PostgreSQL 17, synthetic)
         env:
@@ -862,6 +880,16 @@ jobs:
           PGUSER: postgres
           PGDATABASE: a18_synthetic
         run: node --test tests/integration/authority-cutover-postgres.cjs
+      - name: Shared Autonomy A1.R2 — real writers plan through the registry; the A1.8 suite with A1.R2 installed (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+          PGDATABASE: a1r2_synthetic
+        run: |
+          node --test tests/integration/plan-task-registry-postgres.cjs
+          node --test tests/integration/authority-cutover-postgres.cjs
       - name: Luna Stage 3 — evidence, evolution view and proposal gates on PostgreSQL 17 (synthetic)
         env:
           PGPASSWORD: synthetic-only

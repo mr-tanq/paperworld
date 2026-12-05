@@ -834,7 +834,42 @@ and `sql/`, and fails if the count grows. Order:
      list; the Copilot pilot reply names its one fixed pilot repository.
 2. **R2 — SQL plan check:** `paperworld_v5_plan_task` reads paths, tests and repository from
    `paperworld_directors_v1` (A1.3) instead of literals. This touches a critical function, so it is a separate PR with its
-   own SQL tests.
+   own SQL tests. **Implemented (PR pending review; not applied to production).**
+
+   What R2 did (`sql/paperworld_v5_plan_task_registry_v1.sql`, rollback `…_rollback.sql`):
+   - New table `paperworld_engine_projects_v1` (project → allowed path roots, test ids, test paths), GENERATED from the
+     JS registry by `scripts/capability-registry-sql.cjs` (`--check` covers both SQL files). Its project must be a
+     Director's `project_id`; constraints check every list (size, no NULL, no duplicate, syntax, test paths inside the
+     roots, no `assets/`, `addons/`, `node_modules/` root). Read-only for `authenticated` and `service_role`; nobody writes
+     it through the API. `paperworld_directors_v1` is not altered (the A1.8 guards read it with `%rowtype`).
+   - `paperworld_v5_plan_task` takes the Director, repository and file limit from `paperworld_directors_v1` and the roots
+     and test ids from the new table. Everything else is unchanged (shape and sizes, draft only, Director and repository
+     binding, noAutoMerge/noAutoDeploy, path syntax, forbidden roots, the event row, security invoker, search_path,
+     grants). The file limit is capped at the old 10. Roots are literal prefixes (`starts_with`), never LIKE patterns.
+   - Fail closed: an unknown project, a missing table or row, a registry row that fails the same shape checks (re-checked
+     inside the function), or a caller without read access refuses. Every refusal condition is `(…) is not false`.
+   - **Hardening (a behaviour change for malformed specs only):** the literal function accepted a spec with no
+     `projectId`, no `maxFiles` or `maxFiles: null`, or a `null` element in `allowedPaths`, `requiredTests` or
+     `acceptance` (a NULL comparison let it through). These are refused now. The JS validators never send such a spec.
+   - **Rollback** restores the exact function production ran: the migration saves `pg_get_functiondef` of the
+     pre-R2 function (owner-only table) once; the rollback re-creates it, checks the body digest, and drops only what R2
+     added. Without a valid saved definition it stops and changes nothing.
+   - **A1.8 compatibility:** `plan_task` is not one of the recorded guard functions; installing, re-applying and rolling
+     back leave `paperworld_authority_guards_intact_v1()` and `paperworld_authority_cutover_prerequisites_v1()` empty and
+     the cut-over inactive. No mission row, setting or schedule changes.
+   - **Tests:** `tests/sql/paperworld-a1-r2-plan-task-registry.sql` (side-by-side with the literal function: 832 cases,
+     54 accepted, 0 differences besides the hardening; registry-driven answers; fail closed; constraints and grants;
+     rollback, including refused rollbacks), `tests/integration/plan-task-registry-postgres.cjs` (Matt intake, owner
+     redo, dispatcher retry, with the cut-over off and on), the A1.4–A1.8 integration suites run with R2 installed, and
+     `tests/a1-r2-plan-task-registry.test.cjs` (offline).
+   - **Ratchet:** unchanged at 814 (R2 adds no Director-id literal: the new function and the rollback hold none). The old
+     literals stay in the historical `sql/paperworld_v5_task_engine_v1.sql`, which is no longer the live definition.
+   - **Install order (owner, when chosen):** `sql/paperworld_capability_registry_v1.sql` is already current; apply
+     `sql/paperworld_v5_plan_task_registry_v1.sql`. No function or server deploy is needed. Re-applying
+     `paperworld_v5_task_engine_v1.sql` later would put the literal function back; re-apply R2 after it.
+   - **Alex-lite:** a `paperworld` Director and scope row would be accepted by the registry tables, but nothing can run:
+     the mission table still allows only the four existing projects (`CHECK (project_id in …)`, R5 work) and Alex is
+     not registered. `generateEngine(deriveEngineViews(…))` shows the scope row such a proposal would produce.
 3. **R3 — Server chat and delegation lists:** `director-direct-chat`, `matt-semantic-router`, `matt-delegation` and
    `matt-team-snapshot`.
 4. **R4 — Browser lists:** `js/cloud.js` and the related UI. Each list keeps its current members. Character and

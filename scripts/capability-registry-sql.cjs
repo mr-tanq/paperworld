@@ -4,12 +4,17 @@
 // (supabase/functions/paperworld-task-dispatch/capability-registry.mjs), never edited by hand.
 //   node scripts/capability-registry-sql.cjs --check   fails if sql/paperworld_capability_registry_v1.sql is stale
 //   node scripts/capability-registry-sql.cjs --write   rewrites the generated block
+// A1.R2: the same tool generates the engine project scope (allowed paths, test ids, test paths) of
+// sql/paperworld_v5_plan_task_registry_v1.sql, which paperworld_v5_plan_task reads; --check and --write cover both files.
 // Offline and deterministic: no network, no database, no clock.
 const fs=require('node:fs'),path=require('node:path');
 const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
 const FILE=path.join(__dirname,'..','sql','paperworld_capability_registry_v1.sql');
 const BEGIN='-- BEGIN GENERATED REGISTRY (scripts/capability-registry-sql.cjs; do not edit by hand)';
 const END='-- END GENERATED REGISTRY';
+const ENGINE_FILE=path.join(__dirname,'..','sql','paperworld_v5_plan_task_registry_v1.sql');
+const ENGINE_BEGIN='-- BEGIN GENERATED ENGINE PROJECTS (scripts/capability-registry-sql.cjs; do not edit by hand)';
+const ENGINE_END='-- END GENERATED ENGINE PROJECTS';
 const SAFE=/^[A-Za-z0-9_.\-/ ():,'+…]*$/;
 function lit(v){
  if(v===null||v===undefined)return 'null';
@@ -45,20 +50,38 @@ function generate(){
  lines.push(END);
  return lines.join('\n');
 }
-function current(){
- const text=fs.readFileSync(FILE,'utf8');
- const a=text.indexOf(BEGIN),b=text.indexOf(END);
- if(a<0||b<a)throw Error('registry_sql_markers_missing');
- return {text,a,b:b+END.length};
+// A1.R2: one row per engine project, in registry order; the project must already be a Director's project_id.
+function arr(list){return list.length?'array['+list.map(lit).join(',')+']::text[]':"'{}'::text[]"}
+// `views` defaults to the live registry; a test passes deriveEngineViews() output to inspect a proposal (Alex-lite).
+function generateEngine(views=R.ENGINE_VIEWS){
+ const ids=views.engineProjectIds;
+ const lines=[ENGINE_BEGIN];
+ lines.push('insert into public.paperworld_engine_projects_v1(project_id,allowed_paths,test_ids,test_paths) values');
+ lines.push(ids.map(id=>{const p=views.engineProjects[id];
+  return ' ('+[lit(id),arr(p.allowedPaths),arr(p.testIds),arr(p.testPaths)].join(',')+')'}).join(',\n'));
+ lines.push(' on conflict (project_id) do update set allowed_paths=excluded.allowed_paths,test_ids=excluded.test_ids,'+
+  'test_paths=excluded.test_paths;');
+ lines.push('delete from public.paperworld_engine_projects_v1 where project_id not in ('+ids.map(lit).join(',')+');');
+ lines.push(ENGINE_END);
+ return lines.join('\n');
 }
+function current(file=FILE,begin=BEGIN,end=END){
+ const text=fs.readFileSync(file,'utf8');
+ const a=text.indexOf(begin),b=text.indexOf(end);
+ if(a<0||b<a)throw Error('registry_sql_markers_missing');
+ return {text,a,b:b+end.length};
+}
+const TARGETS=[{file:FILE,begin:BEGIN,end:END,gen:generate},{file:ENGINE_FILE,begin:ENGINE_BEGIN,end:ENGINE_END,gen:generateEngine}];
 if(require.main===module){
  const mode=process.argv[2];
- const {text,a,b}=current();
- const fresh=generate();
- if(mode==='--write'){fs.writeFileSync(FILE,text.slice(0,a)+fresh+text.slice(b));console.log('registry SQL written');}
- else if(mode==='--check'){
-  if(text.slice(a,b)!==fresh){console.error('registry SQL is stale: run node scripts/capability-registry-sql.cjs --write');process.exit(1)}
-  console.log('registry SQL OK: '+R.capabilities().length+' capabilities, '+R.directors().length+' Directors, version '+R.REGISTRY_VERSION);
- }else{console.error('usage: --check | --write');process.exit(2)}
+ if(mode!=='--write'&&mode!=='--check'){console.error('usage: --check | --write');process.exit(2)}
+ for(const t of TARGETS){
+  const {text,a,b}=current(t.file,t.begin,t.end);
+  const fresh=t.gen();
+  if(mode==='--write'){fs.writeFileSync(t.file,text.slice(0,a)+fresh+text.slice(b));console.log('written: '+path.basename(t.file));continue}
+  if(text.slice(a,b)!==fresh){console.error(path.basename(t.file)+' is stale: run node scripts/capability-registry-sql.cjs --write');process.exit(1)}
+ }
+ if(mode==='--check')console.log('registry SQL OK: '+R.capabilities().length+' capabilities, '+R.directors().length+' Directors, '+
+  R.engineProjectIds().length+' engine projects, version '+R.REGISTRY_VERSION);
 }
-module.exports={generate,current,BEGIN,END};
+module.exports={generate,generateEngine,current,BEGIN,END,ENGINE_FILE,ENGINE_BEGIN,ENGINE_END};
