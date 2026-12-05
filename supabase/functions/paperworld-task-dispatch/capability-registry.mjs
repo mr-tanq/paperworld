@@ -105,16 +105,66 @@ const DIAGNOSTICS=['diagnostics.data_health.read_report','diagnostics.data_healt
 const DIRECTORS=[
  // routeGrantsWrites mirrors ownerAuthority() (A0): a Director or Matt route keeps Joey's standing pre-L18 hand-off
  // authorisation; Luna's conversation never codes. Changing it is an authority change and needs owner review.
- {id:'listening-director',role:'Luna',uiProject:'workshop',project:'listening',private:false,routeGrantsWrites:false,
+ {id:'listening-director',role:'Luna',uiProject:'workshop',project:'listening',private:false,
+  chat:{direct:{name:'Luna',project:'Listening Mirror'},
+  matt:{order:0,auto:true,consult:true,profile:{
+  name:'Listening Mirror Director',project:'Listening Mirror',
+  domain:'The Listening Mirror app (concert discovery and recommendations, listening data, setlists, '+
+   'tickets, its UI and data workflows) and the separate, monitor-only Friends Edition. '+
+   'No repository, web or live production access and no execution.',
+  reportsTo:'matt'
+ },routeLines:[
+ 'listening-director = the concert-going application: live shows, festival decisions,',
+ 'rejected festival revisits after lineup changes, setlists, tickets, event images,',
+ 'music discovery and personal listening recommendations.',
+  ],worker:'listening-developer'},snapshot:{article:"Η",aliases:"luna|listening|ticket|συναυλι"}},
+  routeGrantsWrites:false,
   capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
- {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,routeGrantsWrites:true,
+ {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,
+  chat:{direct:{name:'Joey',project:'Pokémon Echoes'},
+  matt:{order:2,auto:true,consult:true,profile:{
+  name:'Pokémon Echoes Director',project:'Pokémon Echoes',
+  domain:'Godot 4 Android 2D pixel RPG, map, character sprites, narrative, '+
+   'battle prototypes and design decisions. No source access or changes.',
+  reportsTo:'matt'
+ },routeLines:[
+ 'pokemon-director = developing the Pokémon Echoes game, characters, maps,',
+ 'story, battles, Godot engine and pixel-art workflows.',
+  ],worker:'pokemon-developer'},snapshot:{article:"Ο",aliases:"joey|pokemon|ποκεμον"}},
+  routeGrantsWrites:true,
   capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
+  chat:{direct:{name:'Crow',project:'The Lost Wanderer'},
+  matt:{order:1,auto:true,consult:true,profile:{
+  name:'The Lost Wanderer Director',project:'The Lost Wanderer',
+  domain:'The Lost Wanderer musical history, album timelines, artistic direction, '+
+   'songwriting, visual identity and unreleased concepts. Clearly distinguish '+
+   'older drafts from released or approved canon. No catalog or file access.',
+  reportsTo:'matt'
+ },routeLines:[
+ 'studio-director = composing, recording, lyrics, album history, artwork,',
+ 'sound direction and production of the original music project The Lost Wanderer.',
+  ]},snapshot:{article:"Ο",aliases:"crow|wanderer|τραγουδ|μουσικ"}},
+  
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
+  chat:{direct:{name:'Wellbeing Director',project:'Wellbeing'},
+  matt:{order:3,auto:false,consult:false,profile:{
+  name:'Wellbeing Director',project:'Wellbeing',
+  domain:'Careful discussion of user-approved wellness history and exercise '+
+   'preferences; not a medical professional, avoid diagnosis or unsafe '+
+   'prescriptions. Treat all personal context as sensitive and never share with '+
+   'other projects, Matt routing or Workers.',
+  reportsTo:'matt'
+ },consent:'wellbeing'},snapshot:{article:"Ο",aliases:"dave|wellbeing|υγεια|ασκησ"}},
+  
   capabilities:['plan','draft_plan','research_public']},
- {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,capabilities:[]},
- {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,capabilities:[]}
+ {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,
+  chat:{direct:{name:'James',project:'Digital Shop'}},
+  capabilities:[]},
+ {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,
+  chat:{direct:{name:'Mike',project:'Markets'}},
+  capabilities:[]}
 ];
 // The legacy policy (v5-autonomous-policy.cjs) keys the non-coding Directors by these project names.
 const LEGACY_PROJECT=freeze({'studio-director':'studio','wellbeing-director':'wellbeing'});
@@ -170,7 +220,8 @@ function build({catalogue=CATALOGUE,directorList=DIRECTORS,engineProjects=ENGINE
  for(const [id,project] of Object.entries(legacyProjects))
   if(!Object.hasOwn(directors,id)||directors[id].project||Object.hasOwn(projects,project))fail('registry_legacy_project:'+id);
  return {caps:freeze(caps),directors:freeze(directors),projects:freeze(projects),engine:freeze(engine),
-  legacy:freeze({...legacyProjects}),views:engineViews(caps,directors,engine,legacyProjects)};
+  legacy:freeze({...legacyProjects}),views:engineViews(caps,directors,engine,legacyProjects),
+  chatViews:chatViews(directorList,directors,legacyProjects)};
 }
 
 // A1.R1 — the engine project lists, derived ONCE from the registry. Every former copy reads these views:
@@ -195,6 +246,70 @@ function engineViews(caps,directors,engine,legacyProjects){
   restricted:freeze(Object.values(caps).filter(c=>c.effect==='restricted').map(c=>c.id)),
   repositories:freeze(ids.map(id=>engine[id].repository))});
 }
+// A1.R3: opt-in chat surfaces, separate from executable capabilities and SQL authority records.
+// A Director registration alone never enables any chat surface.
+function chatViews(definitions,directors,legacyProjects){
+ const directProfiles={},memoryProjects={},delegationProfiles={},workerByDirector={},snapshotByProject={};
+ const matt=[],orders=new Set(),uiProjects=new Set(),workers=new Set();
+ const fields=(x,keys)=>x!==null&&typeof x==='object'&&!Array.isArray(x)&&
+  (Object.getPrototypeOf(x)===Object.prototype||Object.getPrototypeOf(x)===null)&&Object.keys(x).every(k=>keys.includes(k));
+ const label=x=>typeof x==='string'&&x.trim().length>0&&x.length<=200;
+ const coding=['plan','read_repo','write_branch','run_tests','draft_pr'];
+ for(const raw of definitions){
+  const d=directors[raw.id],c=raw.chat;
+  if(c===undefined)continue;
+  const reject=()=>fail('registry_chat_shape:'+d.id);
+  if(!fields(c,['direct','matt','snapshot'])||typeof d.private!=='boolean'||!fields(c.direct,['name','project'])||
+   !label(c.direct.name)||!label(c.direct.project)||typeof d.uiProject!=='string'||
+   !/^[a-z][a-z0-9_-]{1,63}$/.test(d.uiProject)||uiProjects.has(d.uiProject))reject();
+  uiProjects.add(d.uiProject);
+  directProfiles[d.id]=freeze({name:c.direct.name,project:c.direct.project});
+  memoryProjects[d.id]=d.uiProject;
+  if(c.matt!==undefined){
+   const m=c.matt;
+   if(!fields(m,['order','auto','consult','profile','routeLines','worker','consent'])||
+    !Number.isSafeInteger(m.order)||m.order<0||m.order>100||orders.has(m.order)||
+    typeof m.auto!=='boolean'||typeof m.consult!=='boolean'||
+    !fields(m.profile,['name','project','domain','reportsTo'])||!label(m.profile.name)||!label(m.profile.project)||
+    typeof m.profile.domain!=='string'||!m.profile.domain.trim()||m.profile.domain.length>1200||m.profile.reportsTo!=='matt')reject();
+   // Only the existing separately consented wellbeing route is supported for a private Director.
+   if(d.private?(m.auto||m.consult||m.worker!==undefined||m.routeLines!==undefined||
+      m.consent!=='wellbeing'||legacyProjects[d.id]!=='wellbeing'):m.consent!==undefined)reject();
+   if(m.consult&&!m.auto)reject();
+   if(m.auto){
+    if(!Array.isArray(m.routeLines)||!m.routeLines.length||m.routeLines.length>12||
+     m.routeLines.some(x=>!label(x))||!m.routeLines[0].startsWith(d.id+' = '))reject();
+   }else if(m.routeLines!==undefined)reject();
+   if(m.worker!==undefined){
+    if(!m.auto||!d.project||typeof m.worker!=='string'||!/^[a-z][a-z0-9-]+-developer$/.test(m.worker)||
+     workers.has(m.worker)||!coding.every(x=>d.capabilities.includes(x)))reject();
+    workers.add(m.worker);workerByDirector[d.id]=m.worker;
+   }
+   orders.add(m.order);
+   matt.push({id:d.id,private:d.private,auto:m.auto,consult:m.consult,order:m.order,
+    profile:freeze({...m.profile}),routeLines:freeze([...(m.routeLines||[])])});
+  }
+  if(c.snapshot!==undefined){
+   const p=d.project?.id||(Object.hasOwn(legacyProjects,d.id)?legacyProjects[d.id]:null),v=c.snapshot;
+   if(typeof p!=='string'||!/^[a-z][a-z0-9_-]{1,63}$/.test(p)||Object.hasOwn(snapshotByProject,p)||!label(d.role)||
+    !fields(v,['article','aliases'])||!['Η','Ο'].includes(v.article)||typeof v.aliases!=='string'||!v.aliases||
+    v.aliases.length>180||!/^[a-zα-ω|]+$/u.test(v.aliases)||v.aliases.split('|').some(x=>!x))reject();
+   snapshotByProject[p]=freeze({name:d.role,article:v.article,aliases:v.aliases,private:d.private});
+  }
+ }
+ matt.sort((a,b)=>a.order-b.order);
+ for(const d of matt)delegationProfiles[d.id]=d.profile;
+ const auto=matt.filter(d=>d.auto),consult=matt.filter(d=>d.consult);
+ const codingDirectorIds=freeze(Object.keys(workerByDirector));
+ return freeze({directProfiles:freeze(directProfiles),memoryProjects:freeze(memoryProjects),
+  codingDirectorIds,workerByDirector:freeze(workerByDirector),
+  autoDirectorIds:freeze(auto.map(d=>d.id)),consultDirectorIds:freeze(consult.map(d=>d.id)),
+  mattTargets:freeze(['auto',...matt.map(d=>d.id)]),delegationProfiles:freeze(delegationProfiles),
+  privateMattIds:freeze(matt.filter(d=>d.private).map(d=>d.id)),
+  routeLines:freeze(auto.flatMap(d=>d.routeLines)),
+  codingProjects:freeze(codingDirectorIds.map(id=>directors[id].project.id)),
+  snapshotByProject:freeze(snapshotByProject)});
+}
 const BUILT=build();
 
 // ---------------------------------------------------------------------------------------------------
@@ -217,6 +332,7 @@ export function legacyProject(directorId){
 }
 // A1.R1 engine project reads. Unknown ids are refusals (false or null), never a default.
 export const ENGINE_VIEWS=BUILT.views;
+export const CHAT_VIEWS=BUILT.chatViews;
 export function engineProjectIds(){return BUILT.views.engineProjectIds}
 export function isEngineProject(id){return typeof id==='string'&&Object.hasOwn(BUILT.engine,id)}
 export function engineProject(id){return isEngineProject(id)?BUILT.engine[id]:null}
@@ -226,6 +342,12 @@ export function deriveEngineViews({directors:extraDirectors=[],engineProjects:ex
  const merged={...ENGINE_PROJECTS};
  for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
  return build({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).views;
+}
+// Validate a proposed Director's opt-in surfaces without registering or activating it.
+export function deriveChatViews({directors:extraDirectors=[],engineProjects:extraProjects={}}={}){
+ const merged={...ENGINE_PROJECTS};
+ for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
+ return build({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).chatViews;
 }
 export function isExecutable(id){
  const c=capability(id);

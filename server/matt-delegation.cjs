@@ -36,7 +36,10 @@ const {makeMattTeamSnapshot,teamSummary,asksAboutVillage}=require('./matt-team-s
 const ORIGIN='https://mr-tanq.github.io';
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const CONSENT='MATT_DIRECTOR_UP_TO_THREE_AI_TURNS';
-const CONTEXT_DIRECTORS=new Set(['listening-director','studio-director','pokemon-director']);
+const {CHAT_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const CONTEXT_DIRECTORS=new Set(CHAT_VIEWS.autoDirectorIds);
+const PRIVATE_MATT=new Set(CHAT_VIEWS.privateMattIds);
+const CODING=new Set(CHAT_VIEWS.codingDirectorIds);
 function parseConversation(value){
  if(value===undefined||value===null)return null;
  if(!value||typeof value!=='object'||Array.isArray(value)||
@@ -53,38 +56,8 @@ function parseConversation(value){
  return {activeDirector:value.activeDirector,turns:value.turns.map(t=>({role:t.role,text:t.text}))};
 }
 const WELLBEING_CONSENT='SHARE_APPROVED_WELLBEING_MEMORY_FOR_THIS_TURN';
-const TARGETS=Object.freeze(['auto','listening-director','studio-director',
- 'pokemon-director','wellbeing-director']);
-const CAPABILITIES=Object.freeze({
- 'listening-director':Object.freeze({
-  name:'Listening Mirror Director',project:'Listening Mirror',
-  domain:'The Listening Mirror app (concert discovery and recommendations, listening data, setlists, '+
-   'tickets, its UI and data workflows) and the separate, monitor-only Friends Edition. '+
-   'No repository, web or live production access and no execution.',
-  reportsTo:'matt'
- }),
- 'studio-director':Object.freeze({
-  name:'The Lost Wanderer Director',project:'The Lost Wanderer',
-  domain:'The Lost Wanderer musical history, album timelines, artistic direction, '+
-   'songwriting, visual identity and unreleased concepts. Clearly distinguish '+
-   'older drafts from released or approved canon. No catalog or file access.',
-  reportsTo:'matt'
- }),
- 'pokemon-director':Object.freeze({
-  name:'Pokémon Echoes Director',project:'Pokémon Echoes',
-  domain:'Godot 4 Android 2D pixel RPG, map, character sprites, narrative, '+
-   'battle prototypes and design decisions. No source access or changes.',
-  reportsTo:'matt'
- }),
- 'wellbeing-director':Object.freeze({
-  name:'Wellbeing Director',project:'Wellbeing',
-  domain:'Careful discussion of user-approved wellness history and exercise '+
-   'preferences; not a medical professional, avoid diagnosis or unsafe '+
-   'prescriptions. Treat all personal context as sensitive and never share with '+
-   'other projects, Matt routing or Workers.',
-  reportsTo:'matt'
- })
-});
+const TARGETS=CHAT_VIEWS.mattTargets;
+const CAPABILITIES=CHAT_VIEWS.delegationProfiles;
 // When Matt cannot hand a request over (private projects are never routed
 // automatically), he says plainly who to talk to. Keyword hint only: no AI,
 // nothing from the private projects is read.
@@ -136,10 +109,10 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
   if(!data||!UUID.test(data.threadId||'')||!UUID.test(data.requestId||'')||
    typeof data.message!=='string'||!data.message.trim()||data.message.length>1200||
    data.consent!==CONSENT||!['auto','el','en'].includes(data.replyLanguage??'auto')||!TARGETS.includes(data.targetDirector??'auto')||
-   (data.targetDirector==='wellbeing-director'&&
+   (PRIVATE_MATT.has(data.targetDirector)&&
     data.wellbeingConsent!==WELLBEING_CONSENT)||
    (data.wellbeingConsent!==undefined&&
-    (data.targetDirector!=='wellbeing-director'||
+    (!PRIVATE_MATT.has(data.targetDirector)||
      data.wellbeingConsent!==WELLBEING_CONSENT)))
    return deny(400,'explicit_multi_call_consent_required');
   let ownerId;
@@ -253,7 +226,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     routeAction=intent?.action||null;
     consult=intent?.consult||null;
     taskRequested=intent?.action==='build'&&
-     ['listening-director','pokemon-director'].includes(route);
+     CODING.has(route);
     if(intent?.action==='investigate'&&intent.workerId){
      workProposal=Object.freeze({directorId:intent.director,workerId:intent.workerId,
       sourceScope:intent.director==='pokemon-director'?
@@ -263,8 +236,8 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
     }
    }
    if(!Object.prototype.hasOwnProperty.call(CAPABILITIES,route)||
-    (route==='wellbeing-director'&&
-     (data.targetDirector!=='wellbeing-director'||
+    (PRIVATE_MATT.has(route)&&
+     (data.targetDirector!==route||
       data.wellbeingConsent!==WELLBEING_CONSENT)))
     return {status:200,body:{
      executed:true,delegated:false,directorId:null,aiTurns,
@@ -273,7 +246,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
      requestId:data.requestId
     }};
    // Route is model-confirmed and owner-authorized. Stream only safe stage metadata.
-   if(route!=='wellbeing-director')try{onProgress({stage:'routed',directorId:route})}catch(_){}
+   if(!PRIVATE_MATT.has(route))try{onProgress({stage:'routed',directorId:route})}catch(_){}
    // This is an authenticated, server-owned lookup. Never let model output
    // or browser arguments choose the project, read private memory directly,
    // or grant new permissions. Failure aborts before the Director model turn.
@@ -393,7 +366,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // Hotfix (Self benchmark): the Director's analysis turn may end with one structured proposal line when the server
    // could issue a proposal for this request (no extra model call).
    let mayPropose=false;
-   if(['listening-director','pokemon-director'].includes(route)&&!confirmation){
+   if(CODING.has(route)&&!confirmation){
     try{mayPropose=proposals.mayPropose({directorId:route,source:data.message,sourceRequestId:data.requestId})===true}catch(_){mayPropose=false}
    }
    const directorPrompt=baseDirectorPrompt+investigationPrompt(research)+(mayPropose?offerLinePrompt(route):'');
@@ -411,7 +384,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    const proposed=mayPropose?structured.task:null;
    // Validate Luna's own report against the evidence the server supplied to that turn.
    lunaRun?.check({text:report,facts:research?lunaFacts.executionReview(research):lunaFacts.report()});
-   if(route!=='wellbeing-director')try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
+   if(!PRIVATE_MATT.has(route))try{onProgress({stage:'director_reported',directorId:route})}catch(_){}
    stage='matt_report';
    let snapshotText='Current team information is unavailable. Do not guess progress.';
    try{snapshotText=JSON.stringify(await teamView.load(ownerId))}catch(_){}
@@ -427,7 +400,7 @@ function makeDelegation({oauth,clientFactory,guard,memoryLoader=null,persistence
    // A1.4: an offered code change (no code work started in this turn) becomes a server-issued proposal, stated by
    // the server under the reply. The decision comes from the owner's request, never from the reply.
    let proposal=null;const plain=final;
-   if(['listening-director','pokemon-director'].includes(route)){
+   if(CODING.has(route)){
     try{proposal=await proposals.prepare({ownerId,threadId:data.threadId,directorId:route,sourceRequestId:data.requestId,
      source:data.message,reply:final,available:()=>codingIntake.available(),proposed})}catch(_){proposal=null}
     // A1.4: the notice is added only once the proposal bound to exactly the stored message is published; the

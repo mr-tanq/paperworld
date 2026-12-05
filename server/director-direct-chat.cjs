@@ -30,7 +30,8 @@ const A1=require('./authority/a1-contracts.cjs');
 const {makeOwnerProposals,makeProposalStore,serviceQuery,correctionId,readOfferLine,offerLinePrompt}=require('./authority/owner-proposals.cjs');
 // Luna and Joey can hand real code work to their Developer through the same
 // Task Engine Matt uses (same caps, verification and merge rules).
-const CODING=new Set(['listening-director','pokemon-director']);
+const {CHAT_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const CODING=new Set(CHAT_VIEWS.codingDirectorIds);
 const TASK_MARKER=directorContext.TASK_MARKER;
 const directorActions=require('./director-actions.cjs');
 // The Developer's brief is the OWNER's own words only: the last few things
@@ -48,14 +49,7 @@ function ownerGoal(previous,ask){
 }
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 const ORIGIN='https://mr-tanq.github.io',CONSENT='ONE_DIRECTOR_COPILOT_TURN_INCLUDED_ALLOWANCE';
-const DIRECTORS=Object.freeze({
- 'listening-director':{name:'Luna',project:'Listening Mirror'},
- 'pokemon-director':{name:'Joey',project:'Pokémon Echoes'},
- 'studio-director':{name:'Crow',project:'The Lost Wanderer'},
- 'wellbeing-director':{name:'Wellbeing Director',project:'Wellbeing'},
- 'shop-director':{name:'James',project:'Digital Shop'},
- 'markets-director':{name:'Mike',project:'Markets'}
-});
+const DIRECTORS=CHAT_VIEWS.directProfiles;
 function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,replyPersistence,fetcher=globalThis.fetch,
  taskIntake=null,mattThreadLookup=null,outcomeLedger=null,daveCalendar=null,lunaOutcomes=null,ownerProposals=null,
  contracts=()=>A1.contractsEnabled(),
@@ -122,9 +116,7 @@ function makeDirectorChat({oauth,clientFactory,guard, memoryLoader,threadRecall,
   try{
    const approved=await memory.load({token,ownerId,actor:agentId,query:data.message.trim()});
    if(!approved||approved.actor!==agentId||approved.projectId!==
-     (agentId==='listening-director'?'workshop':
-      agentId==='pokemon-director'?'pokemon':
-      agentId==='studio-director'?'studio':agentId==='shop-director'?'shop':agentId==='markets-director'?'markets':'wellbeing'))
+     CHAT_VIEWS.memoryProjects[agentId])
     throw Error('cross_project_memory_denied');
    const context=formatDirectorMemory(approved);
    let calendarPrompt='';
