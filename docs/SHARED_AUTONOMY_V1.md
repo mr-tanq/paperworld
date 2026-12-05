@@ -3,9 +3,11 @@
 Status: roadmap approved and extended (owner decision, December 2026).
 - **A0** is implemented and merged (PR #384, hotfix PR #385). Its production rollout is **verified** (2026-12-04): see
   "A0 production acceptance" below.
-- **A1** is approved, with a PR-by-PR plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). **A1.1**
-  (Capability Registry and Authority Contract v2) is implemented with no production callers: nothing is applied,
-  deployed or activated.
+- **A1** is approved, with a PR-by-PR plan in [`SHARED_AUTONOMY_A1_PLAN.md`](SHARED_AUTONOMY_A1_PLAN.md). Current
+  production status (December 2026): A1.1–A1.7 are installed or deployed (live acceptance of A1.6 and A1.7 pending);
+  **A1.8** (authority cut-over) is **installed and inactive** (activation is a separate owner decision after the legacy
+  drain); registry consumers **A1.R1** (deployed) and **A1.R2** (**installed and verified in production**) are done.
+  A1.9 is planned. The stage table below has the details.
 - Every later stage is design only.
 
 **Goal.** Shared autonomy across every Director, Worker, project and feature. The owner talks to Matt, describes
@@ -78,8 +80,8 @@ boundary, cut-over prerequisite, budget or permission.
 ### 3. Keep implementation focused
 
 Order of work:
-1. **Complete the Authority System and the Registry prerequisites:** A1.R2 (plan check reads the registry), the
-   owner's A1.8 activation and legacy drain, A1.9, and the remaining A1.R* consumers needed by the steps below.
+1. **Complete the Authority System and the Registry prerequisites:** A1.R2 is done (installed and verified in
+   production); remaining: the legacy drain and the owner's A1.8 activation, A1.9, and the remaining A1.R* consumers needed by the steps below.
 2. **Protected Kernel (K) and Alex-lite (AL).**
 3. **A2 Evidence Discovery and the A3 Autonomous Project Engine**, proven end to end on the two benchmarks.
 
@@ -94,7 +96,7 @@ Rules:
 | Step | Stage | Name | Depends on | Status |
 |---|---|---|---|---|
 | 1 | A0 | Stabilisation and hardening of PR #384 | #383, L18 | merged; rollout verified |
-| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) implemented, installed inactive by design, not applied; A1.9 planned; registry consumers: A1.R1 (engine project lists) merged (#396) and deployed, A1.R2 (SQL plan check) in review (#397) |
+| 2 | A1 | Shared Authority Contract and incremental Director Registry | A0 rollout verified | A1.1–A1.3.1 applied; A1.4 and A1.5 deployed, both A1 flags on, production read-only benchmark passed; Self structured-proposal hotfix (#392) deployed and the Self benchmark passed; A1.6 (routines write v2) merged (#393) and installed, first scheduled routine acceptance pending; A1.7 (CI initiatives, Luna finding tasks, owner drafts write v2) merged (#394) and deployed, live acceptance pending; A1.8 (authority cut-over) installed in production and inactive by design, activation pending the legacy drain and the owner's decision; A1.9 planned; registry consumers: A1.R1 (engine project lists) merged (#396) and deployed, A1.R2 (SQL plan check) merged (#397), installed and verified in production |
 | 3 | K | Protected Kernel and independent trusted verification | A1 | design only |
 | 4 | AL | Alex-lite: Paperworld as the third V5 coding project, PR-only at first | A1, K | design only |
 | 5 | A2+A3 | Bounded Evidence Discovery and the Universal Autonomous Project Engine (benchmarks: Pokémon Echoes full game, Listening Mirror Reflections) | A1, K (AL as consumer) | design only |
@@ -813,7 +815,7 @@ byte-identical, rows without a contract unchanged.
   boundary from the row's own contract when there is no owner authority.
 - Rollout, check and rollback: "A1.7" in `SHARED_AUTONOMY_A1_PLAN.md`.
 
-### A1.8 — Authority cut-over (implemented; not applied; activation is a separate owner step)
+### A1.8 — Authority cut-over (installed in production, inactive; activation is a separate owner step)
 
 - Each mission row gets a **trusted era** from the database: `authority_inserted_at` (`clock_timestamp()`) and
   `authority_era` (`legacy` before the cut-over, `contract` after it), set by a trigger, immutable, never chosen by a
@@ -1025,8 +1027,8 @@ deploy.
 - A1.R1 is in place: the engine project lists (policy, task spec, `github.mjs`, mission API redo and draft maps,
   dispatcher sweep, routine reading) derive from the registry, so adding `paperworld` to `projects.mjs` and a
   `paperworld-director` to the registry reaches all of them. `deriveEngineViews()` checks such a proposal offline
-  (tests/a1-r1-registry-consumers.test.cjs). A1.R2 (built, not applied) makes the SQL plan check read the registry
-  too (`paperworld_engine_projects_v1`). Still needed first: R2 applied, the mission table's project check (R5), the UI
+  (tests/a1-r1-registry-consumers.test.cjs). A1.R2 (installed and verified in production) makes the SQL plan check
+  read the registry too (`paperworld_engine_projects_v1`). Still needed first: the mission table's project check (R5), the UI
   Director entry, and the owner's decision to register.
 - `paperworld-verify.yml` runs the existing CI from `main` on the PR head.
 - A `copilot-setup-steps.yml` provides the local PostgreSQL that the SQL tests need.

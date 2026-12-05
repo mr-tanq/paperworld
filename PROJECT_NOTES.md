@@ -2452,3 +2452,6 @@ routine acceptance (the next due slot on a coding project) is still pending.
   infrastructure. Deferred until needed: advanced dashboards, Director Factory, Creative Studio, full Skills/Evolution
   adoption. No duplicate engines or speculative abstractions; extend existing components.
 - No security boundary, cut-over prerequisite, budget or permission changes.
+- Status update (owner, December 2026): A1.R2 merged (#397), installed and verified in production; A1.R1 deployed;
+  A1.8 installed and inactive (activation after the legacy drain, owner decision); A1.6 and A1.7 live acceptance
+  pending; A1.9 planned.
