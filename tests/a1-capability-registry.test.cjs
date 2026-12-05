@@ -4,6 +4,8 @@
 // 2. Status: implemented vs planned vs unavailable vs restricted; unknown ids fail closed.
 // 3. Interfaces for future bounded read-only capabilities (github.actions.*): shaped and bounded, never executable.
 // 4. Inert: nothing in production imports the registry, the contract or the intent yet (A1.1, A1.2).
+// A1.R1: the engine project lists are now DERIVED from the registry; parity against the pre-migration values is
+// tests/a1-r1-registry-consumers.test.cjs (a frozen snapshot, so the comparison is never registry-vs-itself).
 const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),path=require('node:path');
 const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
@@ -261,9 +263,26 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
  // non-executable owner_draft contract (buildDraftContract); neither can build an owner or writing-draft contract.
  // A1.8: the one execution-authority reader (execution-authority.mjs) reads stored contracts (validate, authorize, the v1
  // view) and never builds one; the mission API also builds the non-executable PRIVATE draft contract (Studio, Wellbeing).
- assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','server/authority/a1-contracts.cjs',
-  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs','supabase/functions/paperworld-task-dispatch/execution-authority.mjs',
-  'supabase/functions/paperworld-task-dispatch/index.mjs','supabase/functions/paperworld-watch/index.mjs']);
+ // A1.R1: the Director-id literal ratchet (an offline test tool) reads only directors(), the registered ids it counts.
+ assert.deepEqual(callers.sort(),['scripts/capability-registry-sql.cjs','scripts/director-literal-ratchet.cjs','server/authority/a1-contracts.cjs',
+  'server/authority/owner-proposals.cjs','server/v5-autonomous-mission-api.cjs',
+  'server/v5-autonomous-policy.cjs','server/v5-task-spec.cjs','supabase/functions/paperworld-task-dispatch/execution-authority.mjs',
+  'supabase/functions/paperworld-task-dispatch/github.mjs','supabase/functions/paperworld-task-dispatch/index.mjs',
+  'supabase/functions/paperworld-task-dispatch/luna-mode.mjs','supabase/functions/paperworld-watch/index.mjs']);
+ assert.match(fs.readFileSync(path.join(ROOT,'scripts/director-literal-ratchet.cjs'),'utf8'),
+  /return require\('\.\.\/supabase\/functions\/paperworld-task-dispatch\/capability-registry\.mjs'\)\.directors\(\);/);
+ // A1.R1: the engine-list consumers read ONLY the derived views (ENGINE_VIEWS, isEngineProject) from the registry: never
+ // check(), executableFor() or a capability, so the migration cannot grant or widen any authority.
+ for(const [f,names] of [['server/v5-autonomous-policy.cjs','ENGINE_VIEWS'],['server/v5-task-spec.cjs','ENGINE_VIEWS'],
+  ['server/v5-autonomous-mission-api.cjs','ENGINE_VIEWS,isEngineProject'],
+  ['supabase/functions/paperworld-task-dispatch/github.mjs','ENGINE_VIEWS'],
+  ['supabase/functions/paperworld-task-dispatch/index.mjs','isEngineProject'],
+  ['supabase/functions/paperworld-task-dispatch/luna-mode.mjs','isEngineProject']]){
+  const s=fs.readFileSync(path.join(ROOT,f),'utf8');
+  const imports=[...s.matchAll(/(?:import|const)\s*\{([^}]*)\}\s*(?:from|=\s*require\()\s*'[^']*capability-registry\.mjs'/g)].map(m=>m[1].replace(/\s/g,''));
+  assert.deepEqual(imports,[names],f);
+  assert.equal(s.match(/capability-registry\.mjs/g).length,1,f+' names the registry once');
+ }
  const reader=fs.readFileSync(path.join(ROOT,'supabase/functions/paperworld-task-dispatch/execution-authority.mjs'),'utf8').replace(/\/\/.*$/gm,'');
  for(const banned of ['fetch(','Deno.','process.env','Date.now','new Date(','Math.random','require(','XMLHttpRequest'])
   assert.ok(!reader.includes(banned),'execution-authority.mjs uses '+banned);
@@ -274,6 +293,6 @@ test('A1.4: only the A1.4 authority modules import the registry, the contract an
   const s=fs.readFileSync(path.join(ROOT,f),'utf8');
   const imports=[...s.matchAll(/(?:import|const)\s*\{([^}]*)\}\s*(?:from|=\s*require\()\s*'[^']*authority-contract\.mjs'/g)].map(m=>m[1].replace(/\s/g,''));
   assert.deepEqual(imports,[names],f);
-  assert.doesNotMatch(s,/capability-registry\.mjs|\/intent\.mjs/,f);
+  assert.doesNotMatch(s,/\/intent\.mjs/,f);
  }
 });

@@ -8,9 +8,12 @@
 //  - coding projects (repository, allowed paths, test ids, max files) are READ from projects.mjs, the dispatcher's
 //    trusted project registry, so they cannot drift from what the Task Engine enforces today;
 //  - the Directors, their roles and their UI projects mirror js/agents.js; private projects mirror
-//    server/skills/skill-registry.cjs; the per-project legacy capabilities and the restricted actions mirror
-//    server/v5-autonomous-policy.cjs; test paths mirror server/v5-task-spec.cjs. Parity tests
-//    (tests/a1-capability-registry.test.cjs) fail if any of those sources and this registry diverge.
+//    server/skills/skill-registry.cjs. Parity tests (tests/a1-capability-registry.test.cjs) fail if they diverge.
+//  - A1.R1: the engine project lists flow the OTHER way: the per-project policy and restricted actions
+//    (server/v5-autonomous-policy.cjs), the task-spec registry (server/v5-task-spec.cjs), github.mjs's repositories,
+//    the mission API redo and Director maps, the dispatcher sweep and the routine reading are DERIVED from ENGINE_VIEWS
+//    below. tests/a1-r1-registry-consumers.test.cjs pins them to their pre-migration values, and the Director-id
+//    literal ratchet (scripts/director-literal-ratchet.cjs) stops new copies.
 //
 // `requiresProject`: the capability is implemented only for a Director with a Task Engine project.
 // Capability status (what a contract may carry):
@@ -117,10 +120,12 @@ const DIRECTORS=[
 const LEGACY_PROJECT=freeze({'studio-director':'studio','wellbeing-director':'wellbeing'});
 
 // ---------------------------------------------------------------------------------------------------
-// Build and check once, at load: a malformed registry is a startup error, never a silent default.
-function build(){
+// Build and check once, at load: a malformed registry is a startup error, never a silent default. build() is pure: it
+// reads only its arguments (A1.R1: so a proposed Director and engine project, such as Alex-lite's, can be validated
+// and its derived engine lists inspected in a test, without registering it here).
+function build({catalogue=CATALOGUE,directorList=DIRECTORS,engineProjects=ENGINE_PROJECTS,legacyProjects=LEGACY_PROJECT}={}){
  const caps={};
- for(const c of CATALOGUE){
+ for(const c of catalogue){
   if(!ID.test(c.id)||Object.hasOwn(caps,c.id))fail('registry_capability_id:'+c.id);
   if(!STATUSES.includes(c.status)||!EFFECTS.includes(c.effect))fail('registry_capability_shape:'+c.id);
   if(c.effect==='restricted'&&c.status==='implemented')fail('registry_restricted_executable:'+c.id);
@@ -129,33 +134,66 @@ function build(){
    requiresProject:c.requiresProject===true,
    ...(c.enforcedBy?{enforcedBy:c.enforcedBy}:{}),...(c.phase?{phase:c.phase}:{})});
  }
- const directors={},projects={};
- for(const d of DIRECTORS){
+ const directors={},projects={},engine={};
+ for(const d of directorList){
   if(!DIRECTOR_ID.test(d.id)||Object.hasOwn(directors,d.id))fail('registry_director_id:'+d.id);
   if(new Set(d.capabilities).size!==d.capabilities.length)fail('registry_director_duplicate:'+d.id);
   for(const c of d.capabilities){
    if(!Object.hasOwn(caps,c))fail('registry_director_unknown_capability:'+d.id+':'+c);
    if(caps[c].effect==='restricted')fail('registry_director_restricted:'+d.id+':'+c);
   }
-  let engine=null;
+  let project=null;
   if(d.project!==null){
-   const p=Object.hasOwn(ENGINE_PROJECTS,d.project)?ENGINE_PROJECTS[d.project]:null;
+   const p=Object.hasOwn(engineProjects,d.project)?engineProjects[d.project]:null;
    if(!p||p.director!==d.id||Object.hasOwn(projects,d.project))fail('registry_project:'+d.id);
-   engine=freeze({id:d.project,repository:p.repository,allowedPaths:freeze([...p.allowedPaths]),
+   // A1.R1: the full engine project as every consumer reads it; test paths must lie inside the allowed paths
+   const testPaths=Array.isArray(p.testPaths)?p.testPaths:[];
+   if(!Array.isArray(p.allowedPaths)||!p.allowedPaths.length||!Array.isArray(p.testIds)||!p.testIds.length||
+    !Number.isSafeInteger(p.maxFiles)||p.maxFiles<1||!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(p.repository||'')||
+    !testPaths.every(t=>p.allowedPaths.includes(t)))fail('registry_project_shape:'+d.project);
+   project=freeze({id:d.project,repository:p.repository,allowedPaths:freeze([...p.allowedPaths]),
     testIds:freeze([...p.testIds]),maxFiles:p.maxFiles});
+   engine[d.project]=freeze({id:d.project,director:d.id,repository:p.repository,allowedPaths:project.allowedPaths,
+    testIds:project.testIds,testPaths:freeze([...testPaths]),maxFiles:p.maxFiles});
    projects[d.project]=d.id;
   }
   // A Director that can write must have an engine project to bound the write.
-  if(!engine&&d.capabilities.some(c=>['write','execute','trigger'].includes(caps[c].effect)))
+  if(!project&&d.capabilities.some(c=>['write','execute','trigger'].includes(caps[c].effect)))
    fail('registry_unbounded_write:'+d.id);
-  if(d.routeGrantsWrites===true&&!engine)fail('registry_route_without_project:'+d.id);
-  directors[d.id]=freeze({id:d.id,role:d.role,uiProject:d.uiProject,private:d.private,project:engine,
+  if(d.routeGrantsWrites===true&&!project)fail('registry_route_without_project:'+d.id);
+  directors[d.id]=freeze({id:d.id,role:d.role,uiProject:d.uiProject,private:d.private,project,
    routeGrantsWrites:d.routeGrantsWrites===true,
    capabilities:freeze([...d.capabilities])});
  }
  // Every engine project of the dispatcher belongs to exactly one registered Director.
- for(const id of Object.keys(ENGINE_PROJECTS))if(!Object.hasOwn(projects,id))fail('registry_orphan_project:'+id);
- return {caps:freeze(caps),directors:freeze(directors),projects:freeze(projects)};
+ for(const id of Object.keys(engineProjects))if(!Object.hasOwn(projects,id))fail('registry_orphan_project:'+id);
+ for(const [id,project] of Object.entries(legacyProjects))
+  if(!Object.hasOwn(directors,id)||directors[id].project||Object.hasOwn(projects,project))fail('registry_legacy_project:'+id);
+ return {caps:freeze(caps),directors:freeze(directors),projects:freeze(projects),engine:freeze(engine),
+  legacy:freeze({...legacyProjects}),views:engineViews(caps,directors,engine,legacyProjects)};
+}
+
+// A1.R1 — the engine project lists, derived ONCE from the registry. Every former copy reads these views:
+//  engineProjectIds     the Task Engine projects, in registry order (mission API redo, dispatcher sweep, routines)
+//  engineProjects       repository, Director, allowed paths, test ids, test paths, file limit (v5-task-spec.cjs, github.mjs)
+//  policyProjects       the legacy per-project policy (v5-autonomous-policy.cjs): every Director with a legacy project;
+//                       `allowed` is its un-namespaced, non-restricted capabilities; output draft_pr for an engine
+//                       project, private_draft otherwise
+//  restricted           the restricted actions, in catalogue order
+//  repositories         the engine repositories (github.mjs linkedIssue)
+function engineViews(caps,directors,engine,legacyProjects){
+ const policy={};
+ for(const d of Object.values(directors)){
+  const id=d.project?d.project.id:(Object.hasOwn(legacyProjects,d.id)?legacyProjects[d.id]:null);
+  if(!id)continue;
+  policy[id]=freeze({director:d.id,role:d.role,output:d.project?'draft_pr':'private_draft',
+   allowed:freeze(d.capabilities.filter(c=>!c.includes('.')&&caps[c].effect!=='restricted')),
+   repository:d.project?d.project.repository:null});
+ }
+ const ids=freeze(Object.keys(engine));
+ return freeze({engineProjectIds:ids,engineProjects:engine,policyProjects:freeze(policy),
+  restricted:freeze(Object.values(caps).filter(c=>c.effect==='restricted').map(c=>c.id)),
+  repositories:freeze(ids.map(id=>engine[id].repository))});
 }
 const BUILT=build();
 
@@ -176,6 +214,18 @@ export function legacyProject(directorId){
  const d=director(directorId);
  if(!d)return null;
  return d.project?d.project.id:(Object.hasOwn(LEGACY_PROJECT,d.id)?LEGACY_PROJECT[d.id]:null);
+}
+// A1.R1 engine project reads. Unknown ids are refusals (false or null), never a default.
+export const ENGINE_VIEWS=BUILT.views;
+export function engineProjectIds(){return BUILT.views.engineProjectIds}
+export function isEngineProject(id){return typeof id==='string'&&Object.hasOwn(BUILT.engine,id)}
+export function engineProject(id){return isEngineProject(id)?BUILT.engine[id]:null}
+// Validate a proposed registry change (a new Director and engine project) and return its derived engine lists, without
+// registering anything: the live registry above is unchanged. Throws the same startup errors as the live registry.
+export function deriveEngineViews({directors:extraDirectors=[],engineProjects:extraProjects={}}={}){
+ const merged={...ENGINE_PROJECTS};
+ for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
+ return build({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).views;
 }
 export function isExecutable(id){
  const c=capability(id);

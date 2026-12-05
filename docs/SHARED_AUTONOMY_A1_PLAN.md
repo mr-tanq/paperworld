@@ -801,9 +801,37 @@ Each PR moves one group to the registry. It keeps behaviour with parity tests an
 the ratchet: a test that counts Director-id literals outside the registry in `server/`, `js/`, `supabase/`, `scripts/`
 and `sql/`, and fails if the count grows. Order:
 
-1. **R1 — Engine project lists** (a prerequisite for Alex-lite):
+1. **R1 — Engine project lists** (a prerequisite for Alex-lite). **Implemented (PR pending review; nothing deployed).**
    - `v5-autonomous-policy.cjs` `PROJECTS`, `v5-task-spec.cjs` `REGISTRY` and `github.mjs` `PROJECTS`;
    - the mission API redo allowlist `['listening','pokemon']`.
+
+   What R1 did:
+   - `capability-registry.mjs` now derives the engine lists once (`ENGINE_VIEWS`: `engineProjectIds`, `engineProjects`,
+     `policyProjects`, `restricted`, `repositories`) and exposes `isEngineProject()` / `engineProject()`. `build()` is
+     pure and checks the engine project shape (repository, paths, test ids, file limit, test paths inside the allowed
+     paths). `projects.mjs` gained `testPaths`, so it is the only place a repository, path or test id is written.
+   - Consumers that now read the views: `v5-autonomous-policy.cjs` (`PROJECTS`, `RESTRICTED`), `v5-task-spec.cjs`
+     (`REGISTRY`, and `MAX_FILES`, capped at the old 10), `github.mjs` (`PROJECTS`, and the linked-issue repository
+     pattern), the mission API (redo allowlist and both draft Director maps), and also the dispatcher's failed-task sweep
+     and the routine reading (`trustedRoutine`), which held the same `['listening','pokemon']` list.
+   - Each consumer imports only `ENGINE_VIEWS` and/or `isEngineProject` (a test enforces it), never `check()` or a
+     capability, so the migration cannot grant or widen any authority.
+   - Behaviour is unchanged: `tests/a1-r1-registry-consumers.test.cjs` compares every list with a snapshot from main
+     3516478 (exact JSON, key order included; `github.mjs` key order is the only difference and nothing iterates it), and
+     runs the old `v5-autonomous-policy.cjs` and `v5-task-spec.cjs` (kept verbatim as fixtures) side by side with the new
+     ones over a matrix of projects, actions, budgets and specs, including prototype keys and unknown projects.
+   - **Ratchet** (`scripts/director-literal-ratchet.cjs`, baseline `tests/fixtures/a1-r1-director-literals.json`):
+     quoted Director-id literals per file outside the registry sources. Baseline **814 literals in 117 files** (main
+     3516478 had 824; R1 removed the 10 in the mission API, the policy and the task spec). A rise or a new file fails; a
+     fall also fails until the baseline is lowered with `--write`, in the same PR. The ratchet runs in the existing
+     workflow, which a PR touching only `js/`, `scripts/` or `sql/` does not trigger today; widening those paths is an
+     owner decision (more CI runs).
+   - **Alex-lite readiness:** `deriveEngineViews()` validates a proposed Director and engine project and returns the
+     derived lists without registering anything. A test shows a synthetic `paperworld` project reaching every list and
+     malformed proposals failing closed; the live registry still has exactly two engine projects. Registering Alex also
+     needs R2 (the SQL plan check still has literals) and the AL steps in `SHARED_AUTONOMY_V1.md`.
+   - Not in R1: `paperworld-watch` `INITIATIVE_PROJECTS` (`['pokemon']`) is an owner policy choice, not the engine
+     list; the Copilot pilot reply names its one fixed pilot repository.
 2. **R2 — SQL plan check:** `paperworld_v5_plan_task` reads paths, tests and repository from
    `paperworld_directors_v1` (A1.3) instead of literals. This touches a critical function, so it is a separate PR with its
    own SQL tests.

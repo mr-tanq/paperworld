@@ -6,22 +6,11 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-const PROJECTS=Object.freeze({
- listening:Object.freeze({director:'listening-director',role:'Luna',output:'draft_pr',
-  allowed:Object.freeze(['plan','read_repo','write_branch','run_tests','draft_pr']),
-  repository:'mr-tanq/concerts'}),
- pokemon:Object.freeze({director:'pokemon-director',role:'Joey',output:'draft_pr',
-  allowed:Object.freeze(['plan','read_repo','write_branch','run_tests','draft_pr']),
-  repository:'mr-tanq/pokemon-echoes'}),
- studio:Object.freeze({director:'studio-director',role:'Crow',output:'private_draft',
-  allowed:Object.freeze(['plan','draft_lyrics','draft_brief','research_public']),
-  repository:null}),
- wellbeing:Object.freeze({director:'wellbeing-director',role:'Dave',output:'private_draft',
-  allowed:Object.freeze(['plan','draft_plan','research_public']),
-  repository:null})
-});
-const RESTRICTED=Object.freeze(['merge','deploy','publish','send_email','send_message',
- 'external_health_data','paid_suno','purchase','unlimited_ai','run_untrusted_code_with_secrets']);
+// A1.R1: the per-project policy and the restricted actions are DERIVED from the shared Capability Registry (one reviewed
+// source); tests/fixtures/a1-r1-engine-lists.json pins them to the values this file held before the migration.
+const {ENGINE_VIEWS}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const PROJECTS=ENGINE_VIEWS.policyProjects;
+const RESTRICTED=ENGINE_VIEWS.restricted;
 const STATUSES=Object.freeze(['draft','queued','running','needs_you','paused_budget','completed','failed','cancelled']);
 const STEPS=Object.freeze(['pending','ready','leased','running','succeeded','retry_wait','failed','skipped']);
 const TRANSITIONS=Object.freeze({

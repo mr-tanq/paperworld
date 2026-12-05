@@ -9,10 +9,13 @@ const {taskWritesAllowed,legacyDescendantAllowed,hasContract}=require('../supaba
 const {inheritPolicy,sameMissionRow,resumableMission,buildDraftContract,buildPrivateContract}=require('../supabase/functions/paperworld-task-dispatch/authority-contract.mjs');
 // A1.7: an owner draft of a coding project carries a non-executable v2 contract (basis owner_draft, writes:false).
 // It is never attested, planned or queued: real work is a separate mission from the normal planning intake.
-const DRAFT_DIRECTORS=Object.freeze({listening:'listening-director',pokemon:'pokemon-director'});
+// A1.R1: both Director maps and the redo allowlist are DERIVED from the shared Capability Registry.
+const {ENGINE_VIEWS,isEngineProject}=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const DRAFT_DIRECTORS=Object.freeze(Object.fromEntries(ENGINE_VIEWS.engineProjectIds.map(id=>[id,ENGINE_VIEWS.engineProjects[id].director])));
 // A1.8: a draft of a Director without an engine project (Studio, Wellbeing) carries a PRIVATE contract (no repository,
 // no writes, zero files): never attested, planned, queued, simulated or piloted.
-const PRIVATE_DIRECTORS=Object.freeze({studio:'studio-director',wellbeing:'wellbeing-director'});
+const PRIVATE_DIRECTORS=Object.freeze(Object.fromEntries(Object.entries(ENGINE_VIEWS.policyProjects)
+ .filter(([id,p])=>p.repository===null&&!isEngineProject(id)).map(([id,p])=>[id,p.director])));
 // The simulation and the Copilot pilot predate contracts: they never queue a contract mission of any basis.
 const contractRefusal=policy=>!policy||typeof policy!=='object'||!Object.hasOwn(policy,'contract')?null:
  policy.contract?.provenance?.basis==='owner_draft'?'owner_draft_not_executable':'contract_mission_not_executable';
@@ -151,7 +154,7 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
     const qs=new URLSearchParams({select:'id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,authority_era',
      id:'eq.'+input.missionId,owner_id:'eq.'+ownerId,thread_id:'eq.'+input.threadId,limit:'1'});
     const [orig]=await query('GET','paperworld_autonomous_missions_v5?'+qs);
-    if(!orig||orig.engine!=='v1'||!['listening','pokemon'].includes(orig.project_id)||
+    if(!orig||orig.engine!=='v1'||!isEngineProject(orig.project_id)||
      !['needs_you','failed'].includes(orig.status)||!orig.spec||typeof orig.spec!=='object')
      return deny(409,'mission_not_redoable');
     // Luna L8 finding tasks are not executable until a separate owner path (the database also refuses it).
@@ -256,4 +259,5 @@ function makeAutonomousMissionApi({fetcher=globalThis.fetch,
  }
  return Object.freeze({handle});
 }
-module.exports=Object.freeze({makeAutonomousMissionApi});
+// A1.R1: the derived Director maps are exported read-only so their parity with the pre-migration values is tested.
+module.exports=Object.freeze({makeAutonomousMissionApi,DRAFT_DIRECTORS,PRIVATE_DIRECTORS});

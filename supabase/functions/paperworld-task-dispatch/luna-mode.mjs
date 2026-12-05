@@ -1,3 +1,5 @@
+// A1.R1: the routine project list is derived from the shared Capability Registry (the engine projects).
+import {isEngineProject} from './capability-registry.mjs';
 // Execution authority for Developer work (Shared Autonomy V1, stage A0).
 //
 // Natural language is interpreted ONCE, at intake, from the authenticated owner's current message
@@ -234,7 +236,7 @@ const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]
 export function trustedRoutine(mission){
  const {policy,project_id:project}=mission||{};
  if(!(policy?.source==='routine'&&['draft_review_only','task_v1'].includes(policy.executionMode)&&UUID.test(policy.routineId||'')&&
-  typeof policy.scheduledAt==='string'&&Number.isFinite(Date.parse(policy.scheduledAt))&&['listening','pokemon'].includes(project)))return false;
+  typeof policy.scheduledAt==='string'&&Number.isFinite(Date.parse(policy.scheduledAt))&&isEngineProject(project)))return false;
  if(!Object.hasOwn(policy,'contract'))return true;
  const c=policy.contract;
  return !!c&&typeof c==='object'&&c.writes===true&&c.project===project&&c.provenance?.basis==='routine'&&

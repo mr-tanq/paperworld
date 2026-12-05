@@ -1,15 +1,18 @@
 import {extractTrustedJson,validateAttestation} from './artifact.mjs';
 import {protectedFile} from './luna-mode.mjs';
+import {ENGINE_VIEWS} from './capability-registry.mjs';
 /* GitHub operations for Paperworld Task Engine v1.
  * Pure dependency-injected adapter. No IO at import, no implicit retries.
  * The dispatcher MUST reserve a DB effect before createIssue/assign/dispatchVerify.
  * mergeVerified runs only when the owner enabled auto-merge and is idempotent by PR state.
  */
 const HOST='https://api.github.com';
-const PROJECTS=Object.freeze({
- pokemon:Object.freeze({repo:'mr-tanq/pokemon-echoes'}),
- listening:Object.freeze({repo:'mr-tanq/concerts'})
-});
+// A1.R1: the repositories this adapter may touch are DERIVED from the shared Capability Registry (the engine projects),
+// never listed here; tests/fixtures/a1-r1-engine-lists.json pins them to the pre-migration values.
+const PROJECTS=Object.freeze(Object.fromEntries(ENGINE_VIEWS.engineProjectIds.map(id=>
+ [id,Object.freeze({repo:ENGINE_VIEWS.engineProjects[id].repository})])));
+const escapeRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+const LINKED_REPOS='(?:'+ENGINE_VIEWS.repositories.map(escapeRe).join('|')+')';
 const SHA=/^[a-f0-9]{40}$/i;
 const ISSUE_MARKER=/<!-- paperworld:([a-zA-Z0-9:_-]{8,160}) -->/;
 const COPILOT=new Set(['Copilot','copilot-swe-agent[bot]']);
@@ -30,7 +33,7 @@ function linkedIssue(body,number){
  if(typeof body!=='string'||!Number.isSafeInteger(number)||number<1)return false;
  // '#1' must not match '#10', and only the exact repository is allowed.
  return new RegExp('(?:^|[^0-9])#'+number+'\\b').test(body)||
-  new RegExp('mr-tanq/(?:pokemon-echoes|concerts)#'+number+'\\b').test(body);
+  new RegExp(LINKED_REPOS+'#'+number+'\\b').test(body);
 }
 function makeTaskGithub({fetcher=fetch,token}={}){
  if(typeof token!=='string'||token.length<20||typeof fetcher!=='function')
