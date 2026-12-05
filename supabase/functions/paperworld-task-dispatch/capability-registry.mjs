@@ -120,6 +120,7 @@ const DIRECTORS=[
   ],worker:'listening-developer'},snapshot:{article:"Η",aliases:"luna|listening|ticket|συναυλι"}},
   routeGrantsWrites:false,
   browser:{proposals:true,skillsWeek:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,
   chat:{direct:{name:'Joey',project:'Pokémon Echoes'},
@@ -134,6 +135,7 @@ const DIRECTORS=[
   ],worker:'pokemon-developer'},snapshot:{article:"Ο",aliases:"joey|pokemon|ποκεμον"}},
   routeGrantsWrites:true,
   browser:{proposals:true,skillsWeek:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   chat:{direct:{name:'Crow',project:'The Lost Wanderer'},
@@ -148,6 +150,7 @@ const DIRECTORS=[
  'sound direction and production of the original music project The Lost Wanderer.',
   ]},snapshot:{article:"Ο",aliases:"crow|wanderer|τραγουδ|μουσικ"}},
   browser:{proposals:true,skillsWeek:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
   chat:{direct:{name:'Wellbeing Director',project:'Wellbeing'},
@@ -160,14 +163,17 @@ const DIRECTORS=[
   reportsTo:'matt'
  },consent:'wellbeing'},snapshot:{article:"Ο",aliases:"dave|wellbeing|υγεια|ασκησ"}},
   browser:{proposals:true,mattNotifications:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:['plan','draft_plan','research_public']},
  {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,
   chat:{direct:{name:'James',project:'Digital Shop'}},
   browser:{proposals:true,mattNotifications:true,skillsWeek:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:[]},
  {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,
   chat:{direct:{name:'Mike',project:'Markets'}},
   browser:{mattNotifications:true},
+  tables:['paperworld_skill_runs_v1'],
   capabilities:[]}
 ];
 // The legacy policy (v5-autonomous-policy.cjs) keys the non-coding Directors by these project names.
@@ -229,7 +235,23 @@ function build({catalogue=CATALOGUE,directorList=DIRECTORS,engineProjects=ENGINE
 }
 function buildAll(args){
  const b=build(args);
- return {...b,browserViews:browserViews(args?.directorList||DIRECTORS,b.directors,b.chatViews)};
+ const list=args?.directorList||DIRECTORS;
+ return {...b,browserViews:browserViews(list,b.directors,b.chatViews),tableMembers:tableMembers(list,b.directors)};
+}
+// A1.R5: database tables whose Director column is a foreign key to an explicit, per-table membership list (generated
+// into SQL by scripts/capability-registry-sql.cjs). A Director joins a table only by naming it in `tables`: registration
+// alone adds it to no table, so a new Director never widens what an existing table accepts. One table per reviewed PR.
+export const MEMBERSHIP_TABLES=freeze(['paperworld_skill_runs_v1']);
+function tableMembers(definitions,directors){
+ const out=Object.fromEntries(MEMBERSHIP_TABLES.map(t=>[t,[]]));
+ for(const raw of definitions){
+  const t=raw.tables;
+  if(t===undefined)continue;
+  if(!Array.isArray(t)||!t.length||new Set(t).size!==t.length||!t.every(x=>typeof x==='string'&&MEMBERSHIP_TABLES.includes(x))||
+   !Object.hasOwn(directors,raw.id))fail('registry_tables_shape:'+raw.id);
+  for(const x of t)out[x].push(raw.id);
+ }
+ return freeze(Object.fromEntries(Object.entries(out).map(([k,v])=>[k,freeze(v)])));
 }
 
 // A1.R1 — the engine project lists, derived ONCE from the registry. Every former copy reads these views:
@@ -381,6 +403,7 @@ export function legacyProject(directorId){
 export const ENGINE_VIEWS=BUILT.views;
 export const CHAT_VIEWS=BUILT.chatViews;
 export const BROWSER_VIEWS=BUILT.browserViews;
+export const TABLE_MEMBERS=BUILT.tableMembers;
 export function engineProjectIds(){return BUILT.views.engineProjectIds}
 export function isEngineProject(id){return typeof id==='string'&&Object.hasOwn(BUILT.engine,id)}
 export function engineProject(id){return isEngineProject(id)?BUILT.engine[id]:null}
@@ -402,6 +425,12 @@ export function deriveBrowserViews({directors:extraDirectors=[],engineProjects:e
  const merged={...ENGINE_PROJECTS};
  for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
  return buildAll({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).browserViews;
+}
+// A1.R5: the per-table memberships a proposed Director would yield, without registering it.
+export function deriveTableMembers({directors:extraDirectors=[],engineProjects:extraProjects={}}={}){
+ const merged={...ENGINE_PROJECTS};
+ for(const [id,p] of Object.entries(extraProjects)){if(Object.hasOwn(merged,id))fail('registry_project_exists:'+id);merged[id]=p}
+ return buildAll({directorList:[...DIRECTORS,...extraDirectors],engineProjects:merged}).tableMembers;
 }
 export function isExecutable(id){
  const c=capability(id);
