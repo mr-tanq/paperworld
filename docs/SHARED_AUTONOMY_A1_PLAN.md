@@ -349,6 +349,18 @@ existing contract missions keep their attested contract (guard v2 still applies 
   Director, source request and the exact decision, with an expiry, consumed once, never wider than the proposal. It
   becomes the provenance of a new request. Without a live proposal, "yes" stays conversation. Structured Intent is not
   activated before this holds.
+- **Production acceptance (2026-12-05) and hotfix.** The read-only Authority Contract v2 checks passed (attestation and
+  diagnostic restrictions). The Self benchmark failed: for "Παρατήρησα ότι η καρτέλα Self δεν ενημερώνεται
+  καθημερινά… Μπορείς να μου προτείνεις μια συγκεκριμένη εργασία για τον Developer…" Luna wrote the task as statements
+  and said the owner must create it manually; the owner turn was recorded and zero proposals. Root causes: proposals
+  depended on a question-shaped regex (`detectOffer`), and the Director prompt did not separate immediate execution
+  authority (none in a conversation turn) from the server's ability to prepare a pending proposal. Fix: a structured
+  offer line in the existing turn (`offerLinePrompt` / `readOfferLine` / `mayPropose` in
+  server/authority/owner-proposals.cjs, wired into direct chat and Matt delegation); the model supplies only the task
+  description, the server owns the decision and authorization. Regression tests: the exact production request, the
+  production-shaped reply (no line: still zero proposals, nothing guessed), the structured reply (proposal → "ναι" →
+  exactly that task, once), Matt delegation, and adversarial lines (position, duplicates, extra keys, bounds, markers,
+  bidi, widening text, restricted and discovery requests). Re-run the Self benchmark after activation.
 
 ### A1.5 — Retry and redo inherit the contract
 

@@ -663,6 +663,18 @@ byte-identical, rows without a contract unchanged.
   superseded by a newer one, and is consumed once by a pure confirmation as the very next message. The confirming
   request is the new provenance; `policy.confirmation` records the proposal. Through Matt, a confirmation goes to the
   proposing Director with no routing turn.
+- **Structured proposals (hotfix after the production Self benchmark, 2026-12-05).** Production: the owner asked Luna
+  to propose a Developer task for the Self tab; Luna wrote a detailed task but told the owner to create it manually
+  (no question), so the question-shaped `detectOffer` saw nothing and zero proposals were stored. Her prompt said only
+  what she cannot execute. Now, when no work can start in the turn but the server could issue a proposal for the
+  request (`mayPropose`: confirmations on, Luna/Joey, a non-null server decision), the SAME turn is told that it cannot
+  execute but the server can prepare a pending proposal, and may end with one line
+  `PAPERWORLD_OFFER {"task":"…"}`. The server strips every such line, accepts only exactly one final line with exactly
+  one bounded `task` string (12–400 chars, no control or bidi characters, no markers), uses it only as the description
+  (quoted in the server's notice and in the goal) and computes the decision, restrictions, binding, persistence,
+  expiry, single use and next-message semantics exactly as before. A question-shaped offer still works as before. Not
+  the dormant A1.2 intent line (`PAPERWORLD_INTENT`), which stays unwired. No extra model call; flags off: prompts
+  byte-identical.
 - **Flags.** `PAPERWORLD_A1_CONTRACTS=on`; `PAPERWORLD_A1_CONFIRMATIONS=on` (needs contracts and
   `sql/paperworld_owner_proposals_v1.sql`). Off: byte-identical behaviour. Semantic activation stays off.
 - **Unchanged until their stages.** Routines, retries, redo, legacy execution, budgets.

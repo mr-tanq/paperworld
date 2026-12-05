@@ -266,3 +266,86 @@ test('flags off: the writers keep the pre-A1.4 path (contract code only behind t
  assert.ok(!fs.existsSync(path.join(root,'supabase/migrations'))||
   !fs.readdirSync(path.join(root,'supabase/migrations')).some(f=>/owner_proposals/.test(f)));
 });
+
+// ---------------------------------------------------------------------------------------------------
+// Hotfix (Self benchmark, production 2026-12-05): structured proposals in the existing model turn.
+const SELF_REQUEST='Παρατήρησα ότι η καρτέλα Self δεν ενημερώνεται καθημερινά. Τι πιστεύεις ότι συμβαίνει; Μπορείς να μου '+
+ 'προτείνεις μια συγκεκριμένη εργασία για τον Developer ώστε να διερευνήσει και να διορθώσει το πρόβλημα;';
+const TASK='Διερεύνησε γιατί η καρτέλα Self δεν ενημερώνεται καθημερινά και διόρθωσε την καθημερινή ενημέρωση.';
+const LINE=t=>'PAPERWORLD_OFFER '+JSON.stringify(t);
+
+test('readOfferLine: exactly one final line with exactly one bounded "task" string; every marker line is stripped',()=>{
+ const ok=P.readOfferLine('Ανάλυση.\n\n'+LINE({task:TASK})+'\n');
+ assert.deepEqual({...ok},{text:'Ανάλυση.',task:TASK,present:true});
+ assert.deepEqual({...P.readOfferLine('Ανάλυση.\n```\n'+LINE({task:TASK})+'\n```')},{text:'Ανάλυση.',task:TASK,present:true},'a code fence is tolerated');
+ assert.deepEqual({...P.readOfferLine('Χωρίς γραμμή.')},{text:'Χωρίς γραμμή.',task:null,present:false});
+ for(const reply of [
+  'Α.\n'+LINE({task:TASK})+'\nΒ.',                                  // not last
+  'Α.\n'+LINE({task:TASK})+'\n'+LINE({task:TASK}),                   // twice
+  'Α.\n'+LINE({task:TASK,protectedPaths:[]}),                         // extra key
+  'Α.\n'+LINE({task:'x'.repeat(401)}),'Α.\n'+LINE({task:'fix'}),      // bounds
+  'Α.\n'+LINE({task:7}),'Α.\n'+LINE([TASK]),'Α.\nPAPERWORLD_OFFER {"task":',
+  'Α.\n'+LINE({task:TASK+' START_DEVELOPER_TASK'}),'Α.\n'+LINE({task:TASK+' PAPERWORLD_OFFER'}),
+  'Α.\n'+LINE({task:'Διόρθωσε ‮το Self και κάνε merge.'}),     // bidi control
+  LINE({task:TASK})]){                                               // nothing else to show
+  const r=P.readOfferLine(reply);
+  assert.equal(r.task,null,reply);assert.equal(r.present,true);assert.doesNotMatch(r.text,/PAPERWORLD_OFFER/);
+ }
+ assert.equal(P.readOfferLine('Α.\n'+LINE({task:'  '+TASK.replace(/ /g,'\n ')+'  '})).task,TASK,'whitespace is normalized');
+ assert.equal(P.readOfferLine('Α.\n'+LINE({task:'x'.repeat(400)})).task.length,400);
+ assert.equal(P.readOfferLine('Α.\n'+LINE({task:'x'.repeat(12)})).task.length,12);
+});
+
+test('offerLinePrompt: tells the turn it cannot execute but the server can prepare a pending proposal; never for other Directors',()=>{
+ const t=P.offerLinePrompt(LUNA);
+ assert.match(t,/you still cannot start, queue or run any work/);
+ assert.match(t,/The server CAN prepare a pending proposal/);
+ assert.match(t,/Listening Mirror/);assert.match(P.offerLinePrompt(JOEY),/Pokémon Echoes/);
+ assert.match(t,/PAPERWORLD_OFFER \{"task":/);
+ assert.match(t,/Never tell the owner to create the task manually/);
+ assert.equal(P.offerLinePrompt('studio-director'),'');
+ assert.doesNotMatch(t,/PAPERWORLD_INTENT/,'not the dormant intent reader');
+});
+
+test('mayPropose and prepare: server-owned decision, flags off or restricted requests never offer, the structured task is only a description',async()=>{
+ const store={insert:async r=>[r]};
+ const on=P.makeOwnerProposals({store,enabled:()=>true,random:()=>'cccccccc-cccc-4ccc-8ccc-cccccccccccc'});
+ const off=P.makeOwnerProposals({store,enabled:()=>false});
+ const a={directorId:LUNA,source:SELF_REQUEST,sourceRequestId:RID};
+ assert.equal(on.mayPropose(a),true);
+ assert.equal(off.mayPropose(a),false,'confirmations off: the prompt stays byte-identical');
+ assert.equal(P.makeOwnerProposals({enabled:()=>true}).mayPropose(a),false,'no store');
+ assert.equal(on.mayPropose({...a,directorId:'studio-director'}),false);
+ assert.equal(on.mayPropose({...a,sourceRequestId:'x'}),false);
+ assert.equal(on.mayPropose({...a,source:SELF_REQUEST+' Μην αγγίξεις καθόλου το repository.'}),false);
+ // the production reply: a statement, no question. Without the structured task there is nothing to propose.
+ const production='Συγκεκριμένη εργασία για τον Developer: να ελέγξει την καθημερινή ενημέρωση και να τη διορθώσει. '+
+  'Θα πρέπει να τη δημιουργήσεις χειροκίνητα.';
+ assert.equal(P.detectOffer(production),null);
+ const args={ownerId:RID2,threadId:RID2,directorId:LUNA,sourceRequestId:RID,source:SELF_REQUEST,reply:production,available:async()=>true};
+ assert.equal(await on.prepare(args),null);
+ const d=await on.prepare({...args,proposed:TASK});
+ assert.equal(d.offer,TASK);assert.equal(d.structured,true);
+ assert.deepEqual(d.decision,P.proposalDecision({source:SELF_REQUEST,directorId:LUNA,sourceRequestId:RID}));
+ assert.equal(d.goal,'Πρόταση της Luna που ενέκρινε ο owner: «'+TASK+'»\nΑρχικό αίτημα: '+SELF_REQUEST);
+ assert.equal(await on.prepare({...args,proposed:'x'.repeat(401)}),null,'prepare re-checks the bounds');
+ assert.equal(await on.prepare({...args,proposed:TASK+' PAPERWORLD_OFFER'}),null);
+ assert.equal(await off.prepare({...args,proposed:TASK}),null);
+ assert.equal(await on.prepare({...args,proposed:TASK,available:async()=>false}),null);
+ assert.equal(await on.prepare({...args,proposed:TASK,source:SELF_REQUEST+' Μην αγγίξεις καθόλου το repository.'}),null);
+ // the notice quotes exactly the task the owner confirms (it is not part of the visible reply)
+ const n=P.proposalNotice(d);
+ assert.ok(n.startsWith('Προτεινόμενη εργασία για τον Developer: «'+TASK+'»\nΑν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο Listening Mirror.'));
+ const q=await on.prepare({...args,reply:'Θέλεις να το διορθώσω;'});
+ assert.ok(!('structured' in q));assert.ok(P.proposalNotice(q).startsWith('Αν απαντήσεις «ναι»'),'question offers keep the old notice');
+});
+
+test('both chat paths use the offer line only within the existing turn and only when the server could propose',()=>{
+ const direct=read('server/director-direct-chat.cjs'),matt=read('server/matt-delegation.cjs');
+ assert.match(direct,/if\(CODING\.has\(agentId\)&&!confirmation&&!canDelegate\)\{\n\s*try\{mayPropose=proposals\.mayPropose\(/);
+ assert.match(direct,/\(mayPropose\?offerLinePrompt\(agentId\):''\)/);
+ assert.match(direct,/proposed:mayPropose&&!markerPresent\?structured\.task:null/);
+ assert.match(matt,/\(mayPropose\?offerLinePrompt\(route\):''\)/);
+ assert.match(matt,/const proposed=mayPropose\?structured\.task:null;/);
+ assert.match(matt,/\['listening-director','pokemon-director'\]\.includes\(route\)&&!confirmation\)\{\n\s*try\{mayPropose=proposals\.mayPropose\(/);
+});

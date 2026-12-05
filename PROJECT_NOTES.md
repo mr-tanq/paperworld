@@ -2252,6 +2252,20 @@ Findings:
      with mission_required);
   6. PAPERWORLD_A1_CONFIRMATIONS=on on Render. Rollback: unset in reverse order.
 
+**Shared Autonomy A1.4 hotfix: structured proposals in the existing model turn (nothing deployed, flags off).**
+- Production acceptance 2026-12-05: Authority Contract v2 read-only checks passed. The Self benchmark failed: Luna
+  wrote a detailed Developer task but said the owner must create it manually; owner turn recorded, zero proposals.
+- Root cause: proposals needed a question-shaped regex match (detectOffer); the Director prompt said only what she
+  cannot execute, never that the server can prepare a pending proposal.
+- Fix (server/authority/owner-proposals.cjs): `mayPropose` (server decision exists, confirmations on) adds
+  `offerLinePrompt` to the SAME turn (direct chat and Matt delegation); `readOfferLine` strips every
+  `PAPERWORLD_OFFER` line and accepts exactly one final `{"task":"…"}` (12–400 chars); `prepare({proposed})` uses it only
+  as the description; the notice quotes the exact task. Decision, restrictions, binding, persistence, expiry, single
+  use and next-message semantics unchanged. Distinct from the dormant A1.2 `PAPERWORLD_INTENT` reader (still unwired).
+- Tests: tests/a1-director-integration.test.cjs (+4 offline); tests/integration/director-integration-postgres.cjs
+  (+4 on PostgreSQL, including the exact production request and a production-shaped reply, synthetic text). The new
+  PostgreSQL tests fail on the previous code; 14 mutations caught. No extra model call, no deployment, no migration.
+
 **Shared Autonomy A1.5: Retry and redo authority inheritance (implemented; nothing deployed, flags off).**
 - Status at start: A1.4 merged (PR #390); A1.3 and A1.3.1 SQL installed in production; A1.4 SQL not applied; all
   flags off.

@@ -83,6 +83,58 @@ function detectOffer(reply){
 }
 
 // ---------------------------------------------------------------------------------------------------
+// Structured proposals (hotfix, Self benchmark 2026-12-05). In production Luna wrote a detailed Developer task as a
+// statement and told the owner to create it manually: no question, so detectOffer saw nothing and no proposal was
+// issued. The Director's prompt said only what she CANNOT execute; it never said that the server can prepare a
+// pending proposal. Now, whenever the server could issue a proposal for this request (mayPropose), the SAME model turn
+// is told so and may end its reply with one structured line:
+//   PAPERWORLD_OFFER {"task":"<the Developer task>"}
+// The server strips every such line from the reply the owner sees and accepts the task only when it is exactly one
+// line, the last line, a JSON object with exactly one string key "task" of bounded length. The task is a DESCRIPTION
+// only (it is quoted to the owner and becomes part of the goal); scope, restrictions, project and expiry stay
+// server-computed from the owner's request (proposalDecision), and the store keeps persistence, single use and
+// next-message semantics unchanged. No extra model call.
+const OFFER_LINE='PAPERWORLD_OFFER';
+const TASK_MAX=400,TASK_MIN=12;
+const FENCE=/^\s*```[a-z]*\s*$/i;
+function readOfferLine(reply){
+ if(typeof reply!=='string'||!reply.includes(OFFER_LINE))return Object.freeze({text:reply,task:null,present:false});
+ const lines=reply.split('\n');
+ const marked=lines.map((l,i)=>l.includes(OFFER_LINE)?i:-1).filter(i=>i>=0);
+ // fence lines directly around a marker line are part of it (a model may wrap the line in a code block)
+ const drop=new Set(marked);
+ for(const i of marked){if(i>0&&FENCE.test(lines[i-1]))drop.add(i-1);if(i+1<lines.length&&FENCE.test(lines[i+1]))drop.add(i+1)}
+ const text=lines.filter((_,i)=>!drop.has(i)).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+ let last=-1;for(let i=lines.length-1;i>=0;i--)if(lines[i].trim()&&!(drop.has(i)&&FENCE.test(lines[i]))){last=i;break}
+ let task=null;
+ if(marked.length===1&&marked[0]===last&&text){
+  const m=/^\s*PAPERWORLD_OFFER\s*(\{.*\})\s*$/u.exec(lines[last]);
+  let o=null;try{o=m?JSON.parse(m[1]):null}catch(_){o=null}
+  if(o&&typeof o==='object'&&!Array.isArray(o)&&Object.keys(o).length===1&&typeof o.task==='string'){
+   const t=o.task.replace(/\s+/gu,' ').trim();
+   if(t.length>=TASK_MIN&&t.length<=TASK_MAX&&!/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/u.test(o.task.replace(/[\n\t]/g,' '))&&
+    !t.includes(OFFER_LINE)&&!t.includes('START_DEVELOPER_TASK'))task=t;
+  }
+ }
+ return Object.freeze({text,task,present:true});
+}
+const PROJECTS={'listening-director':'Listening Mirror','pokemon-director':'Pokémon Echoes'};
+// Appended to the existing Director prompt (same turn) only when mayPropose is true; with confirmations off, or for a
+// request that can never get a write proposal, the prompt is byte-identical to before.
+function offerLinePrompt(directorId){
+ if(!PROPOSING.has(directorId))return '';
+ return '\n\nPENDING PROPOSALS (server rule; it does not change what you may execute): in this reply you still cannot '+
+  'start, queue or run any work, and you must not say that work has started. The server CAN prepare a pending '+
+  'proposal that the owner confirms with a single word. If you recommend one concrete code task for the Developer on '+
+  PROJECTS[directorId]+' (to investigate and fix, change or build something), present it to the owner as your '+
+  'proposal and end your reply with exactly one last line:\n'+OFFER_LINE+' {"task":"<the Developer task in one or '+
+  'two sentences, in the owner\'s language, at most '+TASK_MAX+' characters>"}\nThe server sets the scope and the '+
+  'owner\'s restrictions, issues the proposal and tells the owner under your reply how to confirm it. Never tell the '+
+  'owner to create the task manually or to repeat the request, and do not explain how to confirm. Write that line at '+
+  'most once and only for a code task you actually recommend; otherwise never write it.';
+}
+
+// ---------------------------------------------------------------------------------------------------
 // The decision a proposal carries: server-computed from the owner request it answered. Never wider than that request
 // allows: a repository-wide restriction (or an unresolved one), or a discovery request, yields no write proposal.
 function proposalDecision({source,directorId,sourceRequestId}){
@@ -165,16 +217,26 @@ function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUI
   const closed=await store.close({ownerId,threadId,status:kind==='decline'?'declined':'superseded'});
   return Object.freeze({state:closed?kind==='decline'?'declined':'closed':'none'});
  }
+ // 0. Before the model turn: whether the server could issue a proposal for this request at all (then, and only then,
+ // the turn is told it may end with a structured proposal line). Deterministic, no I/O.
+ function mayPropose({directorId,source,sourceRequestId}){
+  if(enabled()!==true||!store||!PROPOSING.has(directorId)||!ids(sourceRequestId))return false;
+  try{return !!proposalDecision({source,directorId,sourceRequestId})}catch(_){return false}
+ }
  // 3. After the reply, when no work started in this turn: the draft of a proposal (nothing stored yet).
- async function prepare({ownerId,threadId,directorId,sourceRequestId,source,reply,available}){
+ // proposed: the validated task of the reply's structured line (readOfferLine), when the turn was allowed to
+ // write one; otherwise the pre-hotfix reading of a question-shaped offer.
+ async function prepare({ownerId,threadId,directorId,sourceRequestId,source,reply,available,proposed=null}){
   if(enabled()!==true||!store||!PROPOSING.has(directorId)||!ids(ownerId,threadId,sourceRequestId))return null;
-  const sentence=detectOffer(reply);
+  const structured=typeof proposed==='string'&&proposed.length>=TASK_MIN&&proposed.length<=TASK_MAX&&
+   !proposed.includes(OFFER_LINE);
+  const sentence=structured?proposed:detectOffer(reply);
   if(!sentence)return null;
   const decision=proposalDecision({source,directorId,sourceRequestId});
   if(!decision)return null;
   try{if(await available()!==true)return null}catch(_){return null}
   return Object.freeze({id:random(),ownerId,threadId,directorId,sourceRequestId,decision,
-   goal:proposalGoal({source,offer:sentence,directorId}),offer:sentence});
+   goal:proposalGoal({source,offer:sentence,directorId}),offer:sentence,...(structured?{structured:true}:{})});
  }
  // 4. Bound to the EXACT text that will be stored as the reply of the source request, inserted as 'pending'. Only
  // arm() after a successful save makes it confirmable; a failed save withdraws it.
@@ -215,7 +277,7 @@ function makeOwnerProposals({store,enabled=()=>false,random=()=>crypto.randomUUI
   try{corrected=typeof saveCorrection==='function'&&await saveCorrection(PROPOSAL_INACTIVE)===true}catch(_){corrected=false}
   return Object.freeze({text:String(reply)+'\n\n'+PROPOSAL_INACTIVE,proposal:null,corrected});
  }
- return Object.freeze({turn,resolve,prepare,publish,settle,offer,conclude});
+ return Object.freeze({turn,resolve,mayPropose,prepare,publish,settle,offer,conclude});
 }
 // The correction that follows a saved reply whose proposal could not be armed, and its stable message id (derived
 // from the request id, so a retried save of the same correction is idempotent and never a second message).
@@ -248,11 +310,13 @@ function proposalNotice(proposal){
  const project=proposal.directorId==='listening-director'?'Listening Mirror':'Pokémon Echoes';
  const limits=[proposal.decision.protectedPaths.length?'χωρίς αλλαγές σε: '+proposal.decision.protectedPaths.join(', '):'',
   proposal.decision.noMerge?'χωρίς merge':''].filter(Boolean).join(', ');
- return 'Αν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο '+project+(limits?' ('+limits+')':'')+
+ // A structured proposal is not part of the visible reply: the server quotes the exact task the owner confirms.
+ const quoted=proposal.structured===true?'Προτεινόμενη εργασία για τον Developer: «'+String(proposal.offer).replace(/[«»]/gu,'"')+'»\n':'';
+ return quoted+'Αν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο '+project+(limits?' ('+limits+')':'')+
   '. Η πρόταση ισχύει 30 λεπτά και μόνο για την επόμενη απάντησή σου.';
 }
 // The record a confirmed mission carries (policy.confirmation); the database checks it against the consumed proposal.
 const confirmationRecord=proposal=>Object.freeze({proposalId:proposal.id,sourceRequestId:proposal.sourceRequestId,
  goalSha256:sha256(proposal.goal)});
-module.exports=Object.freeze({serviceQuery,proposalNotice,PROPOSAL_INACTIVE,correctionId,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
+module.exports=Object.freeze({serviceQuery,proposalNotice,readOfferLine,offerLinePrompt,OFFER_LINE,PROPOSAL_INACTIVE,correctionId,makeOwnerProposals,makeProposalStore,classifyReply,detectOffer,proposalDecision,proposalGoal,
  confirmationRecord,sha256,TTL_MS});

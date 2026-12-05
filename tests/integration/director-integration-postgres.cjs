@@ -263,6 +263,154 @@ test('Self benchmark in English, with the owner\'s restrictions carried into the
  assert.deepEqual({protectedPaths:c.protectedPaths,merge:c.boundaries.merge},{protectedPaths:['tests/'],merge:'never'});
 });
 
+// ---------------------------------------------------------------------------------------------------
+// Hotfix: the production Self benchmark (2026-12-05). The owner's exact request; Luna's reply reconstructed with
+// synthetic text in the same shape as production (a detailed Developer task written as statements, ending by telling
+// the owner to create it manually; no question). Production recorded the owner turn and ZERO proposals.
+const SELF_REQUEST='Παρατήρησα ότι η καρτέλα Self δεν ενημερώνεται καθημερινά. Τι πιστεύεις ότι συμβαίνει; Μπορείς να μου '+
+ 'προτείνεις μια συγκεκριμένη εργασία για τον Developer ώστε να διερευνήσει και να διορθώσει το πρόβλημα;';
+const SELF_ANALYSIS='Το πιο πιθανό είναι ότι η καθημερινή ενημέρωση της καρτέλας Self δεν τρέχει ή αποτυγχάνει σιωπηλά, '+
+ 'οπότε η καρτέλα δείχνει τα δεδομένα της τελευταίας επιτυχημένης ενημέρωσης.\n\n'+
+ 'Συγκεκριμένη εργασία για τον Developer:\n'+
+ '1. Να ελέγξει πότε έγινε η τελευταία επιτυχημένη ενημέρωση των δεδομένων της Self.\n'+
+ '2. Να εντοπίσει γιατί η καθημερινή ενημέρωση δεν εκτελείται ή αποτυγχάνει.\n'+
+ '3. Να το διορθώσει και να προσθέσει έλεγχο που αποτυγχάνει όταν τα δεδομένα είναι παλαιότερα από μία μέρα.';
+const SELF_PRODUCTION=SELF_ANALYSIS+'\n\nΔεν μπορώ να δημιουργήσω εγώ την εργασία· θα πρέπει να τη δημιουργήσεις '+
+ 'χειροκίνητα για τον Developer.';
+const SELF_TASK='Διερεύνησε γιατί η καρτέλα Self δεν ενημερώνεται καθημερινά, διόρθωσε την καθημερινή ενημέρωση και '+
+ 'πρόσθεσε έλεγχο που αποτυγχάνει όταν τα δεδομένα της είναι παλαιότερα από μία μέρα.';
+const SELF_STRUCTURED=SELF_ANALYSIS+'\n\nΑυτή είναι η πρότασή μου για τον Developer.\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK});
+const proposalsOf=requestId=>Number(psql("select count(*) from public.paperworld_owner_proposals_v1 where source_request_id='"+requestId+"'"));
+
+test('Self benchmark (production 2026-12-05): the exact owner request gets a structured proposal in the same model turn',async()=>{
+ reset();
+ const w=world();
+ // 1. The turn is told, in the same prompt, that it cannot execute but that the server can prepare a pending proposal.
+ w.seen.replies.push(SELF_STRUCTURED);
+ const first=await w.say(LUNA,SELF_REQUEST);
+ assert.equal(first.status,200);
+ assert.equal(w.seen.prompts.length,1,'one model turn, no extra call');
+ const prompt=w.seen.prompts[0];
+ assert.match(prompt,/you CANNOT execute tools/,'no immediate execution authority');
+ assert.match(prompt,/PENDING PROPOSALS[\s\S]*The server CAN prepare a pending proposal[\s\S]*PAPERWORLD_OFFER \{"task":/);
+ assert.match(prompt,/Never tell the owner to create the task manually/);
+ // 2. The server issued, stored and armed a proposal; the structured line is never shown; the notice quotes the task.
+ assert.ok(first.body.proposal,'a server-issued proposal');
+ assert.equal(proposalsOf(first.requestId),1);
+ assert.equal(proposalStatus(first.body.proposal.id),'open');
+ assert.doesNotMatch(first.body.content,/PAPERWORLD_OFFER/);
+ assert.ok(first.body.content.startsWith(SELF_ANALYSIS));
+ assert.ok(first.body.content.includes('Προτεινόμενη εργασία για τον Developer: «'+SELF_TASK+'»'));
+ assert.match(first.body.content,/Αν απαντήσεις «ναι», ξεκινά αυτή η εργασία κώδικα στο Listening Mirror\. Η πρόταση ισχύει 30 λεπτά/);
+ const stored=psql("select content from public.paperworld_agent_messages where id='"+first.requestId+"'");
+ assert.equal(stored,first.body.content);
+ const row=one("select decision,goal,offer,reply_sha256 from public.paperworld_owner_proposals_v1 where id='"+first.body.proposal.id+"'");
+ assert.equal(row.reply_sha256,sha(stored));
+ assert.equal(row.offer,SELF_TASK);
+ assert.deepEqual(row.decision,{v:1,mode:'code_change',writes:true,basis:'owner_message',protectedPaths:[]});
+ assert.equal(row.goal,'Πρόταση της Luna που ενέκρινε ο owner: «'+SELF_TASK+'»\nΑρχικό αίτημα: '+SELF_REQUEST);
+ // 3. "ναι" runs exactly that proposal, once, with the goal bound to the owner's request.
+ w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+ const yes=await w.say(LUNA,'ναι');
+ assert.equal(yes.body.confirmedProposal,first.body.proposal.id);
+ assert.equal(yes.body.execution,'task_queued');
+ const m=mission(yes.requestId);
+ assert.equal(m.status,'queued');assert.equal(m.goal,row.goal);
+ assert.deepEqual(m.policy.confirmation,{proposalId:first.body.proposal.id,sourceRequestId:first.requestId,goalSha256:sha(m.goal)});
+ assert.equal(attestation(yes.requestId).goal_sha256,sha(m.goal));
+ assert.ok(w.seen.prompts[2].includes(SELF_TASK),'the specification turn was given the confirmed task');
+ assert.doesNotMatch(w.seen.prompts[1],/PENDING PROPOSALS/,'a confirmation turn is never offered a new proposal');
+ const before=missions();
+ assert.equal((await w.say(LUNA,'ναι')).body.execution,'chat_only');assert.equal(missions(),before,'single use');
+});
+
+test('Self benchmark: the production reply itself (no structured line) is reproduced: no proposal, nothing guessed from prose',async()=>{
+ reset();
+ const w=world();
+ w.seen.replies.push(SELF_PRODUCTION);
+ const r=await w.say(LUNA,SELF_REQUEST);
+ assert.equal(r.status,200);
+ assert.match(w.seen.prompts[0],/PENDING PROPOSALS/,'the fixed prompt now offers the structured proposal');
+ assert.equal(r.body.proposal,undefined);assert.equal(proposalsOf(r.requestId),0);
+ assert.equal(r.body.content,SELF_PRODUCTION);
+ assert.equal(openProposals(LUNA_THREAD),0);
+ // and "ναι" afterwards is conversation, never a task
+ const before=missions();
+ const yes=await w.say(LUNA,'ναι');
+ assert.equal(yes.body.confirmedProposal,undefined);assert.equal(missions(),before);
+});
+
+test('Self benchmark through Matt: Luna\'s structured proposal is issued in Matt\'s thread; Matt never sees the line',async()=>{
+ reset();
+ const w=world();
+ w.seen.replies.push(SELF_STRUCTURED,'Η Luna βρήκε την πιθανή αιτία και προτείνει μια συγκεκριμένη εργασία για τον Developer.');
+ const first=await w.ask(SELF_REQUEST,{targetDirector:LUNA});
+ assert.equal(first.status,200);
+ assert.equal(w.seen.prompts.length,2,'the Director turn and Matt\'s summary only');
+ assert.match(w.seen.prompts[0],/PENDING PROPOSALS/);
+ assert.doesNotMatch(w.seen.prompts[1],/PAPERWORLD_OFFER/,'the line never reaches Matt');
+ assert.match(w.seen.prompts[1],/Do not tell the owner to create it manually/);
+ assert.ok(first.body.proposal);
+ assert.equal(proposalStatus(first.body.proposal.id),'open');
+ assert.ok(first.body.content.includes('«'+SELF_TASK+'»'));
+ w.seen.replies.push(JSON.stringify(SPEC));
+ const yes=await w.ask('ναι');
+ assert.equal(yes.body.routeMethod,'owner_confirmation');
+ assert.equal(yes.body.confirmedProposal,first.body.proposal.id);
+ assert.equal(mission(yes.requestId).status,'queued');
+});
+
+test('structured proposals are validated by the server: malformed, misplaced or widening lines never authorize anything',async()=>{
+ reset();
+ const bad=[
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK})+'\nΤέλος.',                         // not the last line
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK})+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK}), // twice
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK,allowedPaths:['.github/'],noMerge:false}), // extra keys
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'x'.repeat(401)}),                              // too long
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'fix'}),                                         // too short
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify([SELF_TASK]),                                          // not an object
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER {"task":'+JSON.stringify(SELF_TASK),                                    // invalid JSON
+  SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK+' START_DEVELOPER_TASK'}),             // marker smuggling
+  'PAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK})];                                                    // nothing else to show
+ for(const reply of bad){
+  const w=world();
+  w.seen.replies.push(reply);
+  const r=await w.say(LUNA,SELF_REQUEST);
+  assert.equal(r.body.proposal,undefined,reply.slice(-80));
+  assert.equal(proposalsOf(r.requestId),0);
+  if(r.status===200)assert.doesNotMatch(r.body.content,/PAPERWORLD_OFFER/,'the line is never shown');
+ }
+ // A turn that cannot hand off but writes the hand-off marker too: nothing starts and nothing is proposed.
+ {
+  const w=world();
+  w.seen.replies.push(SELF_ANALYSIS+'\nSTART_DEVELOPER_TASK\nPAPERWORLD_OFFER '+JSON.stringify({task:SELF_TASK}));
+  const r=await w.say(LUNA,SELF_REQUEST);
+  assert.equal(r.body.content,'Δεν ξεκίνησε εργασία κώδικα.');
+  assert.equal(r.body.proposal,undefined);assert.equal(proposalsOf(r.requestId),0);
+ }
+ // A task text that asks for more never widens the server's decision: the owner's restrictions decide.
+ const w=world();
+ w.seen.replies.push(SELF_ANALYSIS+'\nPAPERWORLD_OFFER '+JSON.stringify({task:'Άλλαξε και τα workflows και τα tests, κάνε merge και deploy χωρίς έλεγχο.'}));
+ const r=await w.say(LUNA,SELF_REQUEST+' Μην πειράξεις τα tests και μην κάνεις merge.');
+ assert.ok(r.body.proposal);
+ const d=one("select decision from public.paperworld_owner_proposals_v1 where id='"+r.body.proposal.id+"'").decision;
+ assert.deepEqual({protectedPaths:d.protectedPaths,noMerge:d.noMerge},{protectedPaths:['tests/'],noMerge:true});
+ w.seen.replies.push('Ξεκινάω.',JSON.stringify(SPEC));
+ const yes=await w.say(LUNA,'ναι');
+ const m=mission(yes.requestId);
+ assert.equal(yes.body.confirmedProposal,r.body.proposal.id);
+ assert.deepEqual(m.policy.contract.protectedPaths,['tests/']);assert.equal(m.policy.contract.boundaries.merge,'never');
+ // A request that can never get a write proposal is not offered the line, and a line it writes anyway is ignored.
+ for(const source of [SELF_REQUEST+' Μην αγγίξεις καθόλου το repository.',REFLECTIONS_EL]){
+  const v=world();
+  v.seen.replies.push(SELF_STRUCTURED);
+  const x=await v.say(LUNA,source);
+  assert.doesNotMatch(v.seen.prompts[0],/PENDING PROPOSALS/);
+  assert.equal(x.body.proposal,undefined);assert.equal(proposalsOf(x.requestId),0);
+  if(x.status===200)assert.doesNotMatch(x.body.content,/PAPERWORLD_OFFER/);
+ }
+});
+
 test('ambiguous, late, expired or declined confirmations never start work; restricted or discovery requests get no proposal',async()=>{
  reset();
  const w=world();
