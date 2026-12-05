@@ -18,7 +18,8 @@ const SOURCES=Object.freeze(['supabase/functions/paperworld-task-dispatch/capabi
  // A1.R4: generated from the registry (scripts/browser-director-registry.cjs --check keeps it identical)
  'js/director-registry.js',
  // A1.R5: the per-table Director lists are generated from the registry (scripts/capability-registry-sql.cjs --check)
- 'sql/paperworld_skill_runs_director_registry_v1.sql']);
+ 'sql/paperworld_skill_runs_director_registry_v1.sql',
+ 'sql/paperworld_skill_analysis_director_registry_v1.sql']);
 const BASELINE=path.join(ROOT,'tests/fixtures/a1-r1-director-literals.json');
 
 function directorIds(){

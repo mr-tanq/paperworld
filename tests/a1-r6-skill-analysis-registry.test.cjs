@@ -1,0 +1,112 @@
+'use strict';
+// Shared Autonomy A1.R6 — table 2 of the Director-id CHECK migrations: paperworld_skill_analysis_v1 (skill analysis
+// snapshots) moves to registry foreign keys with the hardened A1.R5 pattern. Offline and deterministic: no database
+// (tests/sql/paperworld-a1-r6-skill-analysis-registry.sql and the Luna ledger/evolution integrations run on real
+// PostgreSQL), no AI, no network.
+const test=require('node:test'),assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+const ROOT=path.join(__dirname,'..');
+const read=f=>fs.readFileSync(path.join(ROOT,f),'utf8');
+const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
+const GEN=require('../scripts/capability-registry-sql.cjs');
+const AUDIT=require('./fixtures/a1-r5-director-checks.json');
+const MIGRATION=read('sql/paperworld_skill_analysis_director_registry_v1.sql');
+const ROLLBACK=read('sql/paperworld_skill_analysis_director_registry_v1_rollback.sql');
+const R5_MIGRATION=read('sql/paperworld_skill_runs_director_registry_v1.sql');
+const R5_ROLLBACK=read('sql/paperworld_skill_runs_director_registry_v1_rollback.sql');
+const TABLE='paperworld_skill_analysis_v1';
+const OLD_CHECK=AUDIT.checks[TABLE+'.'+TABLE+'_director_id_check'];
+const strip=s=>s.split('\n').filter(l=>!l.trim().startsWith('--')).join('\n');
+const body=s=>s.slice(s.indexOf('\nbegin;\n'));
+const generated=(s,b,e)=>s.slice(s.indexOf(b),s.indexOf(e)+e.length);
+const ALEX={id:'paperworld-director',role:'Alex',uiProject:'paperworld',project:null,private:false,capabilities:['plan']};
+
+test('A1.R6: the skill analysis snapshots are table 2 of the audited order',()=>{
+ assert.equal(OLD_CHECK.order,2);
+ assert.equal(OLD_CHECK.status,'A1.R6');
+ assert.equal(AUDIT.checks['paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check'].status,'A1.R5 (installed)');
+});
+
+test('A1.R6: membership parity — exactly the four Directors of the old CHECK, each by explicit opt-in',()=>{
+ assert.deepEqual([...R.MEMBERSHIP_TABLES],['paperworld_skill_runs_v1',TABLE]);
+ assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],OLD_CHECK.members);
+ assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],['listening-director','pokemon-director','studio-director','shop-director']);
+ // Dave and Mike stay skill-ledger members only; the A1.R5 list is unchanged
+ assert.deepEqual([...R.TABLE_MEMBERS.paperworld_skill_runs_v1],[...R.directors()]);
+ for(const id of ['wellbeing-director','markets-director'])assert.ok(!R.TABLE_MEMBERS[TABLE].includes(id),id);
+ const t=GEN.MEMBER_TABLES[TABLE];
+ assert.equal(t.list,'paperworld_skill_analysis_directors_v1');
+ const {text,a,b}=GEN.current(t.file,t.begin,t.end);
+ assert.equal(text.slice(a,b),GEN.generateMembers(TABLE),'run node scripts/capability-registry-sql.cjs --write');
+ assert.match(text,/delete from public\.paperworld_skill_analysis_directors_v1 where director_id not in \('listening-director','pokemon-director','studio-director','shop-director'\);/);
+});
+
+test('A1.R6 Alex-lite: registration alone adds no snapshot membership; an explicit opt-in yields a proposal only',()=>{
+ const bare=R.deriveTableMembers({directors:[ALEX]});
+ assert.deepEqual([...bare[TABLE]],OLD_CHECK.members);
+ assert.deepEqual([...bare.paperworld_skill_runs_v1],[...R.directors()]);
+ const ledgerOnly=R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_runs_v1']}]});
+ assert.deepEqual([...ledgerOnly[TABLE]],OLD_CHECK.members,'joining one table never joins another');
+ const opted=R.deriveTableMembers({directors:[{...ALEX,tables:[TABLE]}]});
+ assert.deepEqual([...opted[TABLE]],[...OLD_CHECK.members,'paperworld-director']);
+ assert.ok(GEN.generateMembers(TABLE,opted).includes(" ('paperworld-director')"));
+ assert.ok(!MIGRATION.includes('paperworld-director'));
+ assert.ok(!R.directors().includes('paperworld-director'));
+ assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:[TABLE,TABLE]}]}),/registry_tables_shape/);
+ assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_proposals_v1']}]}),/registry_tables_shape/);
+});
+
+test('A1.R6 reuses the hardened A1.R5 migration and rollback verbatim, apart from the names',()=>{
+ const toR6=s=>s.replace(/paperworld_skill_runs_/g,'paperworld_skill_analysis_').replace(/a1_r5_/g,'a1_r6_')
+  .replace(/SKILL RUN DIRECTORS/g,'SKILL ANALYSIS DIRECTORS');
+ const t=GEN.MEMBER_TABLES[TABLE];
+ const g6=generated(MIGRATION,t.begin,t.end);
+ const g5=toR6(generated(R5_MIGRATION,GEN.MEMBER_TABLES.paperworld_skill_runs_v1.begin,GEN.MEMBER_TABLES.paperworld_skill_runs_v1.end));
+ assert.equal(body(MIGRATION).replace(g6,'<list>'),toR6(body(R5_MIGRATION)).replace(g5,'<list>'),'migration = A1.R5 pattern');
+ assert.equal(body(ROLLBACK),toR6(body(R5_ROLLBACK)),'rollback = A1.R5 pattern');
+});
+
+test('A1.R6 migration and rollback: keys verified by definition, nothing else touched',()=>{
+ const m=strip(MIGRATION),r=strip(ROLLBACK);
+ assert.match(m,/foreign key\(director_id\) references public\.paperworld_directors_v1\(id\) on update restrict on delete restrict/);
+ assert.match(m,/foreign key\(director_id\) references public\.paperworld_skill_analysis_directors_v1\(director_id\) on update restrict on delete restrict/);
+ assert.equal((m.match(/drop constraint/g)||[]).length,1);
+ assert.match(m,/drop constraint if exists paperworld_skill_analysis_v1_director_id_check;/);
+ assert.doesNotMatch(m,/\bgrant\b|security definer|create (or replace )?function|create policy|drop policy|cron\.|paperworld_missions|trigger|skill_runs|evolution_directors/i);
+ assert.doesNotMatch(r,/\bgrant\b|security definer|create (or replace )?function|skill_runs|evolution_directors/i);
+ for(const t of ['paperworld_skill_analysis_director_check_previous_v1','paperworld_skill_analysis_directors_v1']){
+  assert.ok(m.includes('alter table public.'+t+' enable row level security;'),t);
+  assert.ok(m.includes('revoke all on public.'+t+' from public,anon,authenticated,service_role;'),t);
+ }
+ for(const id of R.directors())assert.ok(!ROLLBACK.includes(id),'literal-free rollback: '+id);
+ for(const code of ['a1_r6_unexpected_constraint','a1_r6_unexpected_object:list_table','a1_r6_unexpected_object:saved_definition_table',
+  'a1_r6_unexpected_check','a1_r6_saved_definition_inconsistent','a1_r6_unlisted_rows','a1_r6_postcondition_failed'])assert.ok(m.includes("'"+code),code);
+ for(const code of ['a1_r6_rollback_unexpected_constraint','a1_r6_rollback_unexpected_check','a1_r6_rollback_digest_mismatch',
+  'a1_r6_rollback_definition_missing','a1_r6_rollback_check_not_restored'])assert.ok(r.includes("'"+code),code);
+});
+
+test('A1.R6: the PostgreSQL suite covers parity, Skills/Evolution behaviour, Alex-lite, rollback and every refusal',()=>{
+ const t=read('tests/sql/paperworld-a1-r6-skill-analysis-registry.sql');
+ assert.ok(t.includes('\\ir ../../sql/paperworld_skill_runs_director_registry_v1.sql'),'built on A1.R5, as in production');
+ for(const s of ["'the table rule: same accepted set'","'the real path: identical answers'","'Skills/Evolution triggers unchanged'",
+  "'Skills/Evolution functions unchanged'","'evolution gates unchanged'","'A1.R5 untouched'","'but never opens the evolution gate'",
+  "'registration alone adds no membership'","'the CHECK restored exactly'","'cut-over inactive'"])assert.ok(t.includes(s),s);
+ for(const code of ['a1_r6_unexpected_check','a1_r6_unexpected_constraint:','a1_r6_unexpected_object:list_table',
+  'a1_r6_unexpected_object:saved_definition_table','a1_r6_saved_definition_inconsistent','a1_r6_unlisted_rows','a1_r6_previous_check_unknown',
+  'a1_r6_rollback_unexpected_check','a1_r6_rollback_unexpected_constraint:','a1_r6_rollback_unexpected_object:list_table',
+  'a1_r6_rollback_unexpected_object:saved_definition_table','a1_r6_rollback_definition_missing','a1_r6_rollback_digest_mismatch'])
+  assert.ok(t.includes("'"+code),'tested: '+code);
+});
+
+test('A1.R6: ratchet and CI wiring',()=>{
+ const RATCHET=require('../scripts/director-literal-ratchet.cjs');
+ assert.ok(RATCHET.SOURCES.includes('sql/paperworld_skill_analysis_director_registry_v1.sql'));
+ const wf=read('.github/workflows/private-agent-chat-tests.yml');
+ for(const f of ['sql/paperworld_skill_analysis_director_registry_v1.sql','sql/paperworld_skill_analysis_director_registry_v1_rollback.sql',
+  'tests/sql/paperworld-a1-r6-skill-analysis-registry.sql','tests/a1-r6-skill-analysis-registry.test.cjs'])
+  assert.ok(wf.includes("'"+f+"'"),'paths: '+f);
+ assert.ok(wf.includes('tests/a1-r6-skill-analysis-registry.test.cjs \\'),'unit list');
+ assert.ok(wf.includes('-f tests/sql/paperworld-a1-r6-skill-analysis-registry.sql'),'SQL test');
+ assert.ok(wf.includes('PGDATABASE=skill_ledger_r6_synthetic node --test tests/integration/luna-ledger-postgres.cjs'),'ledger writer');
+ assert.ok(wf.includes('PGDATABASE=skill_ledger_r6_synthetic node --test tests/integration/luna-evolution-postgres.cjs'),'evolution writer');
+});

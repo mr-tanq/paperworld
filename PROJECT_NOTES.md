@@ -2482,7 +2482,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
   fail closed; Alex-lite synthetic). Ratchet 770 → 703. No SQL, authority, budget, permission, cut-over or production
   changes. Deploy: page with the merged `index.html`; Render on its next normal deploy.
 
-**Shared Autonomy A1.R5: Director CHECK constraints become registry foreign keys, table 1 `paperworld_skill_runs_v1` (implemented in PR; not applied).**
+**Shared Autonomy A1.R5: Director CHECK constraints become registry foreign keys, table 1 `paperworld_skill_runs_v1` (merged #401 at 9d9f8d4; installed and verified in production).**
 - Context: R1–R4 deployed (#400 merged, Render live on ee07a04). Cut-over inactive; legacy missions untouched; Alex not
   registered. Production was only read (schema audit queries).
 - Audit: 15 Director-id CHECKs, classified and ordered in `tests/fixtures/a1-r5-director-checks.json` (schema only).
@@ -2499,3 +2499,15 @@ routine acceptance (the next due slot on a coding project) is still pending.
 - Tests: `tests/sql/paperworld-a1-r5-skill-runs-registry.sql`, the real Luna ledger/evolution writers with R5
   installed, `tests/a1-r5-db-registry.test.cjs`. Ratchet stays 703 (generated list counted; historical literals
   remain in `sql/paperworld_skill_ledger_v1.sql`). Install: apply `sql/paperworld_skill_runs_director_registry_v1.sql`.
+
+**Shared Autonomy A1.R6: skill analysis snapshots (`paperworld_skill_analysis_v1`, table 2) move to registry foreign keys (implemented in PR; not applied).**
+- Context: A1.R5 installed and verified in production (41 rows kept, keys validated, permissions unchanged, A1.8
+  integrity and prerequisites clear). Production was only read: 0 snapshots, the four-Director CHECK validated.
+- Same hardened pattern as A1.R5 (identical files apart from names and `a1_r6_` codes; a unit test compares them).
+  Members: exactly Luna, Joey, Crow and James, by explicit registry opt-in; Dave and Mike remain skill-ledger members
+  only. Privacy boundaries, RLS, grants, the Skills/Evolution triggers and submission RPC are unchanged; the evolution
+  gate still decides first and is never opened by a listing.
+- Tests: `tests/sql/paperworld-a1-r6-skill-analysis-registry.sql` (parity at the table rule and on the real path,
+  Alex-lite, fail closed, rollback, malformed schema with exact codes), the real ledger and evolution writers with
+  R5+R6 installed, `tests/a1-r6-skill-analysis-registry.test.cjs`. Ratchet 703. Install: apply
+  `sql/paperworld_skill_analysis_director_registry_v1.sql`.

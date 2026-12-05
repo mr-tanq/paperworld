@@ -67,6 +67,14 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
   if(e.isDirectory()){walk(p);continue}
   if(/\.(c?js|mjs)$/.test(e.name)&&/skill_proposals_v1|skill_analysis_v1|skill_evaluations_v1|skill_evaluation_items_v1|skill_evolution_v1|skill_proposal_decide|skill_ab_choose/.test(fs.readFileSync(p,'utf8')))hits.push(p)}};
  walk('server');walk('js');walk('supabase/functions');
+ // A1.R6: the Capability Registry names the snapshot table only as a membership label (its Director list, generated into
+ // SQL by scripts/capability-registry-sql.cjs); it has no database client, network or write of any kind.
+ const REGISTRY=path.join('supabase','functions','paperworld-task-dispatch','capability-registry.mjs');
+ const registry=fs.readFileSync(REGISTRY,'utf8');
+ assert.doesNotMatch(registry,/fetch\(|\.rpc\(|\.from\(|createClient|Deno\.env|insert into|update public|delete from/i,'the registry never touches the data');
+ assert.deepEqual(registry.match(/skill_(proposals|analysis|evaluations|evaluation_items|evolution)_v1/g)||[],
+  [...Array(5)].map(()=>'skill_analysis_v1'),'only the four table opt-ins and MEMBERSHIP_TABLES');
+ hits.splice(0,hits.length,...hits.filter(h=>h!==REGISTRY));
  // V2 PR 4: the Skill Evolution view READS the history (owner token, GET only).
  // V2 PR 6: the only writers are (a) the proposal submit route (server, behind TWO switches, one service-role RPC)
  // and (b) the owner's decision RPCs in the app (refused by the database while the flag is off). Nothing else.
