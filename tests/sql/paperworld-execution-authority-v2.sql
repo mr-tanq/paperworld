@@ -443,8 +443,18 @@ BEGIN
  -- an attested routine contract (no v1 field) is still bound by the engine checks: protected paths and writes
  PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000001',$q$engine='v1',status='planned',
   spec='{"allowedPaths":[".github/"],"maxFiles":2}'$q$),'execution_contract_protected_path','routine protected path');
+ -- A1.7: a finding contract is a PLAN only: the V5 planner may set engine v1 and its spec (planned), even attested it is
+ -- never queued, never running, and never on another engine or a non-object spec
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$engine='v1',status='queued',spec='{"allowedPaths":["js/"]}'$q$),
+  'execution_contract_denied','a finding contract never queues');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',spec='"js/"'$q$),
+  'execution_contract_boundary','a finding plan has an object spec');
  PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$engine='v1',status='planned',spec='{"allowedPaths":["js/"]}'$q$),
-  'execution_contract_denied','a finding contract never plans');
+  NULL,'a finding contract plans (planned is not executable)');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$status='queued'$q$),
+  'execution_contract_denied','a planned, attested finding task never queues');
+ PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000006',$q$status='running'$q$),
+  'execution_contract_denied','nor runs');
  UPDATE public.paperworld_autonomous_missions_v5 SET engine='v1',status='planned',spec='{"allowedPaths":["js/"],"maxFiles":2}'
   WHERE id='c1000000-0000-4000-8000-000000000001';
  PERFORM pg_temp.expect(pg_temp.upd('c1000000-0000-4000-8000-000000000001',$q$policy=policy||'{"scheduledAt":"2026-12-08T08:00:00Z"}'$q$),

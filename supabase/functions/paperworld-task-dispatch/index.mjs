@@ -7,6 +7,16 @@ import {taskWritesAllowed} from './luna-mode.mjs';
 import {inheritPolicy,sameMissionRow,resumableMission} from './authority-contract.mjs';
 import {makeTaskGithub} from './github.mjs';
 import {taskProject,verifyBoundedSpec} from './projects.mjs';
+// A1.7: the boundaries a mission must keep come from its owner authority (A0) or, for rows written by a trusted
+// source (CI initiative, routine), from its v2 contract. Rows with neither keep the pre-A1.7 reading (none).
+export function ownerScope(mission){
+ const p=mission?.policy&&typeof mission.policy==='object'?mission.policy:{};
+ if(p.authority&&typeof p.authority==='object')
+  return {protectedPaths:Array.isArray(p.authority.protectedPaths)?p.authority.protectedPaths:[],noMerge:p.authority.noMerge===true};
+ let c=null;
+ if(p.contract&&typeof p.contract==='object')c=p.contract;
+ return {protectedPaths:Array.isArray(c?.protectedPaths)?c.protectedPaths:[],noMerge:!!c&&c.boundaries?.merge!=='owner_switch'};
+}
 
 const URL='https://jrevhzvrgenucuozjowm.supabase.co';
 const UUID=/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -203,9 +213,17 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    if(routine?.enabled!==true||ctrl?.routines_start_work!==true||ctrl.engine!=='v1'||ctrl.dispatch_enabled!==true)
     return {state:'not_retried'};
   }
+  // A1.7: a CI initiative's retry is new automatic work; it needs the owner's initiatives switch on now (the database
+  // re-checks it in the queueing transaction: paperworld_initiative_standing_v1).
+  if(mission.policy?.initiative===true){
+   let ctrl;
+   try{ctrl=await fetchOne('paperworld_autonomous_controller_v5',{select:'engine,dispatch_enabled,initiatives_paused',singleton:'eq.true'})}
+   catch(_){return {state:'retry_failed'}}
+   if(!ctrl||ctrl.initiatives_paused===true||ctrl.engine!=='v1'||ctrl.dispatch_enabled!==true)return {state:'not_retried'};
+  }
   const id=await retryId(mission.id);
   const scope='Change ONLY files under: '+(mission.spec?.allowedPaths||[]).join(', ')+
-   (mission.policy?.authority?.protectedPaths?.length?'; never modify: '+mission.policy.authority.protectedPaths.join(', '):'')+'; at most '+
+   (ownerScope(mission).protectedPaths.length?'; never modify: '+ownerScope(mission).protectedPaths.join(', '):'')+'; at most '+
    (mission.spec?.maxFiles||6)+' files. If the full change needs more, do only the most important part now and say what is left in the PR.';
   const previous=reason==='agent_files_out_of_scope'?
    '\n\nPrevious attempt'+(prNumber?' (PR #'+prNumber+')':'')+' changed files outside the allowed paths. Redo it. '+scope:
@@ -311,7 +329,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
      spec.acceptance.map((x,i)=>'- '+(i+1)+'. '+x).join('\n')+
      '\n\nRequired tests: '+spec.requiredTests.join(', ')+
      '\nAllowed paths: '+spec.allowedPaths.join(', ')+
-     (mission.policy?.authority?.protectedPaths?.length?'\nOwner restriction, never modify: '+mission.policy.authority.protectedPaths.join(', '):'')+
+     (ownerScope(mission).protectedPaths.length?'\nOwner restriction, never modify: '+ownerScope(mission).protectedPaths.join(', '):'')+
      '\nDraft PR only. Never modify CI, secrets, deployment or protected files.'+
      '\nIf this reports a problem, find the root cause before changing code.'+
      '\nStart the PR description with two plain Greek lines for the owner:'+
@@ -402,7 +420,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
    // A Developer who investigated and changed nothing, or who touched files
    // outside the allowed scope, is a clear outcome for the owner — never an
    // error loop. Matt explains it in plain words.
-   try{await gh.assertScopedChanges(project,prNumber,spec.allowedPaths,spec.maxFiles,mission.policy?.authority?.protectedPaths||[])}
+   try{await gh.assertScopedChanges(project,prNumber,spec.allowedPaths,spec.maxFiles,ownerScope(mission).protectedPaths)}
    catch(error){
     if(error?.message==='file_count_denied'){
      const count=await gh.changedFileCount(project,prNumber);
@@ -480,7 +498,7 @@ function createTaskDispatcher({environment,fetcher=fetch,clock=Date.now,batch=1,
     return fail(s.id,worker,'pr_head_moved_after_verification',mission);
    let merge={state:'not_enabled'};
    // A0: the owner's stored "do not merge" outranks the global auto-merge switch.
-   if(settings.autoMerge===true&&mission.policy?.authority?.noMerge!==true){
+   if(settings.autoMerge===true&&ownerScope(mission).noMerge!==true){
     merge=await gh.mergeVerified(project,{prNumber,headSha:v.headSha,title:spec.title});
     if(merge.state==='head_moved')return fail(s.id,worker,'pr_head_moved_after_verification',mission);
    }

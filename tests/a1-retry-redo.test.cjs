@@ -94,7 +94,9 @@ test('the retry and redo writers use the shared helper and keep their limits and
  assert.match(a,/if\(!taskWritesAllowed\(orig\)\|\|orig\.policy\?\.source==='luna_finding'\)return deny\(409,'luna_task_not_executable'\)/);
  assert.match(a,/sameMissionRow\(prior,row\)/);assert.match(a,/resumableMission\(prior,row,\{engine:'v1',spec\}\)/);assert.match(a,/resumableMission\(prior,row,\{engine:'v1',spec\}\)/);
  const w=fs.readFileSync(path.join(ROOT,'supabase/functions/paperworld-watch/index.mjs'),'utf8');
- assert.match(w,/const \{retryOf,retryReason,redoOf,contract,confirmation,\.\.\.base\}=last\.policy\|\|\{\};/);
+ // A1.7: the CI watcher never reads the latest mission's policy; it writes its own (initiativePolicy)
+ assert.doesNotMatch(w,/last\.policy|\.\.\.base/);
+ assert.match(w,/policy:initiativePolicy\(\{key,workflow:String\(target\.workflow_id\),run:target\.html_url,contract\}\)/);
 });
 
 test('resumableMission: a draft without scope, or planned with exactly the expected engine and bounded spec; nothing else',()=>{

@@ -145,8 +145,10 @@ test('"do not merge" is stored and outranks the auto-merge switch, without remov
  }
  assert.equal(decide('Fix the Archive tab').noMerge,false);
  const src=require('node:fs').readFileSync('supabase/functions/paperworld-task-dispatch/index.mjs','utf8');
- assert.match(src,/settings\.autoMerge===true&&mission\.policy\?\.authority\?\.noMerge!==true/);
- assert.match(src,/assertScopedChanges\(project,prNumber,spec\.allowedPaths,spec\.maxFiles,mission\.policy\?\.authority\?\.protectedPaths\|\|\[\]\)/);
+ // A1.7: one reader (ownerScope) of the owner authority, or of a trusted source's v2 contract when there is none
+ assert.match(src,/settings\.autoMerge===true&&ownerScope\(mission\)\.noMerge!==true/);
+ assert.match(src,/assertScopedChanges\(project,prNumber,spec\.allowedPaths,spec\.maxFiles,ownerScope\(mission\)\.protectedPaths\)/);
+ assert.match(src,/if\(p\.authority&&typeof p\.authority==='object'\)\s*return \{protectedPaths:Array\.isArray\(p\.authority\.protectedPaths\)\?p\.authority\.protectedPaths:\[\],noMerge:p\.authority\.noMerge===true\};/);
 });
 
 // Final targeted review (bd25bcc): directory protection without a trailing slash, and the reserved

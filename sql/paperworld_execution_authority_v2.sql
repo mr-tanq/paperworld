@@ -36,6 +36,8 @@
 --     contract; the goal of a contract row never changes; engine and spec are set once (the execution scope) and never
 --     replaced; inert statuses (draft, completed, failed, cancelled) never skip the engine checks; a row without a
 --     contract can never be pointed at a contract parent afterwards.
+--  8. (A1.7) a luna_finding contract (writes:false) marks a Luna finding task: draft, planned or cancelled only, and
+--     never executable, even with an attestation; the planner's engine v1 and object spec are its plan, not a grant.
 -- Every condition fails closed: a NULL (a missing field) refuses. Errors use errcode 23514 and 'execution_contract_*'.
 --
 -- ROLLBACK: never a bare "drop trigger". Apply sql/paperworld_execution_authority_v2_rollback.sql: it refuses while
@@ -329,6 +331,17 @@ begin
     else false end) is not true
    then raise exception 'execution_contract_provenance' using errcode='23514'; end if;
   end if;
+ end if;
+ -- A1.7: a Luna finding task keeps its non-executable contract (writes:false, structure-checked above) as an owner-visible
+ -- PLAN only: it is a source='luna_finding' row (the Luna task guard's marker), may be draft, planned or cancelled, and
+ -- its scope is the V5 planner's (engine v1 with an object spec). Nothing below can make it executable: it is never
+ -- queued, even with an attestation, and never written by a later step (the Luna task guard refuses steps).
+ if basis='luna_finding' then
+  if (new.policy->>'source'='luna_finding' and new.status in ('draft','planned','cancelled')) is not true then
+   raise exception 'execution_contract_denied' using errcode='23514';
+  end if;
+  if (new.engine is null and new.spec is null) or (new.engine='v1' and jsonb_typeof(new.spec)='object') then return new; end if;
+  raise exception 'execution_contract_boundary' using errcode='23514';
  end if;
  -- AUTHORIZATION: an executable contract mission needs an attestation of exactly this contract (an INSERT can only
  -- inherit its attested parent's; see paperworld_execution_contract_attest_v2).

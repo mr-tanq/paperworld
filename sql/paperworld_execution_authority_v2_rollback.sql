@@ -22,7 +22,10 @@ lock table public.paperworld_autonomous_missions_v5 in share row exclusive mode;
 do $$
 begin
  if exists(select 1 from public.paperworld_autonomous_missions_v5
-  where policy ? 'contract' and coalesce(status in ('draft','completed','failed','cancelled'),false) is not true) then
+  where policy ? 'contract' and coalesce(status in ('draft','completed','failed','cancelled'),false) is not true
+   -- A1.7: a planned Luna finding task is not executable (the Luna task guard stays in place); it does not block
+   and (policy#>>'{contract,provenance,basis}'='luna_finding' and policy->>'source'='luna_finding'
+    and status in ('draft','planned','cancelled')) is not true) then
   raise exception 'execution_contract_rollback_blocked' using errcode='55000',
    hint='Cancel or finish every executable contract mission, then apply the rollback again.';
  end if;

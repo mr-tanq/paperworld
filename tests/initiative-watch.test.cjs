@@ -31,11 +31,15 @@ function fakeDb({missions=[],runs=[run({})],paused=false}){
   if(url.includes('api.github.com')){if(url.includes('/jobs'))return json({jobs:[{name:'discover',conclusion:'failure',steps:[{name:'Run discovery',conclusion:'failure'}]}]});
    return json({workflow_runs:runs.map(r=>({...r,html_url:r.html_url.replace('concerts',url.includes('pokemon-echoes')?'pokemon-echoes':'concerts')}))})}
   if(url.includes('paperworld_autonomous_controller_v5'))return json([{engine:'v1',dispatch_enabled:true,initiatives_paused:paused}]);
+  if(url.includes('rpc/paperworld_execution_contract_attest_v2'))return json('database_record');
   if(url.includes('rpc/'))return json(true);
   if(url.includes('paperworld_agent_messages')){posts.push(JSON.parse(o.body));return {ok:true,status:201,json:async()=>null}}
   if(url.includes('paperworld_autonomous_missions_v5')){
    if(m==='POST'){const b=JSON.parse(o.body);missions.push({...b,created_at:'2026-11-21T06:47:00Z',status:'draft'});return json([b])}
-   if(url.includes('policy-%3E%3Einitiative')||url.includes('policy->>initiative'))return json(missions.filter(x=>x.policy?.initiative));
+   if(url.includes('policy-%3E%3Einitiative')||url.includes('policy->>initiative')){
+    const st=/status=in\.\(([^)]*)\)/.exec(decodeURIComponent(url))?.[1]?.split(',');
+    return json(missions.filter(x=>x.policy?.initiative&&(!st||st.includes(x.status))));
+   }
    if(url.includes('engine=eq.v1'))return json([{owner_id:owner,thread_id:thread,policy:{engine:'v1',retryOf:'x'}}]);
    const id=new URL(url).searchParams.get('id');if(id)return json(missions.filter(x=>'eq.'+x.id===id));
    return json([]);
@@ -59,6 +63,12 @@ test('SAFETY: Luna never opens an automatic Developer mission; Joey still does',
  assert.equal(r.results.find(x=>x.projectId==='pokemon').state,'initiative_queued');
  assert.equal(f.missions.length,1);
  const m=f.missions[0];assert.equal(m.project_id,'pokemon');assert.equal(m.policy.initiative,true);assert.equal(m.policy.retryOf,undefined,'never inherits a retry marker');
+ // A1.7: its own contract and budget, attested before planning; nothing copied from the latest mission
+ assert.equal(m.policy.contract.provenance.basis,'ci_initiative');assert.equal(m.policy.authority,undefined);
+ assert.deepEqual(m.policy.contract.provenance.ref,{initiativeKey:m.policy.initiativeKey,run:m.policy.initiativeRun});
+ const at=f.calls.findIndex(([,u])=>u.includes('rpc/paperworld_execution_contract_attest_v2')),
+  pl=f.calls.findIndex(([,u])=>u.includes('rpc/paperworld_v5_plan_task'));
+ assert.ok(at>0&&pl>at,'attestation before planning');
  assert.equal(m.owner_id,owner);assert.equal(m.thread_id,thread);
  assert.match(f.posts.find(x=>/είδε ότι απέτυχε/.test(x.content)).content,/Ο Joey είδε ότι απέτυχε η αυτόματη εργασία «Discover concerts» και την έδωσε μόνος του στον Developer/);
  assert.ok(f.calls.some(([,u])=>u.includes('rpc/paperworld_v5_plan_task'))&&f.calls.some(([,u])=>u.includes('rpc/paperworld_v5_queue_task')));

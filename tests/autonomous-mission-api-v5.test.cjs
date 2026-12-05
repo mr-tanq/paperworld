@@ -45,6 +45,13 @@ test('All four Directors can save private mission drafts with zero authorization
   assert.equal(r.status,'draft');
   assert.equal(r.policy.maxAiCalls,0);
   assert.deepEqual(r.policy.permissions,[]);
+  // A1.7: coding projects get a non-executable owner_draft contract; Studio and Wellbeing have no repository and none
+  if(['listening','pokemon'].includes(r.project_id)){
+   assert.deepEqual([r.policy.contract.provenance.basis,r.policy.contract.writes,r.policy.contract.mode,r.policy.contract.capabilities],
+    ['owner_draft',false,'conversation',[]]);
+   assert.deepEqual(r.policy.contract.provenance.ref,{missionId:r.id});assert.equal(r.policy.contract.subject.mission,r.id);
+   assert.equal(r.policy.contract.boundaries.merge,'never');assert.equal(r.policy.authority,undefined);
+  }else assert.equal(r.policy.contract,undefined);
  }
  const list=await api.handle({headers:HEADERS,action:'list',body:body({})});
  assert.equal(list.status,200);
@@ -90,11 +97,20 @@ test('Owner can authorize a zero-AI simulation only for her own draft',async()=>
  assert.equal(other.status,403);
 });
 test('Explicit owner pilot consent queues only the bounded Pokémon Issue #1',async()=>{
- const {api,calls}=fixture();
+ const {api,calls,records}=fixture();
  const created=await api.handle({headers:HEADERS,action:'create',
   body:body({projectId:'pokemon',goal:'Safe, bounded pilot'})});
  assert.equal(created.status,201);
  const missionId=created.body.mission.id;
+ // A1.7: a new owner draft carries a non-executable owner_draft contract: the pilot refuses it (so does the database).
+ assert.equal(records[0].policy.contract.provenance.basis,'owner_draft');assert.equal(records[0].policy.contract.writes,false);
+ const draft=await api.handle({headers:HEADERS,action:'pilot',body:body({missionId,consent:true})});
+ assert.deepEqual([draft.status,draft.body.error],[409,'owner_draft_not_executable']);
+ const sim=await api.handle({headers:HEADERS,action:'simulate',body:body({missionId})});
+ assert.deepEqual([sim.status,sim.body.error],[409,'owner_draft_not_executable']);
+ assert.equal(calls.filter(x=>x.url.includes('/rpc/')).length,0);
+ // a draft stored before A1.7 (no contract) keeps the unchanged pilot path
+ delete records[0].policy.contract;
  const noConsent=await api.handle({headers:HEADERS,action:'pilot',body:body({missionId})});
  assert.equal(noConsent.status,400);
  const result=await api.handle({headers:HEADERS,action:'pilot',body:body({

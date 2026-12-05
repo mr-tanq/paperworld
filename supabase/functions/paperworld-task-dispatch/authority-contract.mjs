@@ -197,6 +197,36 @@ export function dualWrite(decision,context){
  if(v1&&canonical(v1)!==canonical(decision))fail('dual_write_mismatch');
  return Object.freeze({authority:decision,contract});
 }
+// A1.7 — the contract of a source that is not an owner message. Every field comes from the server's own records: the
+// Director (registry), the owner and mission id the writer holds, and the provenance record it fetched (the failed CI
+// run, the owner's own draft). Nothing comes from a request body, a goal, a spec or model output; no v1 view exists for
+// these bases (the database refuses policy.authority beside them).
+function sourceContract({directorId,owner,mission,basis,ref,writes,maxFiles,protectedPaths=[],merge='owner_switch'}){
+ const d=registryDirector(directorId);
+ if(!d)fail('director_unknown');
+ if(!d.project)fail('director_without_project');
+ const contract={v:CONTRACT_VERSION,registry:REGISTRY_VERSION,director:d.id,project:d.project.id,
+  repository:d.project.repository,mode:writes?'code_change':'conversation',writes,
+  capabilities:writes?WRITE_SET.filter(id=>d.capabilities.includes(id)&&check(d.id,id).allowed):[],
+  subject:{owner,mission},provenance:{basis,ref:{...ref}},protectedPaths:[...protectedPaths],
+  boundaries:{maxFiles,merge,deploy:'never',additionalSpendUsd:0}};
+ const verdict=validateContract(contract);
+ if(!verdict.valid)fail(verdict.reason);
+ return deepFreeze(contract);
+}
+// A CI initiative (paperworld-watch): the Director's standing decision to fix a workflow whose latest run on main failed.
+// It writes the engine set the registry grants, inside the brief's own limits: at most `maxFiles` files, workflow files
+// (.github/) protected, merge by the owner's switch as for every Task Engine mission, never deploy, no spend.
+export function buildInitiativeContract({directorId,owner,mission,initiativeKey,run,maxFiles=6}={}){
+ return sourceContract({directorId,owner,mission,basis:'ci_initiative',ref:{initiativeKey,run},writes:true,maxFiles,
+  protectedPaths:['.github/']});
+}
+// An owner draft (mission API create): a goal saved for later. It never writes and never executes; work on it starts
+// only as a SEPARATE mission through the normal planning intake, with its own owner-message contract and attestation.
+export function buildDraftContract({directorId,owner,mission,maxFiles=6}={}){
+ return sourceContract({directorId,owner,mission,basis:'owner_draft',ref:{missionId:mission},writes:false,maxFiles,
+  merge:'never'});
+}
 // Retry and redo carry their parent's contract verbatim; they never rebuild it.
 export function inheritContract(parent){
  const verdict=validateContract(parent);

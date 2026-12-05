@@ -340,7 +340,7 @@ test('CI initiative (paperworld-watch, real code): from a redo of a contract mis
  const red=await redo(root);
  assert.equal(red.status,200,JSON.stringify(red.body));
  psql("update public.paperworld_autonomous_missions_v5 set created_at=now()+interval '1 minute' where id='"+red.body.missionId+"'");
- psql("update public.paperworld_autonomous_missions_v5 set policy=policy-'initiative' where policy->>'initiative'='true'");
+ psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set policy=policy-'initiative' where policy->>'initiative'='true'");
  const sha40=crypto.randomBytes(20).toString('hex');
  const github=async(url,init)=>{
   const u=String(url);
@@ -358,8 +358,12 @@ test('CI initiative (paperworld-watch, real code): from a redo of a contract mis
  const res=out.results.find(r=>r.projectId==='pokemon');
  assert.ok(res&&['initiative_queued','initiative_planned'].includes(res.state),JSON.stringify(out.results));
  const ci=row(res.missionId);
- for(const k of ['contract','confirmation','retryOf','retryReason','redoOf'])assert.equal(ci.policy[k],undefined,'initiative carries no '+k);
+ // A1.7: its own ci_initiative contract, never the redo's owner contract, confirmation or lineage
+ for(const k of ['authority','confirmation','retryOf','retryReason','redoOf'])assert.equal(ci.policy[k],undefined,'initiative carries no '+k);
  assert.equal(ci.policy.initiative,true);
+ assert.equal(ci.policy.contract.provenance.basis,'ci_initiative');
+ assert.notDeepEqual(ci.policy.contract,row(red.body.missionId).policy.contract);
+ assert.equal(attestation(res.missionId).verified_by,'database_record');
  assert.ok(d);
 });
 
