@@ -12,7 +12,7 @@ test('a stopped task explains why in plain words, never with a raw code',()=>{
 });
 test('mission list returns only the stop-reason code for stopped tasks',()=>{
  const api=fs.readFileSync('server/v5-autonomous-mission-api.cjs','utf8');
- assert.match(api,/select:'id,project_id,goal,status,policy,spec,report,last_error,created_at,updated_at'/);
+ assert.match(api,/select:'id,owner_id,project_id,goal,status,policy,spec,report,last_error,created_at,updated_at,authority_era'/);
  assert.match(api,/lastError:\['needs_you','failed'\]\.includes\(r\.status\)&&\/\^\[a-z_\]\{1,60\}\$\/\.test/);
 });
 test('removing items: own rows via RLS, filtered everywhere, with undo; notes keep their own delete',()=>{

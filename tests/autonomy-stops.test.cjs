@@ -44,12 +44,13 @@ function sweepFake({policy={},project='listening',enabled=true}={}){
  const fetcher=async(url,o={})=>{const m=o.method||'GET';calls.push([m,url,o.body&&JSON.parse(o.body)]);
   const json=b=>({ok:true,status:200,json:async()=>b});
   if(url.includes('controller_v5'))return json([{engine:'v1',dispatch_enabled:enabled,live_adapters:[]}]);
+  if(url.includes('/rpc/paperworld_v5_authority_cutover_state'))return json({active:false,cutoverAt:null});
   if(url.includes('/rpc/'))return json(true);
   if(url.includes('paperworld_autonomous_missions_v5')){
    if(m==='POST'){created={...JSON.parse(o.body)};return json([created])}
    const q=new URL(url).searchParams;
    if(q.get('status')==='in.(needs_you,failed)')return json([{id:MID,owner_id:OWNER,thread_id:THREAD,goal:'Authorize code changes: fix the fixture',project_id:project,
-    status:'needs_you',spec:SPEC,policy:{lunaExecution:'code_change',...policy},last_error:'effect_requires_reconciliation'}]);
+    status:'needs_you',authority_era:'legacy',spec:SPEC,policy:{lunaExecution:'code_change',...policy},last_error:'effect_requires_reconciliation'}]);
    if(q.get('id'))return json(created&&q.get('id')==='eq.'+created.id?[{id:created.id,status:'draft'}]:[]);
   }
   return json([]);};

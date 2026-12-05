@@ -1,5 +1,7 @@
 'use strict';
-const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine,scopeConflict}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+const {lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,ownerAuthority,requestRestrictions,taskWritesAllowed:legacyTaskWritesAllowed,trustedRoutine,scopeConflict}=require('../../supabase/functions/paperworld-task-dispatch/luna-mode.mjs');
+// A1.8: the execution-authority reader every boundary uses (contracts via authorize(); legacy rows by their era).
+const {taskWritesAllowed,executionDecision}=require('../../supabase/functions/paperworld-task-dispatch/execution-authority.mjs');
 
 function missionAcknowledgement(task){
  const readOnly=task.mode==='read_only';
@@ -116,4 +118,4 @@ function investigationPrompt(task){
   (task.report?.kind==='diagnostics'?'Identify diagnostic observations by their run #ID and generation date. ':'')+
   JSON.stringify({state:task.state,request:task.goal,report:task.report});
 }
-module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan,protectSpec,REGRESSION_CRITERION,ownerAuthority,requestRestrictions,taskWritesAllowed,trustedRoutine};
+module.exports={lunaMode,diagnosticKinds,wantsInvestigation,explicitReadOnly,missionAcknowledgement,investigate,investigationPrompt,readyInvestigation,investigationReviewed,isReview,loadMaintenanceEvidence,maintenancePrompt,maintenancePlanPrompt,maintenancePlan,protectSpec,REGRESSION_CRITERION,ownerAuthority,requestRestrictions,taskWritesAllowed,legacyTaskWritesAllowed,executionDecision,trustedRoutine};

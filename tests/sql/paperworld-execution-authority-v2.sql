@@ -60,6 +60,12 @@ BEGIN
  EXCEPTION WHEN OTHERS THEN got:=SQLERRM; END;
  IF got IS DISTINCT FROM p_error AND NOT (p_error LIKE '%\%' AND got LIKE p_error) THEN RAISE EXCEPTION 'FAIL %: expected %, got %',p_label,coalesce(p_error,'success'),coalesce(got,'success'); END IF;
 END $$;
+-- A1.8: the private (Studio) form of a contract: same registry, subject and mission, the one non-executable shape
+CREATE FUNCTION pg_temp.private(c jsonb) RETURNS jsonb LANGUAGE sql AS $$
+ SELECT c||jsonb_build_object('director','studio-director','project','studio','repository',null,'mode','conversation','writes',false,
+  'capabilities','[]'::jsonb,'protectedPaths','[]'::jsonb,
+  'provenance',jsonb_build_object('basis','owner_draft','ref',jsonb_build_object('missionId',c#>>'{subject,mission}')),
+  'boundaries','{"maxFiles":0,"merge":"never","deploy":"never","additionalSpendUsd":0}'::jsonb)-'finding' $$;
 CREATE FUNCTION pg_temp.reason(c jsonb,p_project text DEFAULT 'listening') RETURNS text LANGUAGE sql AS $$
  SELECT public.paperworld_execution_contract_structure_v2(c,'11111111-1111-4111-8111-111111111111',p_project) $$;
 CREATE FUNCTION pg_temp.attest(p_id uuid,p_owner uuid DEFAULT '11111111-1111-4111-8111-111111111111') RETURNS text LANGUAGE sql AS $$
@@ -115,6 +121,26 @@ BEGIN
  ASSERT pg_temp.reason(c||'{"registry":1}') = 'contract_registry_version';
  ASSERT pg_temp.reason(c||'{"director":"matt"}') = 'director_unknown';
  ASSERT pg_temp.reason(c||'{"director":"studio-director"}') = 'director_without_project';
+ -- A1.8: the PRIVATE contract of a Director without an engine project (Studio, Wellbeing): exactly one non-executable
+ -- shape, its project from the fixed map, basis owner_draft or routine only
+ ASSERT pg_temp.reason(pg_temp.private(c),'studio') IS NULL,'private studio draft';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"director":"wellbeing-director","project":"wellbeing"}','wellbeing') IS NULL,'private wellbeing draft';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"provenance":{"basis":"routine","ref":{"routineId":"a1000000-0000-4000-8000-000000000009","scheduledAt":"2026-12-01T02:15:00+00:00"}}}','studio') IS NULL,'private routine';
+ ASSERT pg_temp.reason(pg_temp.private(c),'wellbeing') = 'director_without_project','studio contract on wellbeing';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"project":"listening"}','listening') = 'director_without_project','private on a coding project';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"repository":"mr-tanq/concerts"}','studio') = 'director_without_project','private with a repository';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"director":"shop-director"}','studio') = 'director_without_project','James has no private project';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"writes":true}','studio') = 'private_contract_invalid','private writes';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"mode":"code_change"}','studio') = 'private_contract_invalid','private mode';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"capabilities":["draft_lyrics"]}','studio') = 'private_contract_invalid','private capability';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"protectedPaths":["js/"]}','studio') = 'private_contract_invalid','private paths';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"boundaries":{"maxFiles":1,"merge":"never","deploy":"never","additionalSpendUsd":0}}','studio') = 'private_contract_invalid','private files';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"boundaries":{"maxFiles":0,"merge":"owner_switch","deploy":"never","additionalSpendUsd":0}}','studio') = 'private_contract_invalid','private merge';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"finding":{"diagnosis":"unverified"}}','studio') = 'private_contract_invalid','private finding';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"subject":{"owner":"22222222-2222-4222-8222-222222222222","mission":"a1000000-0000-4000-8000-000000000001"}}','studio') = 'subject_owner_mismatch','private owner';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"subject":null}','studio') = 'subject_invalid','private subject';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"provenance":{"basis":"owner_message","ref":{"requestId":"a1000000-0000-4000-8000-000000000001"}}}','studio') = 'provenance_invalid','private owner basis';
+ ASSERT pg_temp.reason(pg_temp.private(c)||'{"provenance":{"basis":"owner_draft","ref":{"missionId":"latest"}}}','studio') = 'provenance_invalid','private ref';
  ASSERT pg_temp.reason(c||'{"project":"pokemon"}') = 'project_scope_mismatch';
  ASSERT pg_temp.reason(c||'{"repository":"mr-tanq/paperworld"}') = 'project_scope_mismatch';
  ASSERT pg_temp.reason(c,'pokemon') = 'project_scope_mismatch';

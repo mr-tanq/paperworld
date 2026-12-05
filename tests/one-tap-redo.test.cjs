@@ -9,9 +9,10 @@ const spec={projectId:'pokemon',directorId:'pokemon-director',repository:'mr-tan
  summary:'Fix the battle.',acceptance:['a'],requiredTests:['godot_smoke'],allowedPaths:['scripts/'],maxFiles:4,noAutoMerge:true,noAutoDeploy:true};
 function fake({status='needs_you',project='pokemon',prior=null,owner=OWNER,policy={engine:'v1',retryOf:'x',initiative:true}}={}){
  const calls=[];const missions=[{id:ORIG,owner_id:owner,thread_id:THREAD,project_id:project,goal:'Φτιάξε τη μάχη',status,
-  engine:'v1',spec,policy,last_error:'trusted_verification_failed'}];
+  engine:'v1',spec,policy,last_error:'trusted_verification_failed',authority_era:'legacy'}];
  const fetcher=async(url,o={})=>{const m=o.method||'GET';calls.push([m,url,o.body&&JSON.parse(o.body)]);
   const json=b=>({ok:true,status:200,json:async()=>b});
+  if(url.includes('/rpc/paperworld_v5_authority_cutover_state'))return json({active:false,cutoverAt:null});
   if(url.includes('/rpc/'))return json(true);
   if(url.includes('paperworld_autonomous_missions_v5')){
    if(m==='POST'){const b=JSON.parse(o.body);return json([b])}

@@ -30,7 +30,7 @@ const session=(sql,{name='a16'}={})=>new Promise(resolve=>{
  p.on('close',code=>resolve({code,out:out.trim(),err:err.trim()}));
 });
 const one=sql=>{const out=psql('select coalesce(to_jsonb(x),\'null\'::jsonb) from ('+sql+') x limit 1');return out?JSON.parse(out):null};
-const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
+const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,authority_era from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
 const attestation=id=>one("select verified_by,parent_id,thread_id,project_id from public.paperworld_contract_attestations_v2 where mission_id='"+id+"'");
 const steps=id=>Number(psql("select count(*) from public.paperworld_autonomous_steps_v5 where mission_id='"+id+"'"));
 const missionsOf=routine=>psql("select id from public.paperworld_autonomous_missions_v5 where policy->>'routineId'='"+routine+"'").split('\n').filter(Boolean);
@@ -532,8 +532,8 @@ test('the owner redo stays explicit under a paused routine and a switch-off; its
  }finally{pause(r.id,true);switchOn(true)}
  // routine lineage is immutable also without a contract (legacy rows): no row can change its class
  const l=uuid(),parent=uuid();
- psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
-  values('${l}','${OWNER}','${MATT}','pokemon','Weekly: legacy retry','draft',
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,policy)
+  values('legacy',clock_timestamp(),'${l}','${OWNER}','${MATT}','pokemon','Weekly: legacy retry','draft',
   '{"executionMode":"draft_review_only","maxAiCalls":0,"additionalSpendUsd":0,"noAutoMerge":true,"noAutoDeploy":true,"source":"routine","routineId":"${r.id}","scheduledAt":"${r.slot}","retryOf":"${parent}","retryDepth":1}'::jsonb)`);
  for(const [label,sql] of [['drop retryOf',"policy-'retryOf'"],['add redoOf',`policy||'{"redoOf":"${parent}"}'`],
   ['other routine',`policy||'{"routineId":"${uuid()}"}'`],['other slot',`policy||'{"scheduledAt":"2026-01-01T00:00:00+00:00"}'`],
@@ -541,13 +541,13 @@ test('the owner redo stays explicit under a paused routine and a switch-off; its
   assert.throws(()=>psql("update public.paperworld_autonomous_missions_v5 set policy="+sql+" where id='"+l+"'"),/routine_lineage_immutable/,label);
  // a non-routine row cannot become a routine row either
  const n=uuid();
- psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
-  values('${n}','${OWNER}','${MATT}','pokemon','Fix the battle scene','draft','{"executionMode":"task_v1","maxAiCalls":0,"additionalSpendUsd":0}'::jsonb)`);
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,policy)
+  values('legacy',clock_timestamp(),'${n}','${OWNER}','${MATT}','pokemon','Fix the battle scene','draft','{"executionMode":"task_v1","maxAiCalls":0,"additionalSpendUsd":0}'::jsonb)`);
  assert.throws(()=>psql(`update public.paperworld_autonomous_missions_v5 set policy=policy||'{"source":"routine"}' where id='${n}'`),/routine_lineage_immutable/);
  // a legacy (no contract) routine mission's redo row forged to point at another owner's mission is not an owner redo
  const x=uuid();
- psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy)
-  values('${x}','${OWNER}','${MATT}','pokemon','Weekly: forged','draft',
+ psql(`set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,policy)
+  values('legacy',clock_timestamp(),'${x}','${OWNER}','${MATT}','pokemon','Weekly: forged','draft',
   '{"executionMode":"draft_review_only","maxAiCalls":0,"additionalSpendUsd":0,"noAutoMerge":true,"noAutoDeploy":true,"source":"routine","routineId":"${r.id}","scheduledAt":"${r.slot}","redoOf":"${uuid()}"}'::jsonb)`);
  switchOn(false);
  try{

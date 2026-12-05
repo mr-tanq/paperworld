@@ -40,7 +40,7 @@ async function hold(sql,seconds=1.5){
  throw Error('the held transaction did not start');
 }
 const one=sql=>{const out=psql('select coalesce(to_jsonb(x),\'null\'::jsonb) from ('+sql+') x limit 1');return out?JSON.parse(out):null};
-const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,created_at from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
+const row=id=>one("select id,owner_id,thread_id,project_id,goal,status,engine,spec,policy,last_error,created_at,authority_era from public.paperworld_autonomous_missions_v5 where id='"+id+"'");
 const attestation=id=>one("select verified_by,parent_id,basis from public.paperworld_contract_attestations_v2 where mission_id='"+id+"'");
 const steps=id=>Number(psql("select count(*) from public.paperworld_autonomous_steps_v5 where mission_id='"+id+"'"));
 const uuid=()=>crypto.randomUUID();
@@ -166,8 +166,8 @@ test('concurrent watcher runs create exactly one mission and one notice; a forge
  // a row already at the deterministic id that this writer did not write (an older, contract-less draft) is left alone
  clearLimits();
  const g=failure(),gid=initiativeId(g);
- psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) "+
-  "values('"+gid+"','"+OWNER+"','"+MATT+"','pokemon','Something else entirely','draft',"+
+ psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,policy) "+
+  "values('legacy',clock_timestamp(),'"+gid+"','"+OWNER+"','"+MATT+"','pokemon','Something else entirely','draft',"+
   "'{\"initiative\":true,\"initiativeKey\":\"ci:"+g.workflow+":"+g.sha+"\",\"initiativeWorkflow\":\""+g.workflow+"\"}')");
  psql("set session_replication_role=replica;update public.paperworld_autonomous_missions_v5 set created_at=now()-interval '8 days' where id='"+gid+"'");
  const out=await (await watcher(githubFor(g))).runOnce();
@@ -308,9 +308,11 @@ test('owner drafts: a non-executable contract; real work is a separate mission f
  assert.equal(row(work).policy.contract.provenance.basis,'owner_message');
  assert.equal(attestation(work).verified_by,'server_owner_session');
  assert.deepEqual(row(id).policy,draft.policy);assert.equal(row(id).status,'draft');
- // Studio and Wellbeing drafts carry no contract (no repository) and stay unexecutable as before
+ // Studio and Wellbeing drafts (no repository) carry a PRIVATE contract since A1.8 and stay unexecutable as before
  const studio=await call('create',{projectId:'studio',goal:'Private research'});
- assert.equal(row(studio.body.mission.id).policy.contract,undefined);
+ assert.equal(studio.status,201,JSON.stringify(studio.body));
+ const pc=row(studio.body.mission.id).policy.contract;
+ assert.deepEqual([pc.director,pc.repository,pc.writes,pc.capabilities],['studio-director',null,false,[]]);
 });
 
 // ── A1.7 review: interrupted initiatives are finished by the next run, exactly once ──────────────────────────────
@@ -388,8 +390,8 @@ test('reconciliation respects the current switch, verifies exact identity and sc
  // 5. a legacy initiative (no contract) is reported, never advanced
  clearLimits();
  const l=failure(),lid=initiativeId(l);
- psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,policy) "+
-  "values('"+lid+"','"+OWNER+"','"+MATT+"','pokemon','Legacy initiative','draft',"+
+ psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,policy) "+
+  "values('legacy',clock_timestamp(),'"+lid+"','"+OWNER+"','"+MATT+"','pokemon','Legacy initiative','draft',"+
   "'{\"initiative\":true,\"initiativeKey\":\"ci:"+l.workflow+":"+l.sha+"\",\"initiativeWorkflow\":\""+l.workflow+"\"}')");
  assert.equal(reconciledOf(await (await watcher(githubFor(l))).runOnce(),lid)?.state,'reconcile_legacy');
  assert.equal(row(lid).status,'draft');
@@ -398,8 +400,8 @@ test('reconciliation respects the current switch, verifies exact identity and sc
  clearLimits();
  const o=failure();await (await watcher(crashAt(o))).runOnce();
  const oid=initiativeId(o),other='22222222-2222-4222-8222-222222222222',newer='33333333-3333-4333-8333-333333333333';
- psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(id,owner_id,thread_id,project_id,goal,status,engine,policy,created_at) "+
-  "values('"+newer+"','"+other+"','"+MATT+"','pokemon','Another owner','completed','v1','{}',now()+interval '1 minute')");
+ psql("set session_replication_role=replica;insert into public.paperworld_autonomous_missions_v5(authority_era,authority_inserted_at,id,owner_id,thread_id,project_id,goal,status,engine,policy,created_at) "+
+  "values('legacy',clock_timestamp(),'"+newer+"','"+other+"','"+MATT+"','pokemon','Another owner','completed','v1','{}',now()+interval '1 minute')");
  const before=row(oid);
  assert.equal(reconciledOf(await (await watcher(githubFor(o))).runOnce(),oid)?.state,'initiative_conflict');
  assert.deepEqual(row(oid),before,'untouched');assert.equal(noticesFor(o),0);

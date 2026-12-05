@@ -32,6 +32,7 @@ function fixture({enabled=true,assignment='Copilot',goal='Authorize code changes
     const name=u.pathname.split('/').pop();
     if(name==='paperworld_v5_fail_step')return {ok:true,json:async()=>true};
     if(name==='paperworld_v5_resume_due_budget')return {ok:true,json:async()=>0};
+    if(name==='paperworld_v5_authority_cutover_state')return {ok:true,json:async()=>({active:false,cutoverAt:null})};
     if(name==='paperworld_v5_claim_task_step')return {ok:true,json:async()=>[
      {step_id:steps[1].id,mission_id:mission,capability:'start_agent'}]};
     if(name==='paperworld_v5_begin_effect')return {ok:true,json:async()=> 'reserved'};
@@ -46,7 +47,7 @@ function fixture({enabled=true,assignment='Copilot',goal='Authorize code changes
     return {ok:true,json:async()=>[]};
    if(u.pathname.endsWith('/paperworld_autonomous_missions_v5'))
     return {ok:true,json:async()=>[{id:mission,owner_id:owner,
-     engine:'v1',project_id:'listening',status:'queued',spec,goal,policy}]};
+     engine:'v1',project_id:'listening',status:'queued',authority_era:'legacy',spec,goal,policy}]};
    if(u.pathname.endsWith('/paperworld_autonomous_steps_v5'))
     return {ok:true,json:async()=>steps};
   }
