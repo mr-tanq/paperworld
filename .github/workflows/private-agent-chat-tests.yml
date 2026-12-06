@@ -120,6 +120,10 @@ on:
       - 'sql/paperworld_skill_proposals_director_registry_v1_rollback.sql'
       - 'tests/sql/paperworld-a1-r7-skill-proposals-registry.sql'
       - 'tests/a1-r7-skill-proposals-registry.test.cjs'
+      - 'sql/paperworld_skill_evolution_director_registry_v1.sql'
+      - 'sql/paperworld_skill_evolution_director_registry_v1_rollback.sql'
+      - 'tests/sql/paperworld-a1-r8-skill-evolution-registry.sql'
+      - 'tests/a1-r8-skill-evolution-registry.test.cjs'
       - 'js/skill-week.js'
       - 'server/matt-team-snapshot.cjs'
       - 'server/v5-autonomous-policy.cjs'
@@ -452,6 +456,7 @@ jobs:
             tests/a1-r5-db-registry.test.cjs \
             tests/a1-r6-skill-analysis-registry.test.cjs \
             tests/a1-r7-skill-proposals-registry.test.cjs \
+            tests/a1-r8-skill-evolution-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -763,6 +768,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a1r7_synthetic \
             -f tests/sql/paperworld-a1-r7-skill-proposals-registry.sql
+      - name: Shared Autonomy A1.R8 — skill evolution history Director CHECK becomes registry foreign keys (parity, full lifecycle through the real writers, membership is not authority, rollback) (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a1r8_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a1r8_synthetic \
+            -f tests/sql/paperworld-a1-r8-skill-evolution-registry.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -1001,6 +1014,29 @@ jobs:
           test "$(psql -X -At -d skill_ledger_r7_synthetic -c "select count(*) from pg_constraint where conname='paperworld_skill_proposals_v1_director_id_check'")" = 0
           PGDATABASE=skill_ledger_r7_synthetic node --test tests/integration/luna-ledger-postgres.cjs
           PGDATABASE=skill_ledger_r7_synthetic node --test tests/integration/luna-evolution-postgres.cjs
+      - name: Shared Autonomy A1.R8 — the real Luna ledger and Skills/Evolution writers with A1.R5–A1.R8 installed, over the ledger suite's full history (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+        run: |
+          createdb skill_ledger_r8_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f tests/sql/paperworld-skill-ledger.sql
+          before="$(psql -X -At -d skill_ledger_r8_synthetic -c "select md5(string_agg(to_jsonb(e)::text,'' order by seq)) from public.paperworld_skill_evolution_v1 e")"
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_capability_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_skill_runs_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_skill_analysis_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_skill_proposals_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_skill_evolution_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r8_synthetic -f sql/paperworld_skill_evolution_director_registry_v1.sql
+          test "$(psql -X -At -d skill_ledger_r8_synthetic -c "select count(*) from pg_constraint where conrelid='public.paperworld_skill_evolution_v1'::regclass and conname like 'paperworld_skill_evolution_v1_director_%_fk' and convalidated")" = 2
+          test "$(psql -X -At -d skill_ledger_r8_synthetic -c "select count(*) from pg_constraint where conname='paperworld_skill_evolution_v1_director_id_check'")" = 0
+          test "$(psql -X -At -d skill_ledger_r8_synthetic -c "select count(*) from pg_constraint where conname='paperworld_skill_evolution_directors_v1_director_id_check'")" = 1
+          test "$(psql -X -At -d skill_ledger_r8_synthetic -c "select md5(string_agg(to_jsonb(e)::text,'' order by seq)) from public.paperworld_skill_evolution_v1 e")" = "$before"
+          test "$(psql -X -At -d skill_ledger_r8_synthetic -c "select count(distinct event) from public.paperworld_skill_evolution_v1 where event in ('baseline','apply_approved','loaded','deployed','rollback_approved','rolled_back')")" = 6
+          PGDATABASE=skill_ledger_r8_synthetic node --test tests/integration/luna-ledger-postgres.cjs
+          PGDATABASE=skill_ledger_r8_synthetic node --test tests/integration/luna-evolution-postgres.cjs
       - name: Execute V5 Dispatch lifecycle, budget and crash integration on PostgreSQL 17
         env:
           PGPASSWORD: synthetic-only

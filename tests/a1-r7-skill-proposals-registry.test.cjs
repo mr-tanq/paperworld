@@ -23,13 +23,13 @@ const ALEX={id:'paperworld-director',role:'Alex',uiProject:'paperworld',project:
 
 test('A1.R7: the skill proposals are table 3 of the audited order',()=>{
  assert.equal(OLD_CHECK.order,3);
- assert.equal(OLD_CHECK.status,'A1.R7');
+ assert.equal(OLD_CHECK.status,'A1.R7 (installed)');
  assert.equal(AUDIT.checks['paperworld_skill_analysis_v1.paperworld_skill_analysis_v1_director_id_check'].status,'A1.R6 (installed)');
  assert.equal(AUDIT.checks['paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check'].status,'A1.R5 (installed)');
 });
 
 test('A1.R7: membership parity — exactly the four Directors of the old CHECK, each by explicit opt-in',()=>{
- assert.deepEqual([...R.MEMBERSHIP_TABLES],['paperworld_skill_runs_v1','paperworld_skill_analysis_v1',TABLE]);
+ assert.deepEqual([...R.MEMBERSHIP_TABLES].slice(0,3),['paperworld_skill_runs_v1','paperworld_skill_analysis_v1',TABLE]); // A1.R8 appends the evolution history
  assert.deepEqual([...R.TABLE_MEMBERS.paperworld_skill_analysis_v1],[...R.TABLE_MEMBERS[TABLE]],'the same four Directors as A1.R6');
  assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],OLD_CHECK.members);
  assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],['listening-director','pokemon-director','studio-director','shop-director']);
@@ -55,7 +55,7 @@ test('A1.R7 Alex-lite: registration alone adds no proposal membership; an explic
  assert.ok(!MIGRATION.includes('paperworld-director'));
  assert.ok(!R.directors().includes('paperworld-director'));
  assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:[TABLE,TABLE]}]}),/registry_tables_shape/);
- assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_evolution_v1']}]}),/registry_tables_shape/);
+ assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_rollbacks_v1']}]}),/registry_tables_shape/);
 });
 
 test('A1.R7 reuses the hardened A1.R5/A1.R6 migration and rollback verbatim, apart from the names',()=>{
