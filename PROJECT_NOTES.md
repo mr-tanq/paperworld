@@ -2500,7 +2500,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
   installed, `tests/a1-r5-db-registry.test.cjs`. Ratchet stays 703 (generated list counted; historical literals
   remain in `sql/paperworld_skill_ledger_v1.sql`). Install: apply `sql/paperworld_skill_runs_director_registry_v1.sql`.
 
-**Shared Autonomy A1.R6: skill analysis snapshots (`paperworld_skill_analysis_v1`, table 2) move to registry foreign keys (implemented in PR; not applied).**
+**Shared Autonomy A1.R6: skill analysis snapshots (`paperworld_skill_analysis_v1`, table 2) move to registry foreign keys (merged #402 at d0a2905; installed and verified in production).**
 - Context: A1.R5 installed and verified in production (41 rows kept, keys validated, permissions unchanged, A1.8
   integrity and prerequisites clear). Production was only read: 0 snapshots, the four-Director CHECK validated.
 - Same hardened pattern as A1.R5 (identical files apart from names and `a1_r6_` codes; a unit test compares them).
@@ -2511,3 +2511,16 @@ routine acceptance (the next due slot on a coding project) is still pending.
   Alex-lite, fail closed, rollback, malformed schema with exact codes), the real ledger and evolution writers with
   R5+R6 installed, `tests/a1-r6-skill-analysis-registry.test.cjs`. Ratchet 703. Install: apply
   `sql/paperworld_skill_analysis_director_registry_v1.sql`.
+
+**Shared Autonomy A1.R7: skill proposals (`paperworld_skill_proposals_v1`, table 3) move to registry foreign keys (implemented in PR; not applied).**
+- Context: A1.R5 and A1.R6 installed and verified in production. Production was only read: 0 proposals, the
+  four-Director CHECK validated, proposals referenced by id only, the Evolution switch and Luna's gate off.
+- Same hardened pattern (identical files apart from names and `a1_r7_` codes). Members: exactly Luna, Joey, Crow and
+  James by explicit opt-in. Owner approval, the proposal lifecycle, RLS, grants and the Evolution gates are unchanged.
+- Membership is not authority: a Director listed in every migrated table still submits nothing, opens no gate, gets
+  no capability, and an owner decision on its row is refused exactly like a member's; no function or runtime code
+  reads a membership list.
+- Tests: `tests/sql/paperworld-a1-r7-skill-proposals-registry.sql` (parity; owner-lifecycle traces identical before,
+  after, after rollback and re-apply; Alex-lite; fail closed; rollback; malformed schema with exact codes), the real
+  ledger and evolution writers with R5–R7 installed, `tests/a1-r7-skill-proposals-registry.test.cjs`. Ratchet 703.
+  Install: apply `sql/paperworld_skill_proposals_director_registry_v1.sql`.

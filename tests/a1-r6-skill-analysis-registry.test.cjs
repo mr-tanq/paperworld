@@ -23,12 +23,12 @@ const ALEX={id:'paperworld-director',role:'Alex',uiProject:'paperworld',project:
 
 test('A1.R6: the skill analysis snapshots are table 2 of the audited order',()=>{
  assert.equal(OLD_CHECK.order,2);
- assert.equal(OLD_CHECK.status,'A1.R6');
+ assert.equal(OLD_CHECK.status,'A1.R6 (installed)');
  assert.equal(AUDIT.checks['paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check'].status,'A1.R5 (installed)');
 });
 
 test('A1.R6: membership parity — exactly the four Directors of the old CHECK, each by explicit opt-in',()=>{
- assert.deepEqual([...R.MEMBERSHIP_TABLES],['paperworld_skill_runs_v1',TABLE]);
+ assert.deepEqual([...R.MEMBERSHIP_TABLES].slice(0,2),['paperworld_skill_runs_v1',TABLE]); // A1.R7 appends the proposals
  assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],OLD_CHECK.members);
  assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],['listening-director','pokemon-director','studio-director','shop-director']);
  // Dave and Mike stay skill-ledger members only; the A1.R5 list is unchanged
@@ -53,7 +53,7 @@ test('A1.R6 Alex-lite: registration alone adds no snapshot membership; an explic
  assert.ok(!MIGRATION.includes('paperworld-director'));
  assert.ok(!R.directors().includes('paperworld-director'));
  assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:[TABLE,TABLE]}]}),/registry_tables_shape/);
- assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_proposals_v1']}]}),/registry_tables_shape/);
+ assert.throws(()=>R.deriveTableMembers({directors:[{...ALEX,tables:['paperworld_skill_evolution_v1']}]}),/registry_tables_shape/);
 });
 
 test('A1.R6 reuses the hardened A1.R5 migration and rollback verbatim, apart from the names',()=>{

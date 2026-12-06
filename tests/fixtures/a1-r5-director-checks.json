@@ -2,8 +2,8 @@
  "source": "Read-only audit of the production schema (pg_constraint, CHECK constraints naming a Director id), main ee07a04, before A1.R5. Schema only: no row data.",
  "checks": {
   "paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director","markets-director"], "kind": "membership", "order": 1, "status": "A1.R5 (installed)"},
-  "paperworld_skill_analysis_v1.paperworld_skill_analysis_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 2, "status": "A1.R6"},
-  "paperworld_skill_proposals_v1.paperworld_skill_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 3},
+  "paperworld_skill_analysis_v1.paperworld_skill_analysis_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 2, "status": "A1.R6 (installed)"},
+  "paperworld_skill_proposals_v1.paperworld_skill_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 3, "status": "A1.R7"},
   "paperworld_skill_evolution_v1.paperworld_skill_evolution_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 4},
   "paperworld_skill_rollbacks_v1.paperworld_skill_rollbacks_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 5},
   "paperworld_proposals_v1.paperworld_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director"], "kind": "membership", "order": 6},
