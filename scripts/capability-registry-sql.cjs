@@ -7,7 +7,7 @@
 // A1.R2: the same tool generates the engine project scope (allowed paths, test ids, test paths) of
 // sql/paperworld_v5_plan_task_registry_v1.sql, which paperworld_v5_plan_task reads; --check and --write cover both files.
 // A1.R5: and each migrated table's own Director list (sql/paperworld_skill_runs_director_registry_v1.sql first;
-// A1.R6: sql/paperworld_skill_analysis_director_registry_v1.sql).
+// A1.R6: sql/paperworld_skill_analysis_director_registry_v1.sql; A1.R7: sql/paperworld_skill_proposals_director_registry_v1.sql).
 // Offline and deterministic: no network, no database, no clock.
 const fs=require('node:fs'),path=require('node:path');
 const R=require('../supabase/functions/paperworld-task-dispatch/capability-registry.mjs');
@@ -28,7 +28,13 @@ const MEMBER_TABLES=Object.freeze({paperworld_skill_runs_v1:{
  file:path.join(__dirname,'..','sql','paperworld_skill_analysis_director_registry_v1.sql'),
  list:'paperworld_skill_analysis_directors_v1',
  begin:'-- BEGIN GENERATED SKILL ANALYSIS DIRECTORS (scripts/capability-registry-sql.cjs; do not edit by hand)',
- end:'-- END GENERATED SKILL ANALYSIS DIRECTORS'}});
+ end:'-- END GENERATED SKILL ANALYSIS DIRECTORS'},
+ // A1.R7: table 3
+ paperworld_skill_proposals_v1:{
+ file:path.join(__dirname,'..','sql','paperworld_skill_proposals_director_registry_v1.sql'),
+ list:'paperworld_skill_proposals_directors_v1',
+ begin:'-- BEGIN GENERATED SKILL PROPOSAL DIRECTORS (scripts/capability-registry-sql.cjs; do not edit by hand)',
+ end:'-- END GENERATED SKILL PROPOSAL DIRECTORS'}});
 const SAFE=/^[A-Za-z0-9_.\-/ ():,'+…]*$/;
 function lit(v){
  if(v===null||v===undefined)return 'null';

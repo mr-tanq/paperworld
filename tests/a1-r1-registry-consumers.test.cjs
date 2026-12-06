@@ -173,7 +173,9 @@ test('A1.R1 ratchet: no new Director-id literals outside the registry sources',(
   // A1.R5: generated per-table Director lists, kept identical to the registry by tests/a1-r5-db-registry.test.cjs
   'sql/paperworld_skill_runs_director_registry_v1.sql',
   // A1.R6: the same for the skill analysis snapshots (tests/a1-r6-skill-analysis-registry.test.cjs)
-  'sql/paperworld_skill_analysis_director_registry_v1.sql']);
+  'sql/paperworld_skill_analysis_director_registry_v1.sql',
+  // A1.R7: the skill proposals (tests/a1-r7-skill-proposals-registry.test.cjs)
+  'sql/paperworld_skill_proposals_director_registry_v1.sql']);
  const re=RATCHET.literalPattern(R.directors());
  for(const id of R.directors())for(const q of ["'",'"','`'])assert.equal((q+id+q).match(re).length,1,q+id);
  assert.equal(("'listening-director\"").match(re),null);

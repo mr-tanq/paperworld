@@ -116,6 +116,10 @@ on:
       - 'sql/paperworld_skill_analysis_director_registry_v1_rollback.sql'
       - 'tests/sql/paperworld-a1-r6-skill-analysis-registry.sql'
       - 'tests/a1-r6-skill-analysis-registry.test.cjs'
+      - 'sql/paperworld_skill_proposals_director_registry_v1.sql'
+      - 'sql/paperworld_skill_proposals_director_registry_v1_rollback.sql'
+      - 'tests/sql/paperworld-a1-r7-skill-proposals-registry.sql'
+      - 'tests/a1-r7-skill-proposals-registry.test.cjs'
       - 'js/skill-week.js'
       - 'server/matt-team-snapshot.cjs'
       - 'server/v5-autonomous-policy.cjs'
@@ -447,6 +451,7 @@ jobs:
             tests/a1-r4-browser-registry.test.cjs \
             tests/a1-r5-db-registry.test.cjs \
             tests/a1-r6-skill-analysis-registry.test.cjs \
+            tests/a1-r7-skill-proposals-registry.test.cjs \
             tests/director-consult.test.cjs \
             tests/phase2-living-village.test.cjs \
             tests/suno-monthly-cap.test.cjs \
@@ -750,6 +755,14 @@ jobs:
           psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
             -h 127.0.0.1 -p 5432 -U postgres -d a1r6_synthetic \
             -f tests/sql/paperworld-a1-r6-skill-analysis-registry.sql
+      - name: Shared Autonomy A1.R7 — skill proposals Director CHECK becomes registry foreign keys (parity, owner lifecycle, membership is not authority, rollback) (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+        run: |
+          createdb -h 127.0.0.1 -p 5432 -U postgres a1r7_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 \
+            -h 127.0.0.1 -p 5432 -U postgres -d a1r7_synthetic \
+            -f tests/sql/paperworld-a1-r7-skill-proposals-registry.sql
       - name: Phase 4 — Suno 50 songs per month cap (PostgreSQL 17)
         env:
           PGPASSWORD: synthetic-only
@@ -970,6 +983,24 @@ jobs:
           PGDATABASE=skill_ledger_r6_synthetic node --test tests/integration/luna-ledger-postgres.cjs
           PGDATABASE=skill_ledger_r6_synthetic node --test tests/integration/luna-evolution-postgres.cjs
           test "$(psql -X -At -d skill_ledger_r6_synthetic -c "select count(*) from public.paperworld_skill_analysis_v1")" -gt 0
+      - name: Shared Autonomy A1.R7 — the real Luna ledger and Skills/Evolution writers with A1.R5, A1.R6 and A1.R7 installed (PostgreSQL 17, synthetic)
+        env:
+          PGPASSWORD: synthetic-only
+          PGHOST: 127.0.0.1
+          PGPORT: '5432'
+          PGUSER: postgres
+        run: |
+          createdb skill_ledger_r7_synthetic
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f tests/sql/paperworld-skill-ledger.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f sql/paperworld_capability_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f sql/paperworld_skill_runs_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f sql/paperworld_skill_analysis_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f sql/paperworld_skill_proposals_director_registry_v1.sql
+          psql --no-psqlrc -X -q -v ON_ERROR_STOP=1 -d skill_ledger_r7_synthetic -f sql/paperworld_skill_proposals_director_registry_v1.sql
+          test "$(psql -X -At -d skill_ledger_r7_synthetic -c "select count(*) from pg_constraint where conrelid='public.paperworld_skill_proposals_v1'::regclass and conname like 'paperworld_skill_proposals_v1_director_%_fk' and convalidated")" = 2
+          test "$(psql -X -At -d skill_ledger_r7_synthetic -c "select count(*) from pg_constraint where conname='paperworld_skill_proposals_v1_director_id_check'")" = 0
+          PGDATABASE=skill_ledger_r7_synthetic node --test tests/integration/luna-ledger-postgres.cjs
+          PGDATABASE=skill_ledger_r7_synthetic node --test tests/integration/luna-evolution-postgres.cjs
       - name: Execute V5 Dispatch lifecycle, budget and crash integration on PostgreSQL 17
         env:
           PGPASSWORD: synthetic-only
