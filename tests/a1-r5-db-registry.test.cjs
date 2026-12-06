@@ -29,7 +29,7 @@ test('A1.R5 audit: every remaining Director-id CHECK is listed with a migration 
 });
 
 test('A1.R5: the skill ledger list is an explicit registry opt-in, generated and current',()=>{
- assert.deepEqual([...R.MEMBERSHIP_TABLES],[TABLE]);
+ assert.ok(R.MEMBERSHIP_TABLES.includes(TABLE)); // A1.R6 adds the skill analysis snapshots (tests/a1-r6-skill-analysis-registry.test.cjs)
  assert.deepEqual([...R.TABLE_MEMBERS[TABLE]],AUDIT.checks[TABLE+'.'+TABLE+'_director_id_check'].members,
   'the migrated table keeps exactly the old CHECK membership');
  const t=GEN.MEMBER_TABLES[TABLE];

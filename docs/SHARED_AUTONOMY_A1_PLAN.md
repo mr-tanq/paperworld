@@ -912,7 +912,9 @@ and `sql/`, and fails if the count grows. Order:
      `js/agents.js` and `js/matt-history.js`) on its next normal deploy. No SQL, settings, secrets or function deploy.
 5. **R5+ — SQL `CHECK (director_id in …)` constraints:** one table per PR, each replaced by a foreign key to
    `paperworld_directors_v1`, with a migration test on a copy of the current data. Table 1 (`paperworld_skill_runs_v1`)
-   is implemented in its own PR (not applied).
+   is merged (#401, 9d9f8d4) and installed in production (41 rows kept, both keys validated, permissions unchanged,
+   A1.8 integrity and prerequisites clear). Table 2 (`paperworld_skill_analysis_v1`, A1.R6) is implemented in its own
+   PR (not applied).
    - **Audit (production schema, read-only, main ee07a04):** 15 CHECK constraints name a Director id, recorded in
      `tests/fixtures/a1-r5-director-checks.json` (schema only, no rows). They differ in kind:
      - *membership lists of Directors only:* `paperworld_skill_runs_v1` (exactly the six registered Directors),
@@ -969,9 +971,33 @@ and `sql/`, and fails if the count grows. Order:
      `js/director-registry.js` and is now counted; the old CHECK literals stay in the historical
      `sql/paperworld_skill_ledger_v1.sql`, which is no longer the live definition (re-applying it never re-creates the
      CHECK: the table is created with `if not exists`).
-   - **Install order (owner, when chosen):** `sql/paperworld_capability_registry_v1.sql` is already current; apply
-     `sql/paperworld_skill_runs_director_registry_v1.sql`. No function, server or settings change. The A1.8 cut-over
-     stays inactive.
+   - **Install order (owner):** **done** — `sql/paperworld_skill_runs_director_registry_v1.sql` applied after the
+     current registry. No function, server or settings change. The A1.8 cut-over stays inactive.
+6. **R6 — table 2, `paperworld_skill_analysis_v1` (skill analysis snapshots):** implemented in its own PR (not applied).
+   - **Production (read-only):** 0 rows; the CHECK holds exactly Luna, Joey, Crow and James (validated); nothing
+     references the table; A1.R5 is installed.
+   - **Design:** the hardened A1.R5 pattern, verbatim apart from the names and the error prefix (`a1_r6_`; a unit test
+     compares the two files). Two RESTRICT foreign keys, to `paperworld_directors_v1(id)` and to the table's own list
+     `paperworld_skill_analysis_directors_v1`, generated from the registry opt-in
+     `tables:[…,'paperworld_skill_analysis_v1']` on the same four Directors. Dave and Mike stay skill-ledger members
+     only: joining one table never joins another, and registration alone joins none. RLS, the owner-read policy,
+     grants, the Skills/Evolution triggers (per-Director gate, linked-snapshot guards), the submission RPC and every
+     other constraint are unchanged; the new tables have RLS on and no grant to any API role.
+   - **Skills/Evolution behaviour:** the per-Director evolution gate still decides first (a BEFORE trigger); an explicit
+     table listing never opens it. The real insert path gives byte-identical answers before and after for 19 candidate
+     ids, and the real Luna ledger and evolution writers (the submission RPC included) pass with A1.R5 and A1.R6
+     installed.
+   - **Tests:** `tests/sql/paperworld-a1-r6-skill-analysis-registry.sql` (built on A1.R5, as in production: 24
+     representative snapshots for the four Directors and two owners; installation leaves rows, constraints, policies,
+     grants, triggers, Skills functions, evolution gates, A1.R5, A1.8 digests and prerequisites unchanged; membership
+     parity at the table rule and on the real path; service role, owner and anon rights; Alex-lite; fail closed;
+     rollback with refusals; every A1.R5 hardening case for this table, with exact codes) and
+     `tests/a1-r6-skill-analysis-registry.test.cjs` (offline).
+   - **Ratchet:** unchanged at 703 (the generated list is a counted registry source; the historical literals stay in
+     `sql/paperworld_skill_ledger_v4.sql`).
+   - **Install order (owner, when chosen):** apply `sql/paperworld_skill_analysis_director_registry_v1.sql` (A1.R5 and
+     the registry are already current). Rollback: `sql/paperworld_skill_analysis_director_registry_v1_rollback.sql`,
+     before any registry rollback. The A1.8 cut-over stays inactive.
 
 Crow, Dave, James and Mike are only *listed* in the registry (kind `private`, their current capabilities). Their real
 capability integration is step 7 work and is not part of A1.

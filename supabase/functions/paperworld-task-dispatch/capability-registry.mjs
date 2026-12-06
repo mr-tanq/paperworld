@@ -120,7 +120,7 @@ const DIRECTORS=[
   ],worker:'listening-developer'},snapshot:{article:"Η",aliases:"luna|listening|ticket|συναυλι"}},
   routeGrantsWrites:false,
   browser:{proposals:true,skillsWeek:true},
-  tables:['paperworld_skill_runs_v1'],
+  tables:['paperworld_skill_runs_v1','paperworld_skill_analysis_v1'],
   capabilities:[...CODING,...DIAGNOSTICS,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'pokemon-director',role:'Joey',uiProject:'pokemon',project:'pokemon',private:false,
   chat:{direct:{name:'Joey',project:'Pokémon Echoes'},
@@ -135,7 +135,7 @@ const DIRECTORS=[
   ],worker:'pokemon-developer'},snapshot:{article:"Ο",aliases:"joey|pokemon|ποκεμον"}},
   routeGrantsWrites:true,
   browser:{proposals:true,skillsWeek:true},
-  tables:['paperworld_skill_runs_v1'],
+  tables:['paperworld_skill_runs_v1','paperworld_skill_analysis_v1'],
   capabilities:[...CODING,...ACTIONS_READ,'github.actions.rerun',...PROJECT]},
  {id:'studio-director',role:'Crow',uiProject:'studio',project:null,private:false,
   chat:{direct:{name:'Crow',project:'The Lost Wanderer'},
@@ -150,7 +150,7 @@ const DIRECTORS=[
  'sound direction and production of the original music project The Lost Wanderer.',
   ]},snapshot:{article:"Ο",aliases:"crow|wanderer|τραγουδ|μουσικ"}},
   browser:{proposals:true,skillsWeek:true},
-  tables:['paperworld_skill_runs_v1'],
+  tables:['paperworld_skill_runs_v1','paperworld_skill_analysis_v1'],
   capabilities:['plan','draft_lyrics','draft_brief','research_public']},
  {id:'wellbeing-director',role:'Dave',uiProject:'wellbeing',project:null,private:true,
   chat:{direct:{name:'Wellbeing Director',project:'Wellbeing'},
@@ -168,7 +168,7 @@ const DIRECTORS=[
  {id:'shop-director',role:'James',uiProject:'shop',project:null,private:false,
   chat:{direct:{name:'James',project:'Digital Shop'}},
   browser:{proposals:true,mattNotifications:true,skillsWeek:true},
-  tables:['paperworld_skill_runs_v1'],
+  tables:['paperworld_skill_runs_v1','paperworld_skill_analysis_v1'],
   capabilities:[]},
  {id:'markets-director',role:'Mike',uiProject:'markets',project:null,private:true,
   chat:{direct:{name:'Mike',project:'Markets'}},
@@ -241,7 +241,8 @@ function buildAll(args){
 // A1.R5: database tables whose Director column is a foreign key to an explicit, per-table membership list (generated
 // into SQL by scripts/capability-registry-sql.cjs). A Director joins a table only by naming it in `tables`: registration
 // alone adds it to no table, so a new Director never widens what an existing table accepts. One table per reviewed PR.
-export const MEMBERSHIP_TABLES=freeze(['paperworld_skill_runs_v1']);
+// One entry per migrated table (A1.R5 skill runs, A1.R6 skill analysis); a Director joins a table only by listing it.
+export const MEMBERSHIP_TABLES=freeze(['paperworld_skill_runs_v1','paperworld_skill_analysis_v1']);
 function tableMembers(definitions,directors){
  const out=Object.fromEntries(MEMBERSHIP_TABLES.map(t=>[t,[]]));
  for(const raw of definitions){
