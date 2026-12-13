@@ -34,7 +34,14 @@ const MEMBER_TABLES=Object.freeze({paperworld_skill_runs_v1:{
  file:path.join(__dirname,'..','sql','paperworld_skill_proposals_director_registry_v1.sql'),
  list:'paperworld_skill_proposals_directors_v1',
  begin:'-- BEGIN GENERATED SKILL PROPOSAL DIRECTORS (scripts/capability-registry-sql.cjs; do not edit by hand)',
- end:'-- END GENERATED SKILL PROPOSAL DIRECTORS'}});
+ end:'-- END GENERATED SKILL PROPOSAL DIRECTORS'},
+ // A1.R8: table 4. The list is named ..._evolution_history_directors_v1: paperworld_skill_evolution_directors_v1 is
+ // the existing per-Director evolution GATE table (a switch, not membership) and is never touched.
+ paperworld_skill_evolution_v1:{
+ file:path.join(__dirname,'..','sql','paperworld_skill_evolution_director_registry_v1.sql'),
+ list:'paperworld_skill_evolution_history_directors_v1',
+ begin:'-- BEGIN GENERATED SKILL EVOLUTION DIRECTORS (scripts/capability-registry-sql.cjs; do not edit by hand)',
+ end:'-- END GENERATED SKILL EVOLUTION DIRECTORS'}});
 const SAFE=/^[A-Za-z0-9_.\-/ ():,'+…]*$/;
 function lit(v){
  if(v===null||v===undefined)return 'null';

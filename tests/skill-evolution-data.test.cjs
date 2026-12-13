@@ -73,7 +73,7 @@ test('nothing is active: no server or app code writes proposals, analyses, evalu
  const registry=fs.readFileSync(REGISTRY,'utf8');
  assert.doesNotMatch(registry,/fetch\(|\.rpc\(|\.from\(|createClient|Deno\.env|insert into|update public|delete from/i,'the registry never touches the data');
  assert.deepEqual(registry.match(/skill_(proposals|analysis|evaluations|evaluation_items|evolution)_v1/g)||[],
-  [...Array(5)].flatMap(()=>['skill_analysis_v1','skill_proposals_v1']),'only the four table opt-ins and MEMBERSHIP_TABLES (A1.R6, A1.R7)');
+  [...Array(5)].flatMap(()=>['skill_analysis_v1','skill_proposals_v1','skill_evolution_v1']),'only the four table opt-ins and MEMBERSHIP_TABLES (A1.R6–A1.R8)');
  hits.splice(0,hits.length,...hits.filter(h=>h!==REGISTRY));
  // V2 PR 4: the Skill Evolution view READS the history (owner token, GET only).
  // V2 PR 6: the only writers are (a) the proposal submit route (server, behind TWO switches, one service-role RPC)

@@ -2512,7 +2512,7 @@ routine acceptance (the next due slot on a coding project) is still pending.
   R5+R6 installed, `tests/a1-r6-skill-analysis-registry.test.cjs`. Ratchet 703. Install: apply
   `sql/paperworld_skill_analysis_director_registry_v1.sql`.
 
-**Shared Autonomy A1.R7: skill proposals (`paperworld_skill_proposals_v1`, table 3) move to registry foreign keys (implemented in PR; not applied).**
+**Shared Autonomy A1.R7: skill proposals (`paperworld_skill_proposals_v1`, table 3) move to registry foreign keys (merged #403 at f48e12b; installed and verified in production).**
 - Context: A1.R5 and A1.R6 installed and verified in production. Production was only read: 0 proposals, the
   four-Director CHECK validated, proposals referenced by id only, the Evolution switch and Luna's gate off.
 - Same hardened pattern (identical files apart from names and `a1_r7_` codes). Members: exactly Luna, Joey, Crow and
@@ -2524,3 +2524,20 @@ routine acceptance (the next due slot on a coding project) is still pending.
   after, after rollback and re-apply; Alex-lite; fail closed; rollback; malformed schema with exact codes), the real
   ledger and evolution writers with R5–R7 installed, `tests/a1-r7-skill-proposals-registry.test.cjs`. Ratchet 703.
   Install: apply `sql/paperworld_skill_proposals_director_registry_v1.sql`.
+
+**Shared Autonomy A1.R8: the skill evolution history (`paperworld_skill_evolution_v1`, table 4) moves to registry foreign keys (implemented in PR; not applied).**
+- Context: A1.R5–R7 installed and verified in production. Production was only read: 0 history rows, the four-Director
+  CHECK validated, only the append-only trigger, nothing references the table, 16 writer RPCs.
+- Same hardened pattern (identical files apart from names and `a1_r8_` codes). Members: exactly Luna, Joey, Crow and
+  James by explicit opt-in. The list is `paperworld_skill_evolution_history_directors_v1`, because
+  `paperworld_skill_evolution_directors_v1` is the existing evolution gate, which R8 never touches.
+- Unchanged: Director membership, owner approval, the public-text and evaluation requirements, versioning (event,
+  version and previous-version rules), the append-only history, the Evolution gates and rollback behaviour.
+- Membership is not skill modification or execution authority: a Director listed in all four migrated tables gets no
+  history through any writer, no apply approval, no rollback, no gate and no capability; no function or runtime code
+  reads a membership list.
+- Tests: `tests/sql/paperworld-a1-r8-skill-evolution-registry.sql` (parity; lifecycle traces through the real writers,
+  including baseline, loaded, deployed, rollback and rolled back, identical before, after, after rollback and
+  re-apply; Alex-lite; fail closed; rollback; malformed schema with exact codes), the real ledger and evolution writers
+  with R5–R8 installed over the ledger suite's full history, `tests/a1-r8-skill-evolution-registry.test.cjs`.
+  Ratchet 703. Install: apply `sql/paperworld_skill_evolution_director_registry_v1.sql`.

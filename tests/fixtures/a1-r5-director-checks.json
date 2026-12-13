@@ -3,8 +3,8 @@
  "checks": {
   "paperworld_skill_runs_v1.paperworld_skill_runs_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director","markets-director"], "kind": "membership", "order": 1, "status": "A1.R5 (installed)"},
   "paperworld_skill_analysis_v1.paperworld_skill_analysis_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 2, "status": "A1.R6 (installed)"},
-  "paperworld_skill_proposals_v1.paperworld_skill_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 3, "status": "A1.R7"},
-  "paperworld_skill_evolution_v1.paperworld_skill_evolution_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 4},
+  "paperworld_skill_proposals_v1.paperworld_skill_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 3, "status": "A1.R7 (installed)"},
+  "paperworld_skill_evolution_v1.paperworld_skill_evolution_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 4, "status": "A1.R8"},
   "paperworld_skill_rollbacks_v1.paperworld_skill_rollbacks_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","shop-director"], "kind": "membership", "order": 5},
   "paperworld_proposals_v1.paperworld_proposals_v1_director_id_check": {"members": ["listening-director","pokemon-director","studio-director","wellbeing-director","shop-director"], "kind": "membership", "order": 6},
   "paperworld_agent_threads.paperworld_agent_threads_agent_id_check": {"members": ["matt","listening-director","listening-developer","pokemon-director","wellbeing-director","studio-director","shop-director","markets-director"], "kind": "agents (Directors plus Matt and a Worker)", "order": 7},
