@@ -2,6 +2,16 @@ name: PAPERWORLD private-agent chat — offline tests
 on:
   pull_request:
     paths:
+      # Cover whole code directories, including new files not yet in the legacy list.
+      - 'js/**'
+      - 'server/**'
+      - 'scripts/**'
+      - 'sql/**'
+      - 'supabase/**'
+      - '.github/workflows/**'
+      - 'village.js'
+      - 'package-lock.json'
+      - 'manifest.webmanifest'
       - 'server/supabase-identity-guard.cjs'
       - 'server/matt-approval-claimer.cjs'
       - 'render.yaml'
