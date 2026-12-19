@@ -915,8 +915,8 @@ and `sql/`, and fails if the count grows. Order:
    is merged (#401, 9d9f8d4) and installed in production (41 rows kept, both keys validated, permissions unchanged,
    A1.8 integrity and prerequisites clear). Table 2 (`paperworld_skill_analysis_v1`, A1.R6) is merged (#402, d0a2905)
    and installed and verified in production. Table 3 (`paperworld_skill_proposals_v1`, A1.R7) is merged (#403,
-   f48e12b) and installed and verified in production. Table 4 (`paperworld_skill_evolution_v1`, A1.R8) is implemented
-   in its own PR (not applied).
+   f48e12b) and installed and verified in production. Table 4 (`paperworld_skill_evolution_v1`, A1.R8) is merged (#404),
+   last recorded as not applied.
    - **Audit (production schema, read-only, main ee07a04):** 15 CHECK constraints name a Director id, recorded in
      `tests/fixtures/a1-r5-director-checks.json` (schema only, no rows). They differ in kind:
      - *membership lists of Directors only:* `paperworld_skill_runs_v1` (exactly the six registered Directors),
@@ -1027,8 +1027,8 @@ and `sql/`, and fails if the count grows. Order:
      registry, A1.R5 and A1.R6 are already current). Rollback:
      `sql/paperworld_skill_proposals_director_registry_v1_rollback.sql`, before any registry rollback. The A1.8
      cut-over stays inactive.
-8. **R8 — table 4, `paperworld_skill_evolution_v1` (the append-only skill evolution history):** implemented in its own
-   PR (not applied).
+8. **R8 — table 4, `paperworld_skill_evolution_v1` (the append-only skill evolution history):** merged (#404),
+   last recorded as not applied.
    - **Production (read-only):** 0 rows; the CHECK holds exactly Luna, Joey, Crow and James (validated); the only
      trigger is the append-only guard; nothing references the table; 16 owner-only or service-role RPCs write it
      (proposal submit/decide, public text, apply approval, A/B steps, observe-active, rollback propose/decide); A1.R5–R7
